@@ -67,15 +67,21 @@ export class UsageTracker {
     this.db.setMeta(`usage:${p}`, m);
   }
 
-  /** Current view, with windows that have passed their reset time rolled over to 0%. */
+  /**
+   * Current view, with windows that have passed their reset time rolled over to 0%.
+   * The weekly limit resets on a fixed schedule, so its next reset stays known; a
+   * 5-hour window only starts with the next message, so its reset is unknown until then.
+   */
   state(p: ProviderId): UsageState {
     const m = this.load(p);
     const now = this.now();
-    const roll = (w: WindowState): WindowState =>
-      w.resetsAt !== null && w.resetsAt <= now ? { usedPct: 0, resetsAt: null } : w;
+    const roll = (w: WindowState, kind: Kind): WindowState => {
+      if (w.resetsAt === null || w.resetsAt > now) return w;
+      return { usedPct: 0, resetsAt: kind === 'week' ? w.resetsAt + (Math.floor((now - w.resetsAt) / WEEK_MS) + 1) * WEEK_MS : null };
+    };
     if (m.source === 'local') this.rollLocal(m);
-    const window = m.source === 'local' ? this.localWindow(p, m, 'window') : roll(m.window);
-    const week = m.source === 'local' ? this.localWindow(p, m, 'week') : roll(m.week);
+    const window = m.source === 'local' ? this.localWindow(p, m, 'window') : roll(m.window, 'window');
+    const week = m.source === 'local' ? this.localWindow(p, m, 'week') : roll(m.week, 'week');
     // The current % is exact with server data; "calibrated" refers to converting run costs into %.
     const calibrated = m.learned.window > 0 || m.learned.week > 0;
     return {
@@ -151,8 +157,11 @@ export class UsageTracker {
   markRateLimited(p: ProviderId, until: number | null) {
     const m = this.load(p);
     const now = this.now();
-    // Unknown reset: assume the window runs out when its 5h started, or check back later.
-    m.rateLimitedUntil = until ?? (m.window.resetsAt && m.window.resetsAt > now ? m.window.resetsAt : null);
+    // Unknown reset: wait for the weekly reset if the week is used up, else for the 5-hour window; or check back later.
+    const st = this.state(p);
+    const future = (t: number | null) => (t !== null && t > now ? t : null);
+    const weekFull = st.week.usedPct !== null && st.week.usedPct >= 100;
+    m.rateLimitedUntil = until ?? (weekFull ? future(st.week.resetsAt) : null) ?? future(st.window.resetsAt);
     if (m.source === 'local') {
       // Hitting the limit tells us what 100% of the window is in units.
       if (m.local.windowUnits > 0) {

@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Db, DEFAULT_SETTINGS } from '../src/db.ts';
-import { UsageTracker, WINDOW_MS } from '../src/usage/limits.ts';
+import { UsageTracker, WINDOW_MS, WEEK_MS } from '../src/usage/limits.ts';
 import { Estimator, features, ridge, priorUnits } from '../src/usage/estimator.ts';
 import { choose, complexity, pickRung, presetOf, PRESET_DIAL } from '../src/usage/presets.ts';
 import { inActiveHours, nextActiveStart } from '../src/autopilot/hours.ts';
@@ -32,6 +32,28 @@ test('server-reported usage is shown as-is and rolls over after reset', () => {
   s = u.state('claude');
   assert.equal(s.window.usedPct, 0);
   assert.equal(s.week.usedPct, 4);
+});
+
+test('the weekly reset is remembered past its time: it rolls on to the same slot next week', () => {
+  let now = 500_000;
+  const u = new UsageTracker(tmpDb(), () => now);
+  u.recordRun('claude', 0.2, rate(12, 90)); // week resets at 10_000_000
+  now = 10_000_000 + 2 * WEEK_MS + 5;
+  const s = u.state('claude');
+  assert.equal(s.week.usedPct, 0);
+  assert.equal(s.week.resetsAt, 10_000_000 + 3 * WEEK_MS);
+  assert.equal(s.window.resetsAt, null); // the next 5-hour window hasn't started yet
+});
+
+test('a limit hit without a reset time waits for the remembered reset of the full window', () => {
+  const u = new UsageTracker(tmpDb(), () => 10);
+  u.applyRate('claude', { ...rate(40, 100, 5000), status: 'allowed' });
+  u.markRateLimited('claude', null);
+  assert.equal(u.state('claude').rateLimitedUntil, 50_000); // the week, not the 5-hour window
+  const v = new UsageTracker(tmpDb(), () => 10);
+  v.applyRate('claude', { ...rate(100, 30, 5000), status: 'allowed' });
+  v.markRateLimited('claude', null);
+  assert.equal(v.state('claude').rateLimitedUntil, 5000);
 });
 
 test('learns the unit→% ratio from utilization moves', () => {

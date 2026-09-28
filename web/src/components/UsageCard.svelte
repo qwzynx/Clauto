@@ -41,7 +41,11 @@
   {:else if usage.weeklyCapHit}
     <p class="mt-4 flex items-center gap-2 rounded-lg bg-surface-2 px-3 py-2 text-[13px]">
       <span class="text-serious"><Icon name="alert" size={16} /></span>
-      Weekly cap reached. Autopilot is stopped until you <a href="#/settings" class="underline">change the limits</a>.
+      {#if settings.resumeOnWeeklyReset && usage.week.resetsAt}
+        Weekly cap reached · autopilot resumes in <span class="tabular font-medium">{countdown(usage.week.resetsAt, app.now)}</span>
+      {:else}
+        Weekly cap reached. Autopilot is stopped until you <a href="#/settings" class="underline">change the limits</a>.
+      {/if}
     </p>
   {/if}
 </section>

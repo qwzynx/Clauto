@@ -233,6 +233,20 @@ test('weekly cap stops all prompting until the limits change', async () => {
   stop(f);
 });
 
+test('weekly cap with auto-resume sleeps until the remembered weekly reset', async () => {
+  const f = fixture(['Capped card']);
+  addProject(f);
+  f.db.saveSettings({ ...f.db.getSettings(), resumeOnWeeklyReset: true });
+  const weekResetsAt = Date.now() + 3 * 86400_000;
+  f.inst.usage.applyRate('claude', { status: 'allowed', windowPct: 10, windowResetsAt: Date.now() + 3600_000, weekPct: 85, weekResetsAt });
+  start(f);
+  await until(() => f.inst.autopilot.status.mode === 'waiting', 5000, 'waiting');
+  assert.match(f.inst.autopilot.status.reason, /resumes after the weekly reset/);
+  assert.equal(f.inst.usage.state('claude').week.resetsAt, weekResetsAt);
+  stop(f);
+  assert.equal(fakeCalls(f.log).length, 0);
+});
+
 test('5-hour budget used → waits for the window reset', async () => {
   const f = fixture(['Budget card']);
   addProject(f);

@@ -10,6 +10,8 @@ import { existsSync } from 'node:fs';
 import { isRepo, dirtyFiles, ownPaths } from './git.ts';
 
 const IDLE_POLL_MS = 60_000;
+/** Long waits are re-checked against the clock this often: timers stall while the computer sleeps, reset times don't. */
+const CLOCK_CHECK_MS = 60_000;
 
 /**
  * Single worker that takes the top card of *This week* (projects in priority
@@ -20,10 +22,13 @@ export class Autopilot {
   status: AutopilotStatus;
   private c: Ctx;
   private timer: NodeJS.Timeout | null = null;
+  private wakeAt = 0;
   private busy = false;
   private pauseAfter = false;
   private abort: AbortController | null = null;
   private lastProbe = new Map<ProviderId, number>();
+  /** Providers waiting on a known reset time, so their return is announced once. */
+  private awaitingReset = new Set<ProviderId>();
   /** Project problems already notified about, so each is announced once. */
   private warned = new Set<string>();
   /** Projects whose finished work is being merged and pushed; autopilot leaves them alone meanwhile. */
@@ -91,7 +96,13 @@ export class Autopilot {
 
   wake(delay = 0) {
     this.clearTimer();
-    this.timer = setTimeout(() => void this.tick(), delay);
+    this.wakeAt = Date.now() + delay;
+    this.arm();
+  }
+
+  private arm() {
+    const left = Math.max(0, this.wakeAt - Date.now());
+    this.timer = setTimeout(() => (Date.now() >= this.wakeAt ? void this.tick() : this.arm()), Math.min(left, CLOCK_CHECK_MS));
   }
 
   private clearTimer() {
@@ -107,7 +118,7 @@ export class Autopilot {
   private sleepUntil(t: number, reason: string) {
     const at = Math.max(Date.now() + 5000, t);
     this.set({ mode: 'waiting', reason, nextWakeAt: at, current: null });
-    this.wake(Math.min(at - Date.now(), 2 ** 31 - 1));
+    this.wake(at - Date.now());
   }
 
   private async tick() {
@@ -235,17 +246,32 @@ export class Autopilot {
       this.c.usage.setWeeklyCapHit(provider, false);
       st = this.c.usage.state(provider);
     }
-    if (st.weeklyCapHit) return { reason: `weekly cap of ${s.weeklyCapPct}% reached — change the limits to continue`, until: now + 3600_000 };
+    const capped = (): { reason: string; until: number } => {
+      // With auto-resume, sleep until the remembered weekly reset; otherwise the user has to change the limits.
+      if (s.resumeOnWeeklyReset && st.week.resetsAt) {
+        this.awaitingReset.add(provider);
+        return { reason: `weekly cap of ${s.weeklyCapPct}% reached — resumes after the weekly reset ${fmtWhen(st.week.resetsAt)}`, until: st.week.resetsAt };
+      }
+      return { reason: `weekly cap of ${s.weeklyCapPct}% reached — change the limits to continue`, until: now + 3600_000 };
+    };
+    if (st.weeklyCapHit) return capped();
     if (st.week.usedPct !== null && st.week.usedPct >= s.weeklyCapPct) {
       this.c.usage.setWeeklyCapHit(provider, true);
-      this.c.notifier.send('limits', 'Weekly cap reached', `${provider} is at ${fmtPct(st.week.usedPct)} of the week. Autopilot stops until you change the limits.`);
-      return { reason: `weekly cap of ${s.weeklyCapPct}% reached — change the limits to continue`, until: now + 3600_000 };
+      const until = s.resumeOnWeeklyReset && st.week.resetsAt ? `the weekly reset ${fmtWhen(st.week.resetsAt)}` : 'you change the limits';
+      this.c.notifier.send('limits', 'Weekly cap reached', `${provider} is at ${fmtPct(st.week.usedPct)} of the week. Autopilot stops until ${until}.`);
+      return capped();
     }
-    if (st.rateLimitedUntil) return { reason: `${provider} usage limit hit, resets ${new Date(st.rateLimitedUntil).toLocaleTimeString()}`, until: st.rateLimitedUntil };
+    if (st.rateLimitedUntil) {
+      this.awaitingReset.add(provider);
+      return { reason: `${provider} usage limit hit, resets ${fmtWhen(st.rateLimitedUntil)}`, until: st.rateLimitedUntil };
+    }
     if (this.c.db.getMeta<number | null>(`limitHitUnknown:${provider}`, null)) {
       // Limit was hit and the provider didn't say when it resets: probe every few minutes.
       void this.probe(provider);
       return { reason: `${provider} usage limit hit, checking every ${s.probeIntervalMin} min`, until: now + s.probeIntervalMin * 60_000 };
+    }
+    if (this.awaitingReset.delete(provider)) {
+      this.c.notifier.send('limits', 'Usage limit reset', `${provider} is available again. Autopilot continues.`);
     }
     const used = st.window.usedPct ?? 0;
     if (used >= s.windowBudgetPct) {
@@ -322,4 +348,11 @@ export class Autopilot {
       return null;
     }
   }
+}
+
+/** A reset time: the clock time today, with the weekday when it's further out. */
+function fmtWhen(t: number): string {
+  const d = new Date(t);
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return t - Date.now() < 20 * 3600_000 ? `at ${time}` : `${d.toLocaleDateString([], { weekday: 'short' })} ${time}`;
 }

@@ -150,13 +150,6 @@
           </div>
         </div>
       {/each}
-      <label class="block">
-        <span class="text-sm font-medium">When a limit is hit and the reset time is unknown, check every</span>
-        <div class="mt-2 flex items-center gap-3">
-          <input type="range" min="10" max="15" bind:value={s.probeIntervalMin} class="flex-1 accent-[var(--ink)]" />
-          <span class="tabular w-14 text-sm">{s.probeIntervalMin} min</span>
-        </div>
-      </label>
     </div>
   </section>
 

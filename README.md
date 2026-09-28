@@ -108,7 +108,7 @@ Projects are an ordered list, and autopilot goes through them by priority (drag 
 - **Budgets:**
   - Autopilot uses up to *Budget per 5-hour window*, then waits for the window to reset.
   - Reaching the *Weekly cap* stops it completely until you change the limits (optionally, until the weekly reset).
-  - When a limit is hit, Clauto remembers the reset time. If the reset time is unknown, it checks every 10–15 minutes with the cheapest possible prompt.
+  - Clauto remembers the 5-hour and weekly reset times, checks the clock every minute while it waits, and continues once a reset has passed. If a limit is hit and the reset time is unknown, it checks every 12 minutes with the cheapest possible prompt.
 - **Crash safety:**
   - Every step is written to SQLite before it happens.
   - After a crash or restart, an interrupted task resumes its saved CLI session (`--resume`). Finished work is never run again.
