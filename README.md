@@ -79,7 +79,7 @@ Set the PIN in **Settings → Access** or with `clauto set-pin`. The PIN can onl
 In **Projects → Add project**, set:
 
 - **Project folder**: the git repo the AI works in.
-- **Kanban board**: the Obsidian Kanban `.md` file, or the folder it's in. Clauto reads and writes only this file in your vault. Use *Create board / Add missing lanes* to get the standard lanes: Icebox, Backlog, This week, Doing, Blocked, Testing, Done.
+- **Kanban board**: the Obsidian Kanban `.md` file, or the folder it's in. Clauto reads and writes only this file in your vault, plus it reads the notes a card links to (see *Linked notes* below). Use *Create board / Add missing lanes* to get the standard lanes: Icebox, Backlog, This week, Doing, Blocked, Testing, Done.
 - **Test command**, **base branch**, **provider**, the **dial** (or a pinned model and effort; a card can override either with a tag like `#opus max` or `#sonnet`), **allowed permissions**, and optional extra instructions.
 
 Projects are an ordered list, and autopilot goes through them by priority (drag to reorder).
@@ -95,6 +95,7 @@ Projects are an ordered list, and autopilot goes through them by priority (drag 
   - Changes are committed on the branch, split the way the AI proposes (usually one commit, more only for independent changes). Anything it didn't assign goes into the last commit, so there are no stray extra commits. Then the base branch is checked out again.
   - The card moves to **Testing** (or **Done** if *auto-Done* is on and tests pass).
 - **Blocked:** a card goes to Blocked when the AI asks a question, fails twice, or needs a permission you haven't allowed. Clauto writes why on the card and commits any partial work to the task branch. Answer on the card and drag it back to This week to retry it as a new round. The retry continues on the same branch, and the partial-work commit is folded into the final commits.
+- **Linked notes:** if a card links to other notes (`[[Note]]`, `![[Note]]`, `[text](Note.md)`), Clauto reads them and adds them to the prompt under the card. They're resolved the way Obsidian does: by path, or by name anywhere in the vault, nearest to the board first. The AI never gets access to the vault itself. Only notes linked directly from the card are read. Links inside those notes aren't followed, and notes outside the vault or in hidden folders (`.obsidian`, `.trash`) are skipped. Each note is capped at 20k characters, with at most 10 notes and 60k characters per card.
 - **Card notes:** every move adds one line to the card, e.g. `↳ 2026-09-27 14:02 · made the change · 3% (est 2–7%) · clauto/1b8f1a-cache-avatars@fa8792b · tests pass`.
 - **Git safety:**
   - Autopilot never pushes unless you turn on *Allow pushing* for the project. Even then it only pushes `clauto/*` branches, never with force. The base branch is pushed only when you press **Merge & push** in *Review & push*.

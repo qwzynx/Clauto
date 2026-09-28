@@ -11,6 +11,7 @@ import type { Hub } from '../hub.ts';
 import type { Notifier } from '../notify.ts';
 import type { PathGuard } from '../paths.ts';
 import { resolveBoardFile } from '../paths.ts';
+import { linkedNotes, notesSection } from '../kanban/links.ts';
 import { killTree } from '../platform.ts';
 import type { BoardEvent, CardView, Choice, Estimate, Project, Rung, Settings } from '../../../shared/types.ts';
 import * as g from './git.ts';
@@ -112,10 +113,20 @@ function tail(text: string, n = 3000) {
   return text.length > n ? '…' + text.slice(-n) : text;
 }
 
-/** The card as a prompt, with any "#model [effort]" tag taken out. */
-export function taskPrompt(card: CardView, ladder: Rung[]): { prompt: string; tag: Tag | null } {
-  const { tag, text } = parseTag(card.body.trim() ? `${card.title}\n\n${card.body}` : card.title, ladder);
-  return { prompt: text, tag };
+/**
+ * The card as a prompt, with any "#model [effort]" tag taken out. With the board
+ * file, notes the card links to are added after it (their #tags never pick a model).
+ */
+export function taskPrompt(card: CardView, ladder: Rung[], boardFile?: string): { prompt: string; tag: Tag | null } {
+  const full = card.body.trim() ? `${card.title}\n\n${card.body}` : card.title;
+  const { tag, text } = parseTag(full, ladder);
+  let notes = '';
+  try {
+    notes = boardFile ? notesSection(linkedNotes(boardFile, full)) : '';
+  } catch {
+    // an unreadable link never stops the task
+  }
+  return { prompt: notes ? `${text}\n\n${notes}` : text, tag };
 }
 
 export function taskInstructions(p: Project, choice: Choice): string {
@@ -243,7 +254,7 @@ export class TaskRunner {
 
     this.move(p, file, task, 'Doing', `picked up · ${choice.model}/${choice.effort} · est ${fmtRange(est)}`, null);
     this.step(task, 'running', 'AI is working');
-    return this.work(this.get(task.id), p, file, choice, signal, { prompt: taskPrompt(card, this.c.settings().ladders[p.provider]).prompt, fresh: true, est });
+    return this.work(this.get(task.id), p, file, choice, signal, { prompt: taskPrompt(card, this.c.settings().ladders[p.provider], file).prompt, fresh: true, est });
   }
 
   /** Continue a task left unfinished by a crash, restart or rate limit. Never re-runs completed work. */

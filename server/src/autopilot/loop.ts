@@ -189,7 +189,7 @@ export class Autopilot {
       const prev = this.tasks.latestForCard(p.id, card.id);
       if (prev && ['picked', 'running', 'verifying', 'committing'].includes(prev.state)) continue;
 
-      const { prompt, tag } = taskPrompt(card, this.c.settings().ladders[p.provider]);
+      const { prompt, tag } = taskPrompt(card, this.c.settings().ladders[p.provider], file);
       const choice = this.choiceFor(p, prompt, tag);
       const est = this.c.estimator.estimate(choice.provider, features(prompt, choice, 'task'));
       const gate = this.gate(choice.provider, est.window?.hi ?? 0);

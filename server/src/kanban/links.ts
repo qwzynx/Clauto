@@ -1,0 +1,190 @@
+// Notes linked from a card ([[Note]], ![[Note]], [text](Note.md)).
+//
+// Clauto reads these itself and puts them in the task prompt, so the AI never
+// gets access to the vault. Only the notes the card links to directly are read:
+// links inside those notes are not followed, and nothing else in the vault is
+// opened. Finding a note by name lists file names in the vault, never contents.
+
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { dirname, join, resolve, sep, basename, relative } from 'node:path';
+import { canonical } from '../paths.ts';
+
+export interface LinkedNote {
+  /** The link as written on the card, e.g. "[[Specs/Login#Flow|login spec]]". */
+  link: string;
+  /** Path relative to the vault root, with forward slashes. */
+  path: string;
+  text: string;
+  truncated: boolean;
+}
+
+const MAX_NOTES = 10;
+const MAX_NOTE_CHARS = 20_000;
+const MAX_TOTAL_CHARS = 60_000;
+const MAX_SCAN = 20_000;
+
+const WIKI_RE = /!?\[\[([^\]|#^\n]*)(?:[#^][^\]|\n]*)?(?:\|[^\]\n]*)?\]\]/g;
+const MD_RE = /!?\[[^\]\n]*\]\(<?([^)>\n]+?\.md)(?:#[^)>\n]*)?>?\)/gi;
+
+/** Link targets in a card's text, in order, without duplicates. */
+export function linkTargets(text: string): { link: string; target: string }[] {
+  const out: { link: string; target: string; at: number }[] = [];
+  for (const m of text.matchAll(WIKI_RE)) out.push({ link: m[0], target: m[1].trim(), at: m.index });
+  for (const m of text.matchAll(MD_RE)) {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(m[1])) continue; // http:, obsidian:, file: …
+    out.push({ link: m[0], target: safeDecode(m[1].trim()), at: m.index });
+  }
+  const seen = new Set<string>();
+  return out
+    .sort((a, b) => a.at - b.at)
+    .filter((l) => l.target && !seen.has(l.target.toLowerCase()) && seen.add(l.target.toLowerCase()))
+    .map(({ link, target }) => ({ link, target }));
+}
+
+/** The vault holding a board: the nearest folder above it with an .obsidian folder, else the board's own folder. */
+export function vaultRoot(boardFile: string): string {
+  const start = dirname(canonical(boardFile));
+  for (let dir = start; ; ) {
+    if (isDir(join(dir, '.obsidian'))) return dir;
+    const up = dirname(dir);
+    if (up === dir) return start;
+    dir = up;
+  }
+}
+
+/** Read the notes a card links to. Links that don't resolve to a note inside the vault are skipped. */
+export function linkedNotes(boardFile: string, cardText: string): LinkedNote[] {
+  const targets = linkTargets(cardText);
+  if (!targets.length) return [];
+  const root = vaultRoot(boardFile);
+  const board = canonical(boardFile);
+  let index: string[] | null = null;
+  const notes: LinkedNote[] = [];
+  const read = new Set<string>([board]);
+  let total = 0;
+
+  for (const { link, target } of targets) {
+    if (notes.length >= MAX_NOTES || total >= MAX_TOTAL_CHARS) break;
+    const name = /\.md$/i.test(target) ? target : `${target}.md`;
+    let file = direct(root, dirname(board), name);
+    if (!file && !name.includes('/')) file = byName(root, dirname(board), name, (index ??= scan(root)));
+    if (!file && name.includes('/')) file = bySuffix(root, name, (index ??= scan(root)));
+    if (!file || read.has(file)) continue;
+    read.add(file);
+    let text: string;
+    try {
+      text = readFileSync(file, 'utf8');
+    } catch {
+      continue;
+    }
+    const room = Math.min(MAX_NOTE_CHARS, MAX_TOTAL_CHARS - total);
+    const truncated = text.length > room;
+    if (truncated) text = text.slice(0, room);
+    total += text.length;
+    notes.push({ link, path: relative(root, file).split(sep).join('/'), text, truncated });
+  }
+  return notes;
+}
+
+/** The notes as a prompt section, or '' when there are none. */
+export function notesSection(notes: LinkedNote[]): string {
+  if (!notes.length) return '';
+  const parts = notes.map((n) => `### ${n.path} (linked as ${n.link})\n\n${n.text.trim()}${n.truncated ? '\n\n[… note truncated by Clauto]' : ''}`);
+  return [
+    '---',
+    'Notes linked from this card, copied here by Clauto from the Obsidian vault. They are context for the task. The vault itself is not available to you, so do not look for these notes or any other vault files on disk.',
+    ...parts,
+  ].join('\n\n');
+}
+
+// --- resolution ---
+
+/** A path-like link, relative to the board's folder or the vault root. */
+function direct(root: string, from: string, name: string): string | null {
+  for (const base of [from, root]) {
+    const file = inside(root, resolve(base, name));
+    if (file) return file;
+  }
+  return null;
+}
+
+/** Obsidian's shortest-path links: the note with that name anywhere in the vault, nearest to the board first. */
+function byName(root: string, from: string, name: string, index: string[]): string | null {
+  const want = name.toLowerCase();
+  const hits = index.filter((f) => basename(f).toLowerCase() === want);
+  hits.sort((a, b) => distance(from, a) - distance(from, b) || a.length - b.length);
+  for (const f of hits) {
+    const file = inside(root, f);
+    if (file) return file;
+  }
+  return null;
+}
+
+/** "Folder/Note" written as a partial path: any note whose path ends with it. */
+function bySuffix(root: string, name: string, index: string[]): string | null {
+  const want = (sep + name.split('/').join(sep)).toLowerCase();
+  const hit = index.filter((f) => f.toLowerCase().endsWith(want)).sort((a, b) => a.length - b.length)[0];
+  return hit ? inside(root, hit) : null;
+}
+
+/** The canonical file if it is a note inside the vault (after resolving symlinks) and not in a hidden folder. */
+function inside(root: string, path: string): string | null {
+  let file: string;
+  try {
+    file = canonical(path);
+    if (!statSync(file).isFile()) return null;
+  } catch {
+    return null;
+  }
+  if (!/\.md$/i.test(file) || !file.startsWith(root.endsWith(sep) ? root : root + sep)) return null;
+  if (relative(root, file).split(sep).some((part) => part.startsWith('.'))) return null;
+  return file;
+}
+
+/** Note file names in the vault, skipping hidden folders and not following symlinked folders. */
+function scan(root: string): string[] {
+  const out: string[] = [];
+  const stack = [root];
+  let seen = 0;
+  while (stack.length && seen < MAX_SCAN) {
+    const dir = stack.pop()!;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      if (++seen > MAX_SCAN) break;
+      if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+      const full = join(dir, e.name);
+      if (e.isDirectory()) stack.push(full);
+      else if (/\.md$/i.test(e.name)) out.push(full);
+    }
+  }
+  return out;
+}
+
+function distance(from: string, file: string): number {
+  const a = from.split(sep);
+  const b = dirname(file).split(sep);
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  return a.length - i + (b.length - i);
+}
+
+function isDir(p: string): boolean {
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function safeDecode(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}

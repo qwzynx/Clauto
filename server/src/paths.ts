@@ -5,6 +5,8 @@ import type { Project } from '../../shared/types.ts';
 /**
  * Every file Clauto itself reads or writes goes through this guard. Only the
  * directories and kanban files configured in project settings are allowed.
+ * The one exception is notes a card links to, which kanban/links.ts reads
+ * (read-only, only inside the board's vault) to put in the task prompt.
  */
 export class PathGuard {
   private roots: string[] = [];
