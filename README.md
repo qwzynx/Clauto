@@ -79,7 +79,7 @@ Set the PIN in **Settings → Access** or with `clauto set-pin`. The PIN can onl
 In **Projects → Add project**, set:
 
 - **Project folder**: the git repo the AI works in.
-- **Kanban board**: the Obsidian Kanban `.md` file, or the folder it's in. Clauto reads and writes only this file in your vault, plus it reads the notes a card links to (see *Linked notes* below). Use *Create board / Add missing lanes* to get the standard lanes: Icebox, Backlog, This week, Doing, Blocked, Testing, Done.
+- **Kanban board**: the Obsidian Kanban `.md` file, or the folder it's in. Clauto reads and writes only this file in your vault, plus it reads the notes a card links to (see *Linked notes* below). Use *Create board / Add missing lanes* to get the standard lanes: Icebox, Backlog, This week, Doing, Blocked, Testing, Done. You can also copy [`templates/Project Board.md`](templates/Project%20Board.md) into your vault's templates folder and make boards from it in Obsidian.
 - **Test command**, **base branch**, the **dial** (or a pinned model and effort; a card can override either with a tag like `#opus max` or `#sonnet`), **allowed permissions**, and optional extra instructions.
 
 Projects are an ordered list, and autopilot goes through them by priority (drag to reorder).
