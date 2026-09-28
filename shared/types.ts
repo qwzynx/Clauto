@@ -1,6 +1,6 @@
 // Types shared by the server and the web UI.
 
-export type ProviderId = 'claude' | 'antigravity';
+export type ProviderId = 'claude';
 export type PresetId = 'low' | 'balanced' | 'max';
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -58,7 +58,6 @@ export interface Settings {
   ladders: Record<ProviderId, Rung[]>;
   /** Appended (never prepended) to prompts sent in the Low region of the dial. */
   economyNote: string;
-  defaultProvider: ProviderId;
   probeIntervalMin: number;
   startOnBoot: boolean;
 }
@@ -112,7 +111,6 @@ export interface EstimateResponse {
 }
 
 export interface ManualOverride {
-  provider?: ProviderId;
   model?: string;
   effort?: Effort;
 }

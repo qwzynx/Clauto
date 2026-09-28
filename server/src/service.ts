@@ -50,11 +50,11 @@ export function sh(cmd: string, args: string[]): string {
 
 /**
  * PATH for the service. It doesn't get your shell profile, so include where node,
- * claude, agy and git were found at install time plus the usual install locations.
+ * claude and git were found at install time plus the usual install locations.
  */
 export function servicePath(): string {
   const home = homedir();
-  const found = ['claude', 'agy', 'git'].map((c) => which(c)).filter((p): p is string => !!p).map(dirname);
+  const found = ['claude', 'git'].map((c) => which(c)).filter((p): p is string => !!p).map(dirname);
   const common = isMac
     ? [join(home, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin']
     : [join(home, '.local/bin'), join(home, '.cargo/bin'), '/usr/local/bin', '/usr/bin', '/bin'];
@@ -79,7 +79,7 @@ RestartSec=5
 Environment=PATH=${servicePath()}
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${uid}/bus
 Environment=NODE_ENV=production
-# Stopping the service also stops any running claude/agy child; the task resumes on next start.
+# Stopping the service also stops any running claude child; the task resumes on next start.
 KillMode=control-group
 TimeoutStopSec=20
 
@@ -176,7 +176,7 @@ function runHidden(vbs: string) {
   spawn('wscript.exe', ['//B', '//Nologo', vbs], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
 }
 
-/** Stop the process in the pid file and everything under it (the supervisor, server and any claude/agy run). */
+/** Stop the process in the pid file and everything under it (the supervisor, server and any claude run). */
 export function killPidFile(): boolean {
   if (!existsSync(pidFile())) return false;
   const pid = Number(readFileSync(pidFile(), 'utf8'));
@@ -184,7 +184,7 @@ export function killPidFile(): boolean {
   if (isWin) {
     killed = spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).status === 0;
   } else {
-    // The detached server leads its own process group; signal all of it so claude/agy children stop too.
+    // The detached server leads its own process group; signal all of it so claude children stop too.
     for (const target of [-pid, pid]) {
       try {
         process.kill(target, 'SIGTERM');

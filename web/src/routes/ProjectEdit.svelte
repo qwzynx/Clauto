@@ -1,10 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { BoardView, Effort, Project, ProjectConfig, ProviderId } from '../../../shared/types.ts';
+  import type { BoardView, Effort, Project, ProjectConfig } from '../../../shared/types.ts';
   import { api } from '../lib/api.ts';
   import { app, toast } from '../lib/store.svelte.ts';
   import { go } from '../lib/router.svelte.ts';
-  import { providerName } from '../lib/format.ts';
   import Icon from '../components/Icon.svelte';
   import Toggle from '../components/Toggle.svelte';
   import ChipInput from '../components/ChipInput.svelte';
@@ -35,8 +34,7 @@
   let check = $state<{ ok: boolean; problems: string[]; board: string | null; missingLanes: string[] } | null>(null);
   let board = $state<BoardView | null>(null);
   let defaults = $state<string[]>([]);
-  let models = $state<Record<ProviderId, string[]>>({ claude: [], antigravity: [] });
-  let agy = $state<{ file: string; rules: string[] } | null>(null);
+  let models = $state<string[]>([]);
   let confirmDelete = $state(false);
   let reviewing = $state(false);
   const project = $derived(id === null ? undefined : app.state?.projects.find((p) => p.id === id));
@@ -44,7 +42,7 @@
 
   onMount(async () => {
     api.get<{ defaultTools: string[] }>('/system').then((s) => (defaults = s.defaultTools)).catch(() => {});
-    api.get<Record<ProviderId, string[]>>('/models').then((m) => (models = m)).catch(() => {});
+    api.get<{ claude: string[] }>('/models').then((m) => (models = m.claude)).catch(() => {});
     if (id !== null) {
       const p = app.state?.projects.find((x) => x.id === id);
       if (p) {
@@ -60,7 +58,6 @@
     if (id === null) return;
     check = await api.get<typeof check>(`/projects/${id}/check`).catch(() => null);
     board = check?.board ? await api.get<BoardView>(`/projects/${id}/board`).catch(() => null) : null;
-    if (form.provider === 'antigravity') agy = await api.get<typeof agy>(`/projects/${id}/agy-rules`).catch(() => null);
   }
 
   async function save() {
@@ -97,23 +94,14 @@
     }
   }
 
-  async function syncAgy() {
-    try {
-      const r = await api.post<{ added: string[]; removed: string[]; file: string }>('/agy-rules/sync');
-      toast('info', 'Antigravity rules synced', `${r.added.length} added, ${r.removed.length} removed in ${r.file}`);
-    } catch (e) {
-      toast('error', 'Could not sync', (e as Error).message);
-    }
-  }
-
   async function remove() {
     await api.del(`/projects/${id}`);
     toast('info', 'Project removed', form.name);
     go('/projects');
   }
 
-  const efforts = $derived<Effort[]>(form.provider === 'antigravity' ? ['low', 'medium', 'high', 'max'] : ['low', 'medium', 'high', 'xhigh', 'max']);
-  const modelOptions = $derived([...new Set([...(app.state?.settings.ladders[form.provider].map((r) => r.model) ?? []), ...(models[form.provider] ?? [])])]);
+  const efforts: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const modelOptions = $derived([...new Set([...(app.state?.settings.ladders.claude.map((r) => r.model) ?? []), ...models])]);
   const lockedTools = $derived(form.testCommand.trim() ? [...defaults, `Bash(${form.testCommand.trim()}:*)`] : defaults);
   const suggestions = ['Bash(npm run lint:*)', 'Bash(npm run build:*)', 'Bash(npm install:*)', 'Bash(pnpm *)', 'Bash(cargo build:*)', 'Bash(cargo test:*)', 'Bash(python -m pytest:*)', 'Bash(make:*)', 'WebFetch', 'WebSearch'];
 </script>
@@ -171,16 +159,7 @@
 
     <section class="card p-5">
       <h2 class="font-semibold">How the AI works on cards</h2>
-      <div class="mt-4">
-        <div class="text-sm font-medium">Provider</div>
-        <div class="mt-2 inline-flex rounded-full border border-line bg-surface-2 p-0.5">
-          {#each ['claude', 'antigravity'] as p}
-            <button type="button" class="h-8 rounded-full px-4 text-[13px] font-medium {form.provider === p ? 'bg-surface text-ink shadow-sm' : 'text-ink-3'}" onclick={() => (form.provider = p as ProviderId)}>{providerName(p)}</button>
-          {/each}
-        </div>
-      </div>
-
-      <div class="mt-5 grid items-start gap-6 sm:grid-cols-[auto_1fr]">
+      <div class="mt-4 grid items-start gap-6 sm:grid-cols-[auto_1fr]">
         <div class="flex flex-col items-center" class:opacity-40={pinModel}>
           <UsageDial bind:value={form.dial} size={190} caption={pinModel ? 'pinned' : 'auto'} sub="per card" />
         </div>
@@ -218,16 +197,6 @@
       <div class="mt-3">
         <ChipInput bind:value={form.allowedTools} locked={lockedTools} {suggestions} placeholder="Add a rule, e.g. Bash(npm run lint:*)" />
       </div>
-      {#if form.provider === 'antigravity'}
-        <div class="mt-4 rounded-xl border border-line bg-surface-2 p-3 text-[13px]">
-          <div class="font-medium">Antigravity needs its rules in its own settings</div>
-          <p class="mt-1 text-ink-2">
-            agy has no per-run allowlist, so Clauto can add these rules to <code class="font-mono">{agy?.file ?? '~/.gemini/antigravity-cli/settings.json'}</code>. It keeps track of what it added and removes only those rules.
-          </p>
-          {#if agy?.rules.length}<div class="mt-2 flex flex-wrap gap-1">{#each agy.rules as r}<code class="rounded bg-surface px-1.5 py-0.5 font-mono text-xs">{r}</code>{/each}</div>{/if}
-          <button type="button" class="btn mt-3 h-8 text-[13px]" onclick={syncAgy} disabled={id === null}>Sync rules to Antigravity</button>
-        </div>
-      {/if}
     </section>
 
     <section class="card p-5">

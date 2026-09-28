@@ -1,13 +1,12 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import type { AppState, Effort, EstimateResponse, ManualOverride, ProviderId } from '../../../shared/types.ts';
+  import type { AppState, Effort, EstimateResponse, ManualOverride } from '../../../shared/types.ts';
   import UsageDial from './UsageDial.svelte';
   import EstimateBar from './EstimateBar.svelte';
   import ProjectPicker from './ProjectPicker.svelte';
   import Icon from './Icon.svelte';
   import { api } from '../lib/api.ts';
   import { app, toast } from '../lib/store.svelte.ts';
-  import { providerName } from '../lib/format.ts';
 
   let { appState }: { appState: AppState } = $props();
 
@@ -34,7 +33,7 @@
   let runId = $state<number | null>(null);
   let followUp = $state<number | null>(null);
   let sending = $state(false);
-  let models = $state<Record<ProviderId, string[]>>({ claude: [], antigravity: [] });
+  let models = $state<string[]>([]);
   let textarea: HTMLTextAreaElement;
   let logBox = $state<HTMLDivElement>();
 
@@ -46,7 +45,7 @@
   });
 
   onMount(() => {
-    api.get<Record<ProviderId, string[]>>('/models').then((m) => (models = m)).catch(() => {});
+    api.get<{ claude: string[] }>('/models').then((m) => (models = m.claude)).catch(() => {});
   });
 
   // Live estimate, throttled rather than debounced so the dial's caption keeps
@@ -71,14 +70,13 @@
     return () => clearTimeout(timer);
   });
 
-  const provider = $derived(est?.choice.provider ?? manual.provider ?? appState.projects.find((p) => p.id === projectId)?.provider ?? appState.settings.defaultProvider);
-  const usage = $derived(appState.usage.find((u) => u.provider === provider));
+  const usage = $derived(appState.usage.find((u) => u.provider === 'claude'));
   const logs = $derived(runId !== null ? (app.logs[runId] ?? []) : []);
   const done = $derived(runId !== null ? (app.finished[runId] ?? null) : null);
   const running = $derived(runId !== null && !done);
-  const effortsFor = (p: ProviderId): Effort[] => (p === 'antigravity' ? ['low', 'medium', 'high', 'max'] : ['low', 'medium', 'high', 'xhigh', 'max']);
-  const modelOptions = $derived([...new Set([...appState.settings.ladders[provider].map((r) => r.model), ...(models[provider] ?? [])])]);
-  const isManual = $derived(!!(manual.provider || manual.model || manual.effort));
+  const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const modelOptions = $derived([...new Set([...appState.settings.ladders.claude.map((r) => r.model), ...models])]);
+  const isManual = $derived(!!(manual.model || manual.effort));
 
   $effect(() => {
     void logs.length;
@@ -130,7 +128,7 @@
         bind:value={prompt}
         oninput={autosize}
         onkeydown={onKey}
-        placeholder="Ask Claude or Antigravity anything. It's sent exactly as you write it."
+        placeholder="Ask Claude anything. It's sent exactly as you write it."
         class="mt-3 min-h-24 w-full resize-none rounded-xl border border-line bg-surface-2/60 p-3.5 text-[15px] leading-relaxed outline-none placeholder:text-ink-3 focus:border-line-strong focus:bg-surface"
         rows="4"
       ></textarea>
@@ -151,21 +149,13 @@
     </div>
 
     <div class="flex shrink-0 flex-col items-center border-line lg:w-[250px] lg:border-l lg:pl-5">
-      <UsageDial bind:value={dial} caption={est ? `${est.choice.model}` : '…'} sub={est ? `${est.choice.effort} effort · ${providerName(est.choice.provider)}${isManual ? ' · manual' : ''}` : ''} />
+      <UsageDial bind:value={dial} caption={est ? `${est.choice.model}` : '…'} sub={est ? `${est.choice.effort} effort${isManual ? ' · manual' : ''}` : ''} />
       <button class="mt-3 text-xs text-ink-3 hover:text-ink" onclick={() => (manualOpen = !manualOpen)} aria-expanded={manualOpen}>
         {manualOpen ? 'Hide manual' : 'Choose manually'}
         <Icon name="down" size={12} class="inline transition-transform {manualOpen ? 'rotate-180' : ''}" />
       </button>
       {#if manualOpen}
         <div class="mt-3 w-full space-y-3 text-left">
-          <div>
-            <div class="label mb-1.5">Provider</div>
-            <div class="flex flex-wrap gap-1.5">
-              {#each ['claude', 'antigravity'] as p}
-                <button class="chip" aria-pressed={provider === p} onclick={() => (manual = { provider: p as ProviderId })}>{providerName(p)}</button>
-              {/each}
-            </div>
-          </div>
           <div>
             <label class="label mb-1.5 block" for="model">Model</label>
             <select id="model" class="input h-9 text-sm" value={manual.model ?? ''} onchange={(e) => (manual = { ...manual, model: (e.target as HTMLSelectElement).value || undefined })}>
@@ -176,7 +166,7 @@
           <div>
             <div class="label mb-1.5">Effort</div>
             <div class="flex flex-wrap gap-1.5">
-              {#each effortsFor(provider) as e}
+              {#each EFFORTS as e}
                 <button class="chip" aria-pressed={manual.effort === e} onclick={() => (manual = { ...manual, effort: manual.effort === e ? undefined : e })}>{e}</button>
               {/each}
             </div>

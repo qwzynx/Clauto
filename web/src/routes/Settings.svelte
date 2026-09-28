@@ -15,7 +15,7 @@
     service: { kind: 'systemd' | 'launchd' | 'startup'; bootSupported: boolean; description: string; installCommand: string };
     dataDir: string; addresses: { address: string; tailnet: boolean }[]; port: number; trusted: boolean } | null>(null);
   let pin = $state('');
-  let calib = $state<Record<ProviderId, { window: string; week: string }>>({ claude: { window: '', week: '' }, antigravity: { window: '', week: '' } });
+  let calib = $state<Record<ProviderId, { window: string; week: string }>>({ claude: { window: '', week: '' } });
   let saving = $state(false);
   let notifPerm = $state(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported');
 
@@ -133,7 +133,7 @@
   <section class="card p-5">
     <h2 class="font-semibold">Usage data</h2>
     <p class="mt-1 text-[13px] text-ink-3">
-      Claude reports its real 5-hour and weekly percentages after every run. Antigravity doesn't, so Clauto counts usage itself. Enter what Antigravity's own usage screen shows to calibrate it.
+      Claude reports its real 5-hour and weekly percentages after every run. Until it has, Clauto counts usage itself; enter what Claude's own usage screen shows to calibrate it.
     </p>
     <div class="mt-3 space-y-4">
       {#each app.state!.usage as u}
@@ -146,7 +146,7 @@
             <label class="text-xs text-ink-3">5h now %<input class="input tabular mt-1 h-8 w-20 text-sm" type="number" min="0" max="100" bind:value={calib[u.provider].window} /></label>
             <label class="text-xs text-ink-3">week now %<input class="input tabular mt-1 h-8 w-20 text-sm" type="number" min="0" max="100" bind:value={calib[u.provider].week} /></label>
             <button class="btn h-8 text-[13px]" onclick={() => calibrate(u.provider)} disabled={calib[u.provider].window === '' && calib[u.provider].week === ''}>Calibrate</button>
-            {#if u.provider === 'claude'}<button class="btn btn-ghost h-8 text-[13px]" onclick={() => refresh('claude')}><Icon name="refresh" size={14} /> Check now</button>{/if}
+            <button class="btn btn-ghost h-8 text-[13px]" onclick={() => refresh(u.provider)}><Icon name="refresh" size={14} /> Check now</button>
           </div>
         </div>
       {/each}
@@ -157,10 +157,9 @@
     <details>
       <summary class="cursor-pointer font-semibold">Models the dial chooses from</summary>
       <p class="mt-2 text-[13px] text-ink-3">Cheapest first. Low picks from the start of the list, Max from the end, and how big the prompt looks moves the pick within that band.</p>
-      <div class="mt-4 grid gap-6 md:grid-cols-2">
-        {#each ['claude', 'antigravity'] as const as p}
+      <div class="mt-4 max-w-xl">
+        {#each ['claude'] as const as p}
           <div>
-            <div class="mb-2 flex items-center gap-2 text-sm font-medium"><span class="h-2 w-2 rounded-full" style="background: {providerColor(p)}"></span>{providerName(p)}</div>
             <ol class="space-y-1.5">
               {#each s.ladders[p] as r, i}
                 <li class="flex items-center gap-2">
@@ -179,10 +178,6 @@
       <label class="mt-5 block">
         <span class="text-sm font-medium">Note added to Low prompts</span>
         <textarea class="input mt-1.5 h-20 py-2 text-sm" bind:value={s.economyNote}></textarea>
-      </label>
-      <label class="mt-4 block">
-        <span class="text-sm font-medium">Default provider for prompts without a project</span>
-        <select class="input mt-1.5 h-9 w-56 text-sm" bind:value={s.defaultProvider}><option value="claude">Claude</option><option value="antigravity">Antigravity</option></select>
       </label>
     </details>
   </section>

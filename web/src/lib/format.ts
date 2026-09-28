@@ -46,5 +46,5 @@ export function dateTime(ts: number): string {
   return new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-export const providerName = (p: string) => (p === 'antigravity' ? 'Antigravity' : 'Claude');
-export const providerColor = (p: string) => (p === 'antigravity' ? 'var(--series-2)' : 'var(--series-1)');
+export const providerName = (_p: string) => 'Claude';
+export const providerColor = (_p: string) => 'var(--series-1)';

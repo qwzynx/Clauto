@@ -20,7 +20,7 @@
     {#if usage.source === 'server'}
       <span class="text-xs text-ink-3" title="Percentages reported by the provider, updated after every run">live · {ago(usage.updatedAt, app.now)}</span>
     {:else if usage.source === 'local'}
-      <a href="#/settings" class="text-xs text-ink-3 underline decoration-dotted underline-offset-2" title="Antigravity doesn't report limits, so Clauto counts usage itself">
+      <a href="#/settings" class="text-xs text-ink-3 underline decoration-dotted underline-offset-2" title="Claude hasn't reported its limits yet, so Clauto counts usage itself">
         estimated{usage.calibrated ? '' : ' · calibrate'}
       </a>
     {:else}

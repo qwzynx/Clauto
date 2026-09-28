@@ -63,12 +63,11 @@ export function tagOverride(ladder: Rung[], tag: Tag, dial: number, cx: number):
 }
 
 export function choose(settings: Settings, provider: ProviderId, dial: number, prompt: string, manual: ManualOverride = {}): Choice {
-  const p = manual.provider ?? provider;
   const cx = complexity(prompt);
-  const rung = pickRung(settings.ladders[p], dial, cx);
+  const rung = pickRung(settings.ladders[provider], dial, cx);
   const preset = presetOf(dial);
   return {
-    provider: p,
+    provider,
     model: manual.model || rung.model,
     effort: manual.effort ?? rung.effort,
     appendNote: preset === 'low' ? settings.economyNote : '',

@@ -42,7 +42,7 @@ export function computeStats(db: Db): Stats {
   const runsToday = (q.prepare(`SELECT COUNT(*) AS n FROM runs WHERE started_at >= ? AND kind != 'probe'`).get(startOfDay()) as { n: number }).n;
 
   const since = Date.now() - 7 * 24 * 3600_000;
-  const usageSeries = (['claude', 'antigravity'] as ProviderId[]).map((provider) => {
+  const usageSeries = (['claude'] as ProviderId[]).map((provider) => {
     const rows = q
       .prepare('SELECT ts, window_pct, week_pct FROM usage_snapshots WHERE provider = ? AND ts >= ? ORDER BY ts')
       .all(provider, since) as { ts: number; window_pct: number | null; week_pct: number | null }[];

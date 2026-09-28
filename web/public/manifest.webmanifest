@@ -1,7 +1,7 @@
 {
   "name": "Clauto",
   "short_name": "Clauto",
-  "description": "Usage-aware prompting and kanban autopilot for Claude Code and Antigravity",
+  "description": "Usage-aware prompting and kanban autopilot for Claude Code",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

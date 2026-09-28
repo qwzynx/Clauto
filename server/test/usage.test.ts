@@ -68,27 +68,27 @@ test('learns the unit→% ratio from utilization moves', () => {
   assert.ok(u.state('claude').calibrated);
 });
 
-test('local accounting for providers without server data, calibrated by the user', () => {
+test('local accounting before the CLI reports limits, calibrated by the user', () => {
   let now = 0;
   const u = new UsageTracker(tmpDb(), () => now);
-  u.recordRun('antigravity', 0.5, null);
-  let s = u.state('antigravity');
+  u.recordRun('claude', 0.5, null);
+  let s = u.state('claude');
   assert.equal(s.source, 'local');
   assert.equal(s.calibrated, false);
   assert.equal(s.window.resetsAt, WINDOW_MS);
-  u.calibrate('antigravity', 25, null); // user reads 25% on Antigravity's own screen
-  assert.equal(u.state('antigravity').window.usedPct, 25);
-  assert.ok(u.state('antigravity').calibrated);
+  u.calibrate('claude', 25, null); // user reads 25% on Claude's own usage screen
+  assert.equal(u.state('claude').window.usedPct, 25);
+  assert.ok(u.state('claude').calibrated);
   now = WINDOW_MS + 1;
-  assert.equal(u.state('antigravity').window.usedPct, 0);
+  assert.equal(u.state('claude').window.usedPct, 0);
 });
 
 test('hitting the limit locally teaches the cap and sets a reset time', () => {
   const u = new UsageTracker(tmpDb(), () => 1000);
-  u.recordRun('antigravity', 2, null);
-  u.markRateLimited('antigravity', null);
-  assert.equal(u.ratio('antigravity', 'window').value, 50);
-  assert.equal(u.state('antigravity').rateLimitedUntil, 1000 + WINDOW_MS);
+  u.recordRun('claude', 2, null);
+  u.markRateLimited('claude', null);
+  assert.equal(u.ratio('claude', 'window').value, 50);
+  assert.equal(u.state('claude').rateLimitedUntil, 1000 + WINDOW_MS);
 });
 
 test('rejected rate events set rateLimitedUntil to the reset', () => {
@@ -113,7 +113,7 @@ test('a "#model [effort]" tag is found and stripped; unknown tags are left alone
   assert.deepEqual(parseTag('Title\n\nSee #123, then #haiku.', ladder).tag, { model: 'haiku' });
   assert.equal(parseTag('Close #123 and email#opus', ladder).tag, null);
   assert.equal(parseTag('Try #opus maximum', ladder).tag?.effort, undefined);
-  assert.equal(parseTag('Speed up #gemini-3.1-pro-high', DEFAULT_SETTINGS.ladders.antigravity).tag?.model, 'gemini-3.1-pro-high');
+  assert.equal(parseTag('Speed up #claude-sonnet-4.5', [{ model: 'claude-sonnet-4.5', effort: 'high' }]).tag?.model, 'claude-sonnet-4.5');
 });
 
 test('a tag without effort picks among that model\'s rungs', () => {

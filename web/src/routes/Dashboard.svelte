@@ -12,10 +12,7 @@
   import { pct } from '../lib/format.ts';
 
   const s = $derived(app.state!);
-  // Only show Antigravity once it's in use, so a Claude-only setup stays uncluttered.
-  const usages = $derived(
-    s.usage.filter((u) => u.provider === 'claude' || u.source !== 'none' || s.projects.some((p) => p.provider === u.provider) || s.settings.defaultProvider === u.provider),
-  );
+  const usages = $derived(s.usage);
   const soonestReset = $derived(
     Math.min(...s.usage.map((u) => u.window.resetsAt ?? Infinity)),
   );

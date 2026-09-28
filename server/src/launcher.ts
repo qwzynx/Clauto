@@ -189,12 +189,12 @@ export function desktopEntry(): string {
 Type=Application
 Name=Clauto
 GenericName=AI autopilot
-Comment=Usage-aware prompting and kanban autopilot for Claude Code and Antigravity
+Comment=Usage-aware prompting and kanban autopilot for Claude Code
 Exec=${join(root, 'bin/clauto')} open
 Icon=${join(root, 'web/public/icon-512.png')}
 Terminal=false
 Categories=Development;Utility;
-Keywords=claude;antigravity;kanban;obsidian;ai;
+Keywords=claude;kanban;obsidian;ai;
 StartupWMClass=clauto
 `;
 }
@@ -334,9 +334,7 @@ export interface InstallOptions {
 
 export async function install(o: InstallOptions): Promise<void> {
   say('\nInstalling Clauto\n');
-  const missing = ['claude', 'agy'].filter((c) => !has(c));
-  if (missing.length === 2) warn('neither `claude` nor `agy` is on your PATH; install and log in to at least one');
-  else if (missing.length) warn(`\`${missing[0]}\` not found; only ${missing[0] === 'claude' ? 'Antigravity' : 'Claude'} will work`);
+  if (!has('claude')) warn('`claude` is not on your PATH; install Claude Code and log in');
 
   if (!webBuilt()) buildWeb();
   ok('web UI built');

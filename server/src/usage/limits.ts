@@ -24,14 +24,13 @@ interface Meta {
   ratio: Record<Kind, number | null>;
   learned: Record<Kind, number>;
   acc: Record<Kind, Acc>;
-  /** Clauto's own accounting, used when the CLI doesn't report limits (Antigravity). */
+  /** Clauto's own accounting, used when the CLI hasn't reported limits. */
   local: { windowStart: number | null; windowUnits: number; weekStart: number | null; weekUnits: number };
 }
 
 /** Starting guesses (percent per cost unit) until real data arrives. */
 const PRIOR_RATIO: Record<ProviderId, Record<Kind, number>> = {
   claude: { window: 2.5, week: 0.25 },
-  antigravity: { window: 20, week: 2 },
 };
 
 function fresh(): Meta {

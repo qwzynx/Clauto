@@ -18,7 +18,7 @@
   --ink-3: #85847e;
   --ink-inverse: #fcfcfb;
   --accent: #0b0b0b;
-  /* categorical: entity colors (Claude, Antigravity) */
+  /* categorical: entity colors */
   --series-1: #2a78d6;
   --series-2: #eb6834;
   /* status: reserved for state, always with a label or icon */
@@ -90,7 +90,6 @@
   --color-ink-inverse: var(--ink-inverse);
   --color-accent: var(--accent);
   --color-claude: var(--series-1);
-  --color-agy: var(--series-2);
   --color-good: var(--good);
   --color-good-ink: var(--good-ink);
   --color-warning: var(--warning);

@@ -1,5 +1,0 @@
-{"event": "init", "conversation_id": "08056c9f-67a8-4a32-a9d6-e178592b79b7", "init": {"model": "gemini-3.8-flash-low", "cwd": "/tmp/probe"}}
-{"event": "step_update", "step_update": {"conversation_id": "08056c9f-67a8-4a32-a9d6-e178592b79b7", "step_index": 0, "state": "DONE", "step_type": "user_input"}}
-{"event": "step_update", "step_update": {"conversation_id": "08056c9f-67a8-4a32-a9d6-e178592b79b7", "step_index": 1, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "ok"}}
-{"event": "step_update", "step_update": {"conversation_id": "08056c9f-67a8-4a32-a9d6-e178592b79b7", "step_index": 1, "state": "DONE", "step_type": "agent_response", "text_delta": "\n", "duration_seconds": 1.195941322, "usage": {"input_tokens": 12393, "output_tokens": 1, "thinking_tokens": 0, "cache_read_tokens": 0, "total_tokens": 12394}}}
-{"event": "result", "result": {"conversation_id": "08056c9f-67a8-4a32-a9d6-e178592b79b7", "status": "SUCCESS", "response": "ok\n", "duration_seconds": 1.254164825, "num_turns": 1, "usage": {"input_tokens": 12393, "output_tokens": 1, "thinking_tokens": 0, "cache_read_tokens": 0, "total_tokens": 12394}}}

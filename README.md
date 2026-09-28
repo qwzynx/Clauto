@@ -1,16 +1,16 @@
 # Clauto
 
-Usage-aware prompting and an Obsidian Kanban autopilot for **Claude Code** and **Antigravity**.
+Usage-aware prompting and an Obsidian Kanban autopilot for **Claude Code**.
 
 1. **Prompt mode.** Type a prompt and see what it will cost before you send it, as a range (`~2–4% of 5h window`). A dial with Low / Balanced / Max picks the model and effort, or you choose them yourself. Your prompt is sent exactly as written. The only addition is a short "work economically" note on Low, appended after it. After each run, Clauto compares actual usage with the estimate and uses the difference to improve future estimates.
 2. **Autopilot.** Clauto takes the top card of *This week* on each project's board and moves it **This week → Doing → Testing**, or to **Blocked** with the reason written on the card. It stays within a budget per 5-hour window and a weekly cap.
 
-Everything runs locally: one Node process, one SQLite file, and the `claude` / `agy` CLIs you already use. It works on Linux, macOS and Windows.
+Everything runs locally: one Node process, one SQLite file, and the `claude` CLI you already use. It works on Linux, macOS and Windows.
 
 ## Requirements
 
 - Node ≥ 24.12 (the TypeScript server runs directly with Node's type stripping, with no build step)
-- `claude` (Claude Code) and/or `agy` (Antigravity CLI) on your `PATH`, already logged in
+- `claude` (Claude Code) on your `PATH`, already logged in
 - git
 
 ## Install
@@ -80,7 +80,7 @@ In **Projects → Add project**, set:
 
 - **Project folder**: the git repo the AI works in.
 - **Kanban board**: the Obsidian Kanban `.md` file, or the folder it's in. Clauto reads and writes only this file in your vault, plus it reads the notes a card links to (see *Linked notes* below). Use *Create board / Add missing lanes* to get the standard lanes: Icebox, Backlog, This week, Doing, Blocked, Testing, Done.
-- **Test command**, **base branch**, **provider**, the **dial** (or a pinned model and effort; a card can override either with a tag like `#opus max` or `#sonnet`), **allowed permissions**, and optional extra instructions.
+- **Test command**, **base branch**, the **dial** (or a pinned model and effort; a card can override either with a tag like `#opus max` or `#sonnet`), **allowed permissions**, and optional extra instructions.
 
 Projects are an ordered list, and autopilot goes through them by priority (drag to reorder).
 
@@ -129,15 +129,13 @@ Every project has a **Review & push** button (on the Projects list and the proje
 
 ## Where the usage numbers come from
 
-- **Claude:** `claude -p --output-format stream-json` reports the real server-side utilization of the 5-hour and 7-day windows after every run. Clauto shows those numbers as they are, and learns how cost units convert to % from how they move.
-- **Antigravity:** `agy` doesn't report limits, so Clauto counts usage locally, as token counts converted to cost units. You can calibrate this in **Settings → Usage data** by typing in what Antigravity's own usage screen shows. Hitting a limit also teaches Clauto where 100% is.
+`claude -p --output-format stream-json` reports the real server-side utilization of the 5-hour and 7-day windows after every run. Clauto shows those numbers as they are, and learns how cost units convert to % from how they move.
 
 Estimates start from built-in priors. After 10 runs they switch to a regression fitted on your own runs. The dashboard shows how often actual usage lands inside the estimated range.
 
 ## Permissions
 
-- **Claude** runs get `--permission-mode dontAsk` plus the project allowlist: Read/Edit/Write/Glob/Grep, read-only git, `ls`, your test command, and whatever you add. Anything else is denied, and the card goes to Blocked with the denied tool named.
-- **Antigravity** has no per-run allowlist. Edits are auto-approved (`--mode accept-edits`) and shell commands are denied unless allowed in agy's own settings. **Sync rules to Antigravity** on the project page adds the project's `command(...)` rules to `~/.gemini/antigravity-cli/settings.json`. Clauto remembers which rules it added and only ever removes those.
+Runs get `--permission-mode dontAsk` plus the project allowlist: Read/Edit/Write/Glob/Grep, read-only git, `ls`, your test command, and whatever you add. Anything else is denied, and the card goes to Blocked with the denied tool named.
 
 ## Data
 

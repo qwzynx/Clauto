@@ -4,7 +4,7 @@ import type { UsageTracker } from './limits.ts';
 
 const EFFORT_IDX: Record<string, number> = { low: 0, medium: 1, high: 2, xhigh: 3, max: 4 };
 const EFFORT_MULT = [1, 1.5, 2.2, 3, 4];
-const BASE_UNITS: Record<ProviderId, number> = { claude: 0.02, antigravity: 0.012 };
+const BASE_UNITS: Record<ProviderId, number> = { claude: 0.02 };
 const TASK_MULT = 20;
 const MIN_SAMPLES = 10;
 

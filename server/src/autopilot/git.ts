@@ -121,7 +121,7 @@ function normPath(p: string): string {
   return String(p ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
-const AI_NAME = /claude|anthropic|gemini|antigravity/i;
+const AI_NAME = /claude|anthropic/i;
 const isAttribution = (line: string) =>
   /^\s*co-authored-by:/i.test(line) || (AI_NAME.test(line) && /^\s*(🤖|generated\b|signed-off-by:)/i.test(line));
 

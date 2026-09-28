@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Usage-aware prompting and Obsidian Kanban autopilot for Claude Code and Antigravity",
+  "description": "Usage-aware prompting and Obsidian Kanban autopilot for Claude Code",
   "engines": { "node": ">=24.12" },
   "workspaces": ["server", "web"],
   "bin": { "clauto": "bin/clauto" },

@@ -21,7 +21,7 @@ export interface SpawnJsonResult {
 
 /**
  * Run a CLI that prints one JSON object per line, feeding each to onJson.
- * cross-spawn lets `claude`/`agy` be .cmd shims on Windows with arguments passed intact.
+ * cross-spawn lets `claude` be a .cmd shim on Windows with arguments passed intact.
  */
 export function spawnJsonLines(opts: SpawnJsonOptions): Promise<SpawnJsonResult> {
   return new Promise((resolve) => {

@@ -22,7 +22,6 @@ import { Shipper } from './autopilot/ship.ts';
 import { allowedToolsFor, DEFAULT_CLAUDE_TOOLS } from './autopilot/task.ts';
 import { isRepo } from './autopilot/git.ts';
 import { providers } from './providers/index.ts';
-import { syncAgyRules, agyRulesFor, agySettingsFile } from './providers/agy-rules.ts';
 import { computeStats } from './stats.ts';
 import { setStartOnBoot, serviceInstalled, serviceInfo } from './service.ts';
 import type {
@@ -37,7 +36,7 @@ import type {
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version as string;
-const PROVIDERS: ProviderId[] = ['claude', 'antigravity'];
+const PROVIDERS: ProviderId[] = ['claude'];
 
 export function createApp(opts: { db?: Db } = {}) {
   const db = opts.db ?? new Db();
@@ -252,15 +251,14 @@ export function createApp(opts: { db?: Db } = {}) {
     return c.json({ ok: r.result.ok, usage: usage.state(provider), error: r.result.error });
   });
   app.get('/api/models', async (c) => {
-    const [cl, ag] = await Promise.all([providers.claude.models(), providers.antigravity.models()]);
-    return c.json({ claude: cl, antigravity: ag });
+    return c.json({ claude: await providers.claude.models() });
   });
 
   // prompt mode
   app.post('/api/estimate', async (c) => {
     const b = await c.req.json<{ prompt: string; projectId?: number | null; dial: number; manual?: ManualOverride }>();
     const project = b.projectId ? db.getProject(b.projectId) : undefined;
-    const choice = choose(settings(), project?.provider ?? settings().defaultProvider, clamp(b.dial, 0, 1), b.prompt ?? '', b.manual);
+    const choice = choose(settings(), project?.provider ?? 'claude', clamp(b.dial, 0, 1), b.prompt ?? '', b.manual);
     const estimate = estimator.estimate(choice.provider, features(b.prompt ?? '', choice, 'prompt'));
     return c.json({ choice, estimate });
   });
@@ -275,7 +273,7 @@ export function createApp(opts: { db?: Db } = {}) {
     if (project && shipper.job(project.id)?.state === 'running') {
       return c.json({ error: `${project.name} is being merged and pushed right now. Try again in a moment.` }, 409);
     }
-    const choice = choose(settings(), project?.provider ?? settings().defaultProvider, clamp(b.dial, 0, 1), b.prompt, b.manual);
+    const choice = choose(settings(), project?.provider ?? 'claude', clamp(b.dial, 0, 1), b.prompt, b.manual);
     const f = features(b.prompt, choice, 'prompt');
     const estimate = estimator.estimate(choice.provider, f);
     let cwd = project?.dir;
@@ -402,12 +400,6 @@ export function createApp(opts: { db?: Db } = {}) {
       return c.json({ error: (e as Error).message }, 409);
     }
   });
-  app.get('/api/projects/:id/agy-rules', (c) => {
-    const p = db.getProject(Number(c.req.param('id')));
-    if (!p) return c.json({ error: 'not found' }, 404);
-    return c.json({ file: agySettingsFile(), rules: agyRulesFor(p) });
-  });
-  app.post('/api/agy-rules/sync', (c) => c.json(syncAgyRules(db, db.listProjects())));
 
   // autopilot
   app.post('/api/autopilot', async (c) => {
@@ -466,7 +458,7 @@ function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {
   }
   cfg.dial = clamp(Number(cfg.dial), 0, 1);
   cfg.allowedTools = (cfg.allowedTools ?? []).map((t) => String(t).trim()).filter(Boolean);
-  if (!['claude', 'antigravity'].includes(cfg.provider)) cfg.provider = 'claude';
+  cfg.provider = 'claude';
   if (!cfg.model) delete cfg.model;
   if (!cfg.effort) delete cfg.effort;
   return cfg;

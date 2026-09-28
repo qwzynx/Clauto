@@ -46,6 +46,12 @@ const MIGRATIONS: string[] = [
    CREATE INDEX usage_snapshots_ts ON usage_snapshots(provider, ts);`,
   // How the AI proposed to split its changes into commits (JSON).
   `ALTER TABLE tasks ADD COLUMN commit_plan TEXT;`,
+  // Antigravity support was removed: drop its usage data and hand unfinished tasks to Claude
+  // without a session, so they are requeued or finished instead of resuming a foreign conversation.
+  `DELETE FROM usage_snapshots WHERE provider = 'antigravity';
+   DELETE FROM meta WHERE key IN ('usage:antigravity', 'limitHitUnknown:antigravity', 'agyManagedRules');
+   UPDATE tasks SET provider = 'claude', model = NULL, effort = NULL, session_id = NULL
+     WHERE provider = 'antigravity' AND state IN ('picked', 'running', 'verifying', 'committing');`,
 ];
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -66,19 +72,9 @@ export const DEFAULT_SETTINGS: Settings = {
       { model: 'opus', effort: 'xhigh' },
       { model: 'opus', effort: 'max' },
     ],
-    antigravity: [
-      { model: 'gemini-3.8-flash-low', effort: 'low' },
-      { model: 'gemini-3.8-flash-medium', effort: 'medium' },
-      { model: 'gemini-3.8-flash-high', effort: 'medium' },
-      { model: 'gemini-3.8-flash-high', effort: 'high' },
-      { model: 'gemini-3.1-pro-low', effort: 'medium' },
-      { model: 'gemini-3.1-pro-high', effort: 'high' },
-      { model: 'claude-opus-4-6-thinking', effort: 'high' },
-    ],
   },
   economyNote:
     'Work economically: read only the files you need, avoid re-reading files, skip optional exploration, and keep your final reply short.',
-  defaultProvider: 'claude',
   probeIntervalMin: 12,
   startOnBoot: false,
 };
@@ -148,13 +144,14 @@ export class Db {
   // --- settings ---
 
   getSettings(): Settings {
-    const stored = this.getMeta<Partial<Settings>>('settings', {});
+    // Older settings may still carry Antigravity's ladder and a default provider.
+    const { defaultProvider: _, ...stored } = this.getMeta<Partial<Settings> & { defaultProvider?: string }>('settings', {});
     return {
       ...DEFAULT_SETTINGS,
       ...stored,
       activeHours: { ...DEFAULT_SETTINGS.activeHours, ...stored.activeHours },
       notifications: { ...DEFAULT_SETTINGS.notifications, ...stored.notifications },
-      ladders: { ...DEFAULT_SETTINGS.ladders, ...stored.ladders },
+      ladders: { claude: stored.ladders?.claude?.length ? stored.ladders.claude : DEFAULT_SETTINGS.ladders.claude },
     };
   }
 
@@ -170,7 +167,7 @@ export class Db {
       priority: number;
       config: string;
     }[];
-    return rows.map((r) => ({ ...DEFAULT_PROJECT, ...JSON.parse(r.config), id: r.id, priority: r.priority }));
+    return rows.map((r) => ({ ...DEFAULT_PROJECT, ...JSON.parse(r.config), provider: 'claude', id: r.id, priority: r.priority }));
   }
 
   getProject(id: number): Project | undefined {
