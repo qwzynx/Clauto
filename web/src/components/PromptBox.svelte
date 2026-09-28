@@ -49,18 +49,26 @@
     api.get<Record<ProviderId, string[]>>('/models').then((m) => (models = m)).catch(() => {});
   });
 
-  // Live estimate, debounced.
+  // Live estimate, throttled rather than debounced so the dial's caption keeps
+  // up while it is being dragged. Only the newest request may land, so a slow
+  // older reply can't snap the caption back.
   let timer: ReturnType<typeof setTimeout>;
+  let lastSent = 0;
+  let seq = 0;
   $effect(() => {
     const body = { prompt, dial, projectId, manual: { ...manual } };
     clearTimeout(timer);
     timer = setTimeout(async () => {
+      lastSent = Date.now();
+      const mine = ++seq;
       try {
-        est = await api.post<EstimateResponse>('/estimate', body);
+        const res = await api.post<EstimateResponse>('/estimate', body);
+        if (mine === seq) est = res;
       } catch {
         // offline or needs PIN; the UI shows that elsewhere
       }
-    }, 220);
+    }, Math.max(0, lastSent + 150 - Date.now()));
+    return () => clearTimeout(timer);
   });
 
   const provider = $derived(est?.choice.provider ?? manual.provider ?? appState.projects.find((p) => p.id === projectId)?.provider ?? appState.settings.defaultProvider);

@@ -23,51 +23,90 @@
 
   const angle = (v: number) => Math.PI * (1 - v); // 0 → left (π), 1 → right (0)
   const pt = (v: number, rad = r) => ({ x: cx + rad * Math.cos(angle(v)), y: cy - rad * Math.sin(angle(v)) });
-  function arc(from: number, to: number, rad = r) {
-    const a = pt(from, rad);
-    const b = pt(to, rad);
-    return `M ${a.x} ${a.y} A ${rad} ${rad} 0 0 1 ${b.x} ${b.y}`;
-  }
+
+  // The fill is the full track drawn with a dash, so a drag only touches one
+  // attribute instead of rebuilding an arc path every frame.
+  const track = $derived.by(() => {
+    const a = pt(0);
+    const b = pt(1);
+    return `M ${a.x} ${a.y} A ${r} ${r} 0 0 1 ${b.x} ${b.y}`;
+  });
+  const detents = $derived(
+    PRESETS.map((p) => ({ ...p, a: pt(p.at, r - stroke - 4), b: pt(p.at, r - stroke + 1), lbl: pt(p.at, r + stroke + 12) })),
+  );
 
   const preset = $derived(value < 0.34 ? 'low' : value < 0.67 ? 'balanced' : 'max');
   const knob = $derived(pt(value));
 
   let svg: SVGSVGElement;
   let dragging = $state(false);
+  let box: DOMRect | null = null;
+  let pending: { x: number; y: number } | null = null;
+  let frame = 0;
 
-  function fromPointer(e: PointerEvent) {
-    const box = svg.getBoundingClientRect();
-    const x = ((e.clientX - box.left) / box.width) * w - cx;
-    const y = cy - ((e.clientY - box.top) / box.height) * h;
-    let a = Math.atan2(Math.max(y, -r * 0.3), x);
-    if (a < 0) a = x < 0 ? Math.PI : 0;
-    let v = 1 - a / Math.PI;
+  // Pointer position → dial value. Uses the rect cached at pointerdown so a
+  // drag never forces a layout, and below the baseline it holds whichever end
+  // the knob is already nearest instead of flipping across the bottom.
+  function toValue(clientX: number, clientY: number) {
+    if (!box) return value;
+    const x = ((clientX - box.left) / box.width) * w - cx;
+    const y = cy - ((clientY - box.top) / box.height) * h;
+    let v = y < 0 ? (value < 0.5 ? 0 : 1) : 1 - Math.atan2(y, x) / Math.PI;
     // Gentle snap to the three detents.
     for (const p of PRESETS) if (Math.abs(v - p.at) < 0.035) v = p.at;
-    value = Math.round(Math.min(1, Math.max(0, v)) * 100) / 100;
+    return Math.round(Math.min(1, Math.max(0, v)) * 100) / 100;
+  }
+
+  // At most one update per frame, however fast the pointer reports.
+  function flush() {
+    frame = 0;
+    if (!pending) return;
+    const v = toValue(pending.x, pending.y);
+    pending = null;
+    if (v !== value) value = v;
+  }
+  function schedule(e: PointerEvent) {
+    pending = { x: e.clientX, y: e.clientY };
+    if (!frame) frame = requestAnimationFrame(flush);
   }
 
   function down(e: PointerEvent) {
+    if (e.button !== 0) return;
+    box = svg.getBoundingClientRect();
+    // Only the ring grabs; a click on the readout in the middle does nothing.
+    const x = ((e.clientX - box.left) / box.width) * w - cx;
+    const y = cy - ((e.clientY - box.top) / box.height) * h;
+    if (Math.hypot(x, y) < r * 0.55) return;
+    e.preventDefault();
+    svg.focus({ preventScroll: true });
     dragging = true;
     svg.setPointerCapture(e.pointerId);
-    fromPointer(e);
+    schedule(e);
   }
   function move(e: PointerEvent) {
-    if (dragging) fromPointer(e);
+    if (dragging) schedule(e);
   }
   function up() {
+    if (!dragging) return;
+    if (frame) cancelAnimationFrame(frame);
+    flush();
     dragging = false;
+    box = null;
   }
   function key(e: KeyboardEvent) {
     const step = e.shiftKey ? 0.1 : 0.02;
     if (e.key === 'ArrowRight' || e.key === 'ArrowUp') value = Math.min(1, +(value + step).toFixed(2));
     else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') value = Math.max(0, +(value - step).toFixed(2));
+    else if (e.key === 'Home') value = 0;
+    else if (e.key === 'End') value = 1;
     else if (e.key === '1') value = 0.15;
     else if (e.key === '2') value = 0.5;
     else if (e.key === '3') value = 0.9;
     else return;
     e.preventDefault();
   }
+
+  $effect(() => () => cancelAnimationFrame(frame));
 </script>
 
 <div class="flex flex-col items-center select-none">
@@ -76,7 +115,7 @@
     width={w}
     height={h}
     viewBox="0 0 {w} {h}"
-    class="touch-none {dragging ? 'cursor-grabbing' : 'cursor-grab'} overflow-visible"
+    class="touch-none overflow-visible outline-none {dragging ? 'cursor-grabbing' : 'cursor-grab'}"
     role="slider"
     tabindex="0"
     aria-label="Usage level"
@@ -91,20 +130,24 @@
     onkeydown={key}
   >
     <!-- track -->
-    <path d={arc(0, 1)} fill="none" stroke="var(--surface-3)" stroke-width={stroke} stroke-linecap="round" />
-    <!-- fill -->
-    {#if value > 0.005}
-      <path d={arc(0, value)} fill="none" stroke="var(--ink)" stroke-width={stroke} stroke-linecap="round" />
-    {/if}
+    <path d={track} fill="none" stroke="var(--surface-3)" stroke-width={stroke} stroke-linecap="round" />
+    <!-- fill: same path, revealed by a dash; pathLength makes the dash the value itself -->
+    <path
+      d={track}
+      fill="none"
+      stroke="var(--ink)"
+      stroke-width={stroke}
+      stroke-linecap="round"
+      pathLength="1"
+      stroke-dasharray="{value} 2"
+      visibility={value > 0.005 ? 'visible' : 'hidden'}
+    />
     <!-- detents -->
-    {#each PRESETS as p}
-      {@const a = pt(p.at, r - stroke - 4)}
-      {@const b = pt(p.at, r - stroke + 1)}
-      {@const lbl = pt(p.at, r + stroke + 12)}
-      <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={preset === p.id ? 'var(--ink)' : 'var(--ink-3)'} stroke-width="2" stroke-linecap="round" />
+    {#each detents as p (p.id)}
+      <line x1={p.a.x} y1={p.a.y} x2={p.b.x} y2={p.b.y} stroke={preset === p.id ? 'var(--ink)' : 'var(--ink-3)'} stroke-width="2" stroke-linecap="round" />
       <text
-        x={lbl.x}
-        y={lbl.y}
+        x={p.lbl.x}
+        y={p.lbl.y}
         text-anchor={p.at < 0.3 ? 'end' : p.at > 0.7 ? 'start' : 'middle'}
         dominant-baseline="middle"
         style="font-size: 11.5px; font-weight: {preset === p.id ? 650 : 500}; fill: {preset === p.id ? 'var(--ink)' : 'var(--ink-3)'}"
@@ -112,11 +155,13 @@
         {p.label}
       </text>
     {/each}
-    <!-- knob -->
-    <circle cx={knob.x} cy={knob.y} r={dragging ? 11 : 9.5} fill="var(--surface)" stroke="var(--ink)" stroke-width="2.5" style="transition: r 0.12s" />
+    <!-- knob: moved with a transform, grown with a scale, so neither re-lays out the SVG -->
+    <g transform="translate({knob.x} {knob.y})" pointer-events="none">
+      <circle r="9.5" fill="var(--surface)" stroke="var(--ink)" stroke-width="2.5" class="knob" class:grab={dragging} />
+    </g>
     <!-- centre readout -->
-    <text x={cx} y={cy - r * 0.34} text-anchor="middle" style="font-size: 15px; font-weight: 650; fill: var(--ink)">{caption}</text>
-    <text x={cx} y={cy - r * 0.34 + 18} text-anchor="middle" style="font-size: 11.5px; fill: var(--ink-3)">{sub}</text>
+    <text x={cx} y={cy - r * 0.34} text-anchor="middle" pointer-events="none" style="font-size: 15px; font-weight: 650; fill: var(--ink)">{caption}</text>
+    <text x={cx} y={cy - r * 0.34 + 18} text-anchor="middle" pointer-events="none" style="font-size: 11.5px; fill: var(--ink-3)">{sub}</text>
   </svg>
 
   <div class="mt-1 inline-flex rounded-full border border-line bg-surface-2 p-0.5" role="group" aria-label="Usage presets">
@@ -130,3 +175,15 @@
     {/each}
   </div>
 </div>
+
+<style>
+  .knob {
+    transition: transform 0.12s;
+  }
+  .knob.grab {
+    transform: scale(1.16);
+  }
+  svg:focus-visible .knob {
+    stroke-width: 3.5;
+  }
+</style>
