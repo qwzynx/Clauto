@@ -218,9 +218,22 @@ export function addMissingLanes(b: Board) {
   }
 }
 
+/** Kanban plugin settings for new boards, from the "Project Board" Obsidian template. */
+const BOARD_SETTINGS = {
+  'kanban-plugin': 'board',
+  'show-checkboxes': false,
+  'date-format': 'YYYY-MM-DD',
+  'date-display-format': 'MMM D',
+  'link-date-to-daily-note': true,
+  'archive-with-date': true,
+  'max-archive-size': -1,
+  'lane-width': 260,
+  'show-relative-date': true,
+};
+
 export function newBoardText(): string {
-  const lanes = LANES.map((n) => `## ${n}\n\n${n === 'Done' ? '**Complete**\n' : ''}\n\n`).join('');
-  return `---\n\nkanban-plugin: board\n\n---\n\n${lanes}\n%% kanban:settings\n\`\`\`\n{"kanban-plugin":"board","list-collapse":[false,false,false,false,false,false,false]}\n\`\`\`\n%%`;
+  const lanes = LANES.map((n) => `## ${n}\n\n${n === 'Done' ? '**Complete**\n\n' : ''}\n\n`).join('');
+  return `---\n\nkanban-plugin: board\n\n---\n\n${lanes}\n%% kanban:settings\n\`\`\`\n${JSON.stringify(BOARD_SETTINGS)}\n\`\`\`\n%%`;
 }
 
 /** Stable key for diffing: the Clauto id if present, otherwise the title. */
