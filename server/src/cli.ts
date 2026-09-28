@@ -6,6 +6,7 @@ import { Db } from './db.ts';
 import { Auth } from './auth.ts';
 import { installService, uninstallService } from './service.ts';
 import * as launcher from './launcher.ts';
+import { exitOnCodeChange } from './reload.ts';
 import type { AppState } from '../../shared/types.ts';
 
 function flag(args: string[], name: string): string | undefined {
@@ -43,7 +44,9 @@ Setup
   uninstall [--purge]   remove the service, command and launcher entry (--purge: also your data)
 
 Advanced
-  serve [--port 4711] [--host ::]   run the server in the foreground
+  serve [--port 4711] [--host ::] [--restart-on-change]
+                                    run the server in the foreground
+                                    (--restart-on-change: exit when server code changes, for a supervisor to restart)
   install-service [--boot] | uninstall-service
   supervise [--port 4711]           keep the server running, restarting it if it exits (the Windows service)`;
 
@@ -54,11 +57,12 @@ async function main() {
   switch (cmd) {
     case 'serve': {
       const host = flag(args, 'host') ?? process.env.CLAUTO_HOST ?? '::';
-      const { app, boot } = createApp();
-      serve({ fetch: app.fetch, port, hostname: host }, () => {
+      const server = createApp();
+      serve({ fetch: server.app.fetch, port, hostname: host }, () => {
         console.log(`Clauto listening on:\n  ${addresses(port).join('\n  ')}`);
-        boot();
+        server.boot();
       });
+      if (args.includes('--restart-on-change')) exitOnCodeChange(server);
       // Exit straight away: state is already in SQLite, and an interrupted task
       // resumes from its saved session on the next start.
       const exit = () => process.exit(0);

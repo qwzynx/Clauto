@@ -149,7 +149,7 @@ export async function supervise(port: number): Promise<void> {
       // no log yet
     }
     const out = openSync(logFile(), 'a');
-    const child = spawn(process.execPath, [cliPath(), 'serve', '--port', String(port)], { cwd: repoRoot(), stdio: ['ignore', out, out], windowsHide: true });
+    const child = spawn(process.execPath, [cliPath(), 'serve', '--port', String(port), '--restart-on-change'], { cwd: repoRoot(), stdio: ['ignore', out, out], windowsHide: true });
     await new Promise((r) => child.on('exit', r));
     closeSync(out);
     await new Promise((r) => setTimeout(r, 5000));

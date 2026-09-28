@@ -20,6 +20,11 @@ export class Shipper {
     this.autopilot = autopilot;
   }
 
+  /** A merge and push is in progress in some project. */
+  get running(): boolean {
+    return [...this.jobs.values()].some((j) => j.state === 'running');
+  }
+
   job(projectId: number): ShipJob | null {
     return this.jobs.get(projectId) ?? null;
   }

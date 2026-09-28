@@ -14,7 +14,7 @@ test('launcher entry opens Clauto through the repo wrapper', () => {
 
 test('systemd unit restarts on crash, runs the chosen port and kills children with the service', () => {
   const u = unitText(4801);
-  assert.match(u, /ExecStart=.*server\/src\/cli\.ts serve --port 4801/);
+  assert.match(u, /ExecStart=.*server\/src\/cli\.ts serve --port 4801 --restart-on-change/);
   assert.match(u, /Restart=always/);
   assert.match(u, /KillMode=control-group/);
   assert.match(u, /DBUS_SESSION_BUS_ADDRESS=unix:path=\/run\/user\/\d+\/bus/);

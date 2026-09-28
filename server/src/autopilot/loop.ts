@@ -33,6 +33,8 @@ export class Autopilot {
   private warned = new Set<string>();
   /** Projects whose finished work is being merged and pushed; autopilot leaves them alone meanwhile. */
   private held = new Set<number>();
+  /** The server restarts once the current task is done, so no new one starts. */
+  private draining = false;
   onChange: (s: AutopilotStatus) => void = () => {};
 
   constructor(ctx: Ctx) {
@@ -94,6 +96,15 @@ export class Autopilot {
     return (this.busy && this.status.current?.projectId === projectId) || this.tasks.pending()?.project_id === projectId;
   }
 
+  drain() {
+    this.draining = true;
+  }
+
+  /** A task is running. */
+  get working(): boolean {
+    return this.busy;
+  }
+
   wake(delay = 0) {
     this.clearTimer();
     this.wakeAt = Date.now() + delay;
@@ -122,7 +133,7 @@ export class Autopilot {
   }
 
   private async tick() {
-    if (this.busy) return;
+    if (this.busy || this.draining) return;
     if (!this.status.enabled) {
       this.set({ mode: 'off', reason: this.tasks.pending() ? 'an interrupted task will resume when autopilot starts' : 'stopped', nextWakeAt: null });
       return;

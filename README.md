@@ -35,7 +35,7 @@ That's it. The installer:
 - checks Node, installs dependencies and builds the UI
 - adds a `clauto` command in `~/.local/bin` (on Windows it also puts that folder on your `PATH`)
 - adds **Clauto** to your app launcher: the app menu on Linux, `~/Applications` (Spotlight, Launchpad) on macOS, the Start menu on Windows
-- sets up a background service, so Clauto runs 24/7, restarts if it crashes and starts when you log in:
+- sets up a background service, so Clauto runs 24/7, restarts if it crashes or its server code changes (after the running task finishes) and starts when you log in:
 
   | OS | Service |
   | --- | --- |

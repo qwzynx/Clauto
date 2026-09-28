@@ -442,7 +442,11 @@ export function createApp(opts: { db?: Db } = {}) {
     watcher.close();
   }
 
-  return { app, boot, close, db, autopilot, shipper, hub, usage, runner, store, estimator };
+  // For a restart on code changes: let running work finish and start nothing new.
+  const drain = () => autopilot.drain();
+  const idle = () => !autopilot.working && !shipper.running && runner.activeCount === 0;
+
+  return { app, boot, close, drain, idle, db, autopilot, shipper, hub, usage, runner, store, estimator };
 }
 
 function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {

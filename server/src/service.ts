@@ -2,6 +2,7 @@
 //   Linux    systemd user unit (restarts on crash, starts at login, optionally at boot via lingering)
 //   macOS    launchd agent in ~/Library/LaunchAgents (KeepAlive restarts it, RunAtLoad starts it at login)
 //   Windows  hidden launcher in the Startup folder running `clauto supervise`, which restarts the server on crash
+// Each runs `serve --restart-on-change`, so the server exits after its code changes and comes back on the new code.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, existsSync, unlinkSync, readFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
@@ -36,9 +37,9 @@ export function serviceInfo() {
     installed: serviceInstalled(),
     bootSupported: kind === 'systemd',
     description: {
-      systemd: 'Running as a systemd user service. It restarts itself if it crashes.',
-      launchd: 'Running as a launchd agent. It starts when you log in and restarts itself if it crashes.',
-      startup: 'Starts in the background when you sign in to Windows, and restarts itself if it crashes.',
+      systemd: 'Running as a systemd user service. It restarts itself if it crashes or its code changes.',
+      launchd: 'Running as a launchd agent. It starts when you log in and restarts itself if it crashes or its code changes.',
+      startup: 'Starts in the background when you sign in to Windows, and restarts itself if it crashes or its code changes.',
     }[kind],
     installCommand: isWin ? 'install.cmd' : './install.sh',
   };
@@ -73,7 +74,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=${repoRoot()}
-ExecStart=${process.execPath} ${cliPath()} serve --port ${port}
+ExecStart=${process.execPath} ${cliPath()} serve --port ${port} --restart-on-change
 Restart=always
 RestartSec=5
 Environment=PATH=${servicePath()}
@@ -102,7 +103,7 @@ function systemdAvailable(): boolean {
 const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 export function plistText(port: number): string {
-  const args = [process.execPath, cliPath(), 'serve', '--port', String(port)];
+  const args = [process.execPath, cliPath(), 'serve', '--port', String(port), '--restart-on-change'];
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
