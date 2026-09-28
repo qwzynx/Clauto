@@ -52,6 +52,36 @@ export function vaultRoot(boardFile: string): string {
   }
 }
 
+/**
+ * Claude permission rules that keep the AI out of every configured vault. Without them its
+ * Read, Edit, Glob and Grep tools could open any file on disk, vault included. When `cwd` is
+ * inside a vault, everything in that vault except the way down to `cwd` is denied, plus the
+ * board. Nothing that holds `cwd` is ever denied, or the AI couldn't work there at all.
+ */
+export function vaultDenyRules(kanbanPaths: string[], cwd: string): string[] {
+  const dir = canonical(cwd);
+  const paths = new Set<string>();
+  for (const k of kanbanPaths) {
+    const board = canonical(k);
+    paths.add(board);
+    const root = vaultRoot(isDir(board) ? join(board, 'board.md') : board);
+    paths.add(root);
+    if (!holds(root, dir)) continue;
+    for (let at = dir; at !== root; ) {
+      const up = dirname(at);
+      if (up === at) break;
+      for (const name of names(up)) paths.add(join(up, name));
+      at = up;
+    }
+  }
+  return [...paths]
+    .filter((p) => !holds(p, dir))
+    .flatMap((p) => {
+      const r = ruleRoot(p);
+      return [`Read(${r})`, `Read(${r}/**)`, `Edit(${r})`, `Edit(${r}/**)`];
+    });
+}
+
 /** Read the notes a card links to. Links that don't resolve to a note inside the vault are skipped. */
 export function linkedNotes(boardFile: string, cardText: string): LinkedNote[] {
   const targets = linkTargets(cardText);
@@ -171,6 +201,25 @@ function distance(from: string, file: string): number {
   let i = 0;
   while (i < a.length && i < b.length && a[i] === b[i]) i++;
   return a.length - i + (b.length - i);
+}
+
+/** Whether `dir` is `path` or inside it. */
+function holds(path: string, dir: string): boolean {
+  return dir === path || dir.startsWith(path.endsWith(sep) ? path : path + sep);
+}
+
+function names(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+/** An absolute path as a permission rule path: "//home/me/Vault", "//c/Users/me/Vault" on Windows, glob characters escaped. */
+function ruleRoot(p: string): string {
+  const posix = process.platform === 'win32' ? p.replace(/\\/g, '/').replace(/^([a-zA-Z]):/, (_, d: string) => `/${d.toLowerCase()}`) : p;
+  return '/' + posix.replace(/[*?[\]\\]/g, '\\$&');
 }
 
 function isDir(p: string): boolean {

@@ -32,6 +32,7 @@ test('parses the real Claude stream: text, session, usage, cost and 5h/7d limits
     effort: 'low',
     allowedTools: ['Read', 'Bash(npm test:*)'],
     append: 'be brief',
+    deny: ['Read(//home/me/Vault/**)'],
     onEvent: (e) => events.push(e.kind),
   });
   assert.equal(r.ok, true);
@@ -49,6 +50,9 @@ test('parses the real Claude stream: text, session, usage, cost and 5h/7d limits
   assert.deepEqual(argv.slice(argv.indexOf('--allowedTools') + 1, argv.indexOf('--allowedTools') + 3), ['Read', 'Bash(npm test:*)']);
   assert.equal(argv[argv.indexOf('--permission-mode') + 1], 'dontAsk');
   assert.equal(argv[argv.indexOf('--append-system-prompt') + 1], 'be brief');
+  const settings = JSON.parse(argv[argv.indexOf('--settings') + 1]);
+  assert.deepEqual(settings.permissions, { deny: ['Read(//home/me/Vault/**)'] });
+  assert.equal(settings.includeCoAuthoredBy, false);
 });
 
 test('rate info conversion', () => {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { linkTargets, linkedNotes, notesSection, vaultRoot } from '../src/kanban/links.ts';
+import { linkTargets, linkedNotes, notesSection, vaultDenyRules, vaultRoot } from '../src/kanban/links.ts';
 import { taskPrompt } from '../src/autopilot/task.ts';
 import { canonical } from '../src/paths.ts';
 
@@ -87,4 +87,29 @@ test('task prompt adds linked notes after the card; their #tags never pick the m
   assert.match(prompt, /^Build login\n\nSee \[\[Tagged\]\]\n\n---\n\n/);
   assert.match(prompt, /### Specs\/Tagged\.md \(linked as \[\[Tagged\]\]\)\n\nuse #opus max for this/);
   assert.equal(taskPrompt(card, ladder).prompt, 'Build login\n\nSee [[Tagged]]');
+});
+
+test('deny rules keep Claude out of a vault outside its folder', () => {
+  const { root, board } = vault();
+  const repo = mkdtempSync(join(tmpdir(), 'clauto-repo-'));
+  const rules = vaultDenyRules([board], repo);
+  const r = '/' + canonical(root);
+  for (const rule of [`Read(${r})`, `Read(${r}/**)`, `Edit(${r})`, `Edit(${r}/**)`]) assert.ok(rules.includes(rule), rule);
+  assert.ok(rules.every((x) => !x.includes(canonical(repo))));
+});
+
+test('with its folder inside the vault, Claude is denied everything else in the vault', () => {
+  const { root, board, put } = vault();
+  put('Code/app/main.ts', '');
+  put('Code/other/x.md', '');
+  const rules = vaultDenyRules([board], join(root, 'Code/app'));
+  const at = (rel: string) => `Read(/${rel ? join(canonical(root), rel) : canonical(root)})`;
+  for (const rel of ['Secret.md', 'Specs', 'Boards', '.obsidian', 'Code/other']) assert.ok(rules.includes(at(rel)), rel);
+  for (const rel of ['', 'Code', 'Code/app']) assert.ok(!rules.includes(at(rel)), rel || 'vault root');
+});
+
+test('when the folder is the vault itself, only the board is denied', () => {
+  const { root, board } = vault();
+  const b = '/' + canonical(board);
+  assert.deepEqual(vaultDenyRules([board], root), [`Read(${b})`, `Read(${b}/**)`, `Edit(${b})`, `Edit(${b}/**)`]);
 });

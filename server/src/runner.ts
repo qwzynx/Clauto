@@ -5,6 +5,7 @@ import type { Estimator, Features } from './usage/estimator.ts';
 import type { Choice, Estimate, RunSummary } from '../../shared/types.ts';
 import type { RunResult } from './claude/types.ts';
 import { runClaude } from './claude/claude.ts';
+import { vaultDenyRules } from './kanban/links.ts';
 
 export interface ExecuteParams {
   kind: 'prompt' | 'task' | 'probe';
@@ -115,6 +116,11 @@ export class Runner {
         effort: p.choice.effort,
         allowedTools: p.allowedTools,
         disallowedTools: p.disallowedTools,
+        // Every run, whatever its folder, is kept out of the vaults: the AI only sees notes Clauto copies into the prompt.
+        deny: vaultDenyRules(
+          this.db.listProjects().map((pr) => pr.kanbanPath).filter(Boolean),
+          p.cwd,
+        ),
         jsonSchema: p.jsonSchema,
         resumeId: p.resumeId,
         signal: controller.signal,

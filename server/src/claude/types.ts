@@ -24,6 +24,8 @@ export interface RunOptions {
   effort: string;
   allowedTools?: string[];
   disallowedTools?: string[];
+  /** Permission deny rules, e.g. "Read(//home/me/Vault/**)". They win over any allowed tool. */
+  deny?: string[];
   jsonSchema?: object;
   resumeId?: string | null;
   signal?: AbortSignal;

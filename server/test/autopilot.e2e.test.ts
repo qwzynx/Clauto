@@ -1,6 +1,6 @@
 import { test, before, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -384,7 +384,10 @@ test('the AI splits its work into the commits it proposes, without attribution l
   assert.match(readFileSync(f.boardFile, 'utf8'), /@[0-9a-f]+ \(2 commits\)/);
   // Claude itself is told not to add attribution either.
   const args: string[] = fakeCalls(f.log)[0].args;
-  assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]), { includeCoAuthoredBy: false, attribution: { commit: '', pr: '' } });
+  const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+  assert.deepEqual([settings.includeCoAuthoredBy, settings.attribution], [false, { commit: '', pr: '' }]);
+  // Nor can it reach the board through its own tools: Clauto hands it the card.
+  assert.ok(settings.permissions.deny.includes(`Read(/${realpathSync(f.boardFile)})`));
 });
 
 const local = { incoming: { socket: { remoteAddress: '127.0.0.1' } } };
