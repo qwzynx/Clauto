@@ -332,7 +332,7 @@ export class TaskRunner {
           jsonSchema: RESULT_SCHEMA,
           resumeId: first ? null : this.get(task.id).session_id,
           estimate: first ? (opts.est ?? null) : null,
-          features: first ? features(nextPrompt, choice, 'task') : null,
+          features: first ? features(nextPrompt, choice, 'task', p.id) : null,
           signal,
           onSession: (id) => this.update(task.id, { session_id: id }),
         });

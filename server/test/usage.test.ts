@@ -59,13 +59,38 @@ test('a limit hit without a reset time waits for the remembered reset of the ful
 test('learns the unit→% ratio from utilization moves', () => {
   const u = new UsageTracker(tmpDb(), () => 1);
   assert.equal(u.ratio('window').learned, false);
-  u.recordRun(1, rate(10, 1)); // starts the accumulator
-  u.recordRun(1, rate(11, 1)); // +1 < minDelta 2: keep accumulating
-  u.recordRun(1, rate(14, 2)); // +4 over 2 units
+  u.recordRun(0.1, rate(10, 1)); // starts the stretch
+  u.recordRun(0.5, rate(12, 1)); // 0.5 units × prior 2.5 is under 3 points: keep going
+  u.recordRun(1, rate(16, 2)); // 1.5 units moved the window 6 points
   const r = u.ratio('window');
   assert.equal(r.learned, true);
-  assert.equal(r.value, 2);
+  assert.equal(r.value, 4);
   assert.ok(u.state().calibrated);
+});
+
+test('usage from outside Clauto does not inflate the ratio', () => {
+  const u = new UsageTracker(tmpDb(), () => 1);
+  u.recordRun(0.01, rate(1, 1));
+  // Tiny runs while the user works in the CLI: the window jumps, but Clauto spent little.
+  for (let p = 6; p <= 26; p += 5) u.recordRun(0.01, rate(p, 1));
+  assert.equal(u.ratio('window').learned, false);
+  // Stretches at 3 %/unit, some inflated by outside use.
+  let pct = 26;
+  for (let i = 0; i < 12; i++) {
+    pct += 3 + (i % 3 === 0 ? 5 : 0);
+    u.recordRun(1, rate(pct, 1));
+  }
+  const r = u.ratio('window').value;
+  assert.ok(r >= 2.5 && r <= 3.5, `ratio=${r}`);
+  assert.ok(u.ratio('week').value <= r);
+});
+
+test('ratios learned the old way are dropped', () => {
+  const db = tmpDb();
+  db.setMeta('usage', { source: 'server', ratio: { window: 2009, week: 282 }, learned: { window: 2, week: 2 } });
+  const u = new UsageTracker(db, () => 1);
+  assert.deepEqual(u.ratio('window'), { value: 2.5, learned: false });
+  assert.equal(u.state().source, 'server');
 });
 
 test('local accounting before the CLI reports limits, calibrated by the user', () => {
@@ -150,14 +175,20 @@ test('ridge recovers a linear relation', () => {
     X.push([1, a]);
     y.push(2 + 3 * a);
   }
-  const w = ridge(X, y, 1e-6);
+  const { w } = ridge(X, y, 1e-6);
   assert.ok(Math.abs(w[0] - 2) < 1e-3 && Math.abs(w[1] - 3) < 1e-3, w.join(','));
 });
 
-test('estimator uses priors first, then fits real runs', () => {
+const insertRun = (db: Db, f: object, cost: number, model = 'sonnet', effort = 'medium') =>
+  db.sql
+    .prepare(
+      `INSERT INTO runs (kind, model, effort, preset, prompt, features, status, started_at, cost_units) VALUES ('prompt',?,?,'balanced','x',?, 'done', 0, ?)`,
+    )
+    .run(model, effort, JSON.stringify(f), cost);
+
+test('estimator uses priors first and learns from the very first run', () => {
   const db = tmpDb();
-  const u = new UsageTracker(db);
-  const est = new Estimator(db, u);
+  const est = new Estimator(db, new UsageTracker(db));
   const choice = choose(DEFAULT_SETTINGS, 0.5, 'Add a button');
   const f = features('Add a button', choice, 'prompt');
   const e0 = est.estimate(f);
@@ -165,16 +196,47 @@ test('estimator uses priors first, then fits real runs', () => {
   assert.deepEqual(e0.units, priorUnits(f));
   assert.ok(e0.window!.lo < e0.window!.hi);
 
-  const ins = db.sql.prepare(
-    `INSERT INTO runs (kind, model, effort, preset, prompt, features, status, started_at, cost_units) VALUES ('prompt','sonnet','medium','balanced','x',?, 'done', 0, ?)`,
-  );
-  for (let i = 0; i < 20; i++) ins.run(JSON.stringify({ ...f, tokens: 10 + i * 50 }), 0.1 * (1 + (i % 3) * 0.1));
+  const actual = e0.units.mid * 5;
+  insertRun(db, f, actual, choice.model, choice.effort);
   est.invalidate();
   const e1 = est.estimate(f);
   assert.equal(e1.basis, 'model');
-  assert.equal(e1.samples, 20);
-  assert.ok(e1.units.mid > 0.07 && e1.units.mid < 0.15, `mid=${e1.units.mid}`);
-  assert.ok(e1.units.lo < e1.units.mid && e1.units.mid < e1.units.hi);
+  assert.equal(e1.samples, 1);
+  assert.ok(e1.units.mid > e0.units.mid * 1.5 && e1.units.mid < actual, `mid=${e1.units.mid}`);
+
+  for (let i = 0; i < 9; i++) insertRun(db, f, actual, choice.model, choice.effort);
+  est.invalidate();
+  const e10 = est.estimate(f);
+  assert.ok(e10.units.mid > actual * 0.8 && e10.units.mid < actual * 1.05, `mid=${e10.units.mid}`);
+  // Consistent runs narrow the range.
+  assert.ok(e10.units.hi / e10.units.lo < e0.units.hi / e0.units.lo);
+});
+
+test('estimator learns each model separately and its range covers most runs', () => {
+  const db = tmpDb();
+  const est = new Estimator(db, new UsageTracker(db));
+  const at = (model: string, effort: 'low' | 'medium', prompt: string) =>
+    features(prompt, { model, effort, appendNote: '', complexity: complexity(prompt), preset: 'balanced' }, 'prompt');
+  // Deterministic noise of about ±40%.
+  let seed = 7;
+  const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 0.8;
+  const truth = (m: string) => (m === 'haiku' ? 0.05 : 0.4);
+  for (let i = 0; i < 60; i++) {
+    const m = i % 2 ? 'haiku' : 'sonnet';
+    const prompt = 'x'.repeat(40 + i * 20);
+    insertRun(db, at(m, 'low', prompt), truth(m) * Math.exp(noise()), m, 'low');
+  }
+  est.invalidate();
+  const h = est.estimate(at('haiku', 'low', 'x'.repeat(400)));
+  const s = est.estimate(at('sonnet', 'low', 'x'.repeat(400)));
+  assert.ok(Math.abs(Math.log(h.units.mid / 0.05)) < 0.25, `haiku mid=${h.units.mid}`);
+  assert.ok(Math.abs(Math.log(s.units.mid / 0.4)) < 0.25, `sonnet mid=${s.units.mid}`);
+  let inside = 0;
+  for (let i = 0; i < 100; i++) {
+    const c = 0.4 * Math.exp(noise());
+    if (c >= s.units.lo && c <= s.units.hi) inside++;
+  }
+  assert.ok(inside >= 75, `inside=${inside}`);
 });
 
 test('active hours wrap past midnight', () => {

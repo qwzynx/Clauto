@@ -13,6 +13,12 @@ interface Acc {
   units: number;
 }
 
+/** One measured stretch: Clauto spent `units` while the limit moved `delta` points. */
+interface Obs {
+  units: number;
+  delta: number;
+}
+
 interface Meta {
   window: WindowState;
   week: WindowState;
@@ -24,12 +30,21 @@ interface Meta {
   ratio: Record<Kind, number | null>;
   learned: Record<Kind, number>;
   acc: Record<Kind, Acc>;
+  obs: Record<Kind, Obs[]>;
+  /** Bumped when the way ratios are learned changes, so ratios learned the old way are dropped. */
+  v?: number;
   /** Clauto's own accounting, used when the CLI hasn't reported limits. */
   local: { windowStart: number | null; windowUnits: number; weekStart: number | null; weekUnits: number };
 }
 
 /** Starting guesses (percent per cost unit) until real data arrives. */
 const PRIOR_RATIO: Record<Kind, number> = { window: 2.5, week: 0.25 };
+/** Plausible bounds, from a small plan (a few dollars per window) to the largest. */
+const RATIO_BOUNDS: Record<Kind, [number, number]> = { window: [0.1, 60], week: [0.01, 10] };
+/** A stretch is measured once Clauto has spent enough to move the limit about this many points. */
+const OBS_POINTS = 3;
+const MAX_OBS = 40;
+const VERSION = 2;
 
 function fresh(): Meta {
   return {
@@ -42,6 +57,8 @@ function fresh(): Meta {
     ratio: { window: null, week: null },
     learned: { window: 0, week: 0 },
     acc: { window: { resetsAt: null, startPct: null, units: 0 }, week: { resetsAt: null, startPct: null, units: 0 } },
+    obs: { window: [], week: [] },
+    v: VERSION,
     local: { windowStart: null, windowUnits: 0, weekStart: null, weekUnits: 0 },
   };
 }
@@ -57,7 +74,13 @@ export class UsageTracker {
 
   private load(): Meta {
     const m = this.db.getMeta<Meta | null>('usage', null);
-    return m ? { ...fresh(), ...m } : fresh();
+    if (!m) return fresh();
+    if (m.v !== VERSION) {
+      // Ratios learned before v2 blamed usage from outside Clauto on its runs; start over.
+      const f = fresh();
+      return { ...f, ...m, ratio: f.ratio, learned: f.learned, acc: f.acc, obs: f.obs, v: VERSION };
+    }
+    return { ...fresh(), ...m };
   }
 
   private save(m: Meta) {
@@ -119,8 +142,8 @@ export class UsageTracker {
 
     if (rate && (rate.windowPct !== null || rate.weekPct !== null)) {
       m.source = 'server';
-      this.learn(m, 'window', rate.windowPct, rate.windowResetsAt, units, 2);
-      this.learn(m, 'week', rate.weekPct, rate.weekResetsAt, units, 1);
+      this.learn(m, 'window', rate.windowPct, rate.windowResetsAt, units);
+      this.learn(m, 'week', rate.weekPct, rate.weekResetsAt, units);
       if (rate.windowPct !== null) m.window = { usedPct: rate.windowPct, resetsAt: rate.windowResetsAt };
       if (rate.weekPct !== null) m.week = { usedPct: rate.weekPct, resetsAt: rate.weekResetsAt };
       if (rate.status === 'allowed') m.rateLimitedUntil = null;
@@ -160,10 +183,7 @@ export class UsageTracker {
     m.rateLimitedUntil = until ?? (weekFull ? future(st.week.resetsAt) : null) ?? future(st.window.resetsAt);
     if (m.source === 'local') {
       // Hitting the limit tells us what 100% of the window is in units.
-      if (m.local.windowUnits > 0) {
-        m.ratio.window = 100 / m.local.windowUnits;
-        m.learned.window++;
-      }
+      if (m.local.windowUnits > 0) this.observe(m, 'window', { units: m.local.windowUnits, delta: 100 }, true);
       m.rateLimitedUntil = until ?? (m.local.windowStart ? m.local.windowStart + WINDOW_MS : null);
     }
     m.updatedAt = now;
@@ -180,14 +200,10 @@ export class UsageTracker {
   calibrate(windowPct: number | null, weekPct: number | null) {
     const m = this.load();
     this.rollLocal(m);
-    if (windowPct !== null && m.local.windowUnits > 0 && windowPct > 0) {
-      m.ratio.window = windowPct / m.local.windowUnits;
-      m.learned.window++;
-    }
-    if (weekPct !== null && m.local.weekUnits > 0 && weekPct > 0) {
-      m.ratio.week = weekPct / m.local.weekUnits;
-      m.learned.week++;
-    }
+    // With live limits the typed % includes outside use too, so it's one more stretch rather than the answer.
+    const exact = m.source !== 'server';
+    if (windowPct !== null && m.local.windowUnits > 0 && windowPct > 0) this.observe(m, 'window', { units: m.local.windowUnits, delta: windowPct }, exact);
+    if (weekPct !== null && m.local.weekUnits > 0 && weekPct > 0) this.observe(m, 'week', { units: m.local.weekUnits, delta: weekPct }, exact);
     if (m.source !== 'server') {
       m.source = 'local';
       if (windowPct !== null && m.local.windowStart === null) m.local.windowStart = this.now();
@@ -206,7 +222,14 @@ export class UsageTracker {
     this.save(m);
   }
 
-  private learn(m: Meta, kind: Kind, pct: number | null, resetsAt: number | null, units: number, minDelta: number) {
+  /**
+   * The limit moves with Clauto's runs plus anything else on the account (the
+   * CLI, the app), so utilization moves can't simply be divided by Clauto's cost.
+   * Stretches are closed by how much Clauto spent, never by how far the limit
+   * moved, so a burst of outside use doesn't pick its own sample. Outside use
+   * only ever inflates a stretch, so the ratio is a low quantile of them.
+   */
+  private learn(m: Meta, kind: Kind, pct: number | null, resetsAt: number | null, units: number) {
     if (pct === null) return;
     const acc = m.acc[kind];
     if (acc.resetsAt !== resetsAt || acc.startPct === null || pct < acc.startPct) {
@@ -214,16 +237,21 @@ export class UsageTracker {
       return;
     }
     acc.units += units;
-    const delta = pct - acc.startPct;
-    if (delta >= minDelta && acc.units > 0) {
-      let obs = delta / acc.units;
-      const prev = m.ratio[kind];
-      // Usage from outside Clauto inflates single observations; clamp and smooth.
-      if (prev) obs = Math.min(Math.max(obs, prev / 5), prev * 5);
-      m.ratio[kind] = prev ? prev * 0.7 + obs * 0.3 : obs;
-      m.learned[kind]++;
+    const ratio = m.ratio[kind] ?? PRIOR_RATIO[kind];
+    if (acc.units * ratio >= OBS_POINTS) {
+      this.observe(m, kind, { units: acc.units, delta: pct - acc.startPct });
       m.acc[kind] = { resetsAt, startPct: pct, units: 0 };
     }
+  }
+
+  /** `exact` observations (the user's own numbers, or hitting the limit) replace the history. */
+  private observe(m: Meta, kind: Kind, o: Obs, exact = false) {
+    m.obs[kind] = exact ? [o] : [...m.obs[kind], o].slice(-MAX_OBS);
+    m.learned[kind]++;
+    m.ratio.window = fitRatio(m.obs.window, 'window');
+    // A week always holds at least a window's worth, so it can't cost more % per unit.
+    const week = fitRatio(m.obs.week, 'week');
+    m.ratio.week = week !== null && m.ratio.window !== null ? Math.min(week, m.ratio.window) : week;
   }
 
   private rollLocal(m: Meta) {
@@ -253,4 +281,23 @@ export class UsageTracker {
       )
       .run(this.now(), s.window.usedPct, s.window.resetsAt, s.week.usedPct, s.week.resetsAt, s.source);
   }
+}
+
+/** Unit-weighted 25th percentile of the observed ratios, within plausible bounds. */
+export function fitRatio(obs: Obs[], kind: Kind): number | null {
+  if (!obs.length) return null;
+  // Utilization comes in whole points: a stretch that moved 0 still used up to about half a point.
+  const pts = obs.map((o) => ({ r: Math.max(o.delta, 0.5) / o.units, w: o.units })).sort((a, b) => a.r - b.r);
+  const total = pts.reduce((s, p) => s + p.w, 0);
+  let acc = 0;
+  let r = pts[pts.length - 1].r;
+  for (const p of pts) {
+    acc += p.w;
+    if (acc >= total * 0.25) {
+      r = p.r;
+      break;
+    }
+  }
+  const [lo, hi] = RATIO_BOUNDS[kind];
+  return Math.min(hi, Math.max(lo, r));
 }

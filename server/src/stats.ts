@@ -19,7 +19,8 @@ function dayKey(ts: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-export function computeStats(db: Db): Stats {
+/** `windowRatio` converts cost units to % of the 5-hour window for the chart. */
+export function computeStats(db: Db, windowRatio: number): Stats {
   const q = db.sql;
   const weekStart = startOfWeek();
 
@@ -32,12 +33,12 @@ export function computeStats(db: Db): Stats {
     .get() as { a: number | null };
 
   const runs = q
-    .prepare(`SELECT kind, estimate, actual_window FROM runs WHERE estimate IS NOT NULL AND actual_window IS NOT NULL AND status = 'done' ORDER BY id DESC LIMIT 60`)
-    .all() as { kind: string; estimate: string; actual_window: number }[];
-  const pairs = runs
-    .map((r) => ({ kind: r.kind, e: JSON.parse(r.estimate) as Estimate, actual: r.actual_window }))
-    .filter((r) => r.e.window);
-  const hits = pairs.slice(0, 40).filter((r) => r.actual >= r.e.window!.lo && r.actual <= r.e.window!.hi).length;
+    .prepare(`SELECT kind, estimate, cost_units FROM runs WHERE estimate IS NOT NULL AND cost_units > 0 AND status = 'done' ORDER BY id DESC LIMIT 60`)
+    .all() as { kind: string; estimate: string; cost_units: number }[];
+  // Compared in cost units, with today's unit→% ratio for both sides, so the ratio
+  // Clauto knew when a run started doesn't blur how well the run's cost was predicted.
+  const pairs = runs.map((r) => ({ kind: r.kind, e: (JSON.parse(r.estimate) as Estimate).units, actual: r.cost_units }));
+  const hits = pairs.slice(0, 40).filter((r) => r.actual >= r.e.lo && r.actual <= r.e.hi).length;
 
   const runsToday = (q.prepare(`SELECT COUNT(*) AS n FROM runs WHERE started_at >= ? AND kind != 'probe'`).get(startOfDay()) as { n: number }).n;
 
@@ -72,7 +73,9 @@ export function computeStats(db: Db): Stats {
     estAccuracy: pairs.length >= 3 ? hits / Math.min(40, pairs.length) : null,
     runsToday,
     usageSeries,
-    estVsActual: pairs.map((r) => ({ est: r.e.window!.mid, lo: r.e.window!.lo, hi: r.e.window!.hi, actual: r.actual, kind: r.kind })).reverse(),
+    estVsActual: pairs
+      .map((r) => ({ est: r.e.mid * windowRatio, lo: r.e.lo * windowRatio, hi: r.e.hi * windowRatio, actual: r.actual * windowRatio, kind: r.kind }))
+      .reverse(),
     tasksPerDay: [...perDay.entries()].map(([day, v]) => ({ day, ...v })),
   };
 }

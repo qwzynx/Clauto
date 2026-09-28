@@ -6,7 +6,14 @@ const EFFORT_IDX: Record<string, number> = { low: 0, medium: 1, high: 2, xhigh: 
 const EFFORT_MULT = [1, 1.5, 2.2, 3, 4];
 const BASE_UNITS = 0.02;
 const TASK_MULT = 20;
-const MIN_SAMPLES = 10;
+/** How many past runs the fit looks at, and how fast old ones fade (half-life in runs). */
+const HISTORY = 400;
+const HALF_LIFE = 80;
+/** Log-space spread of the priors, and how many runs' worth of weight that belief carries. */
+const PRIOR_SIGMA = 1;
+const PRIOR_WEIGHT = 2;
+/** The range shown is p10–p90. */
+const Z = 1.2816;
 
 export function tier(model: string): number {
   const m = model.toLowerCase();
@@ -19,26 +26,33 @@ export function tier(model: string): number {
   return 3;
 }
 
+/** Model family, so "sonnet" and "claude-sonnet-4-5" share what was learned. */
+export function family(model: string): string {
+  const m = model.toLowerCase();
+  return m.match(/haiku|sonnet|opus|fable/)?.[0] ?? m;
+}
+
 export interface Features {
   tokens: number;
   effort: number;
   tier: number;
   complexity: number;
   task: number;
+  /** Older runs lack these; the fit reads them from the run row instead. */
+  model?: string;
+  projectId?: number | null;
 }
 
-export function features(prompt: string, choice: Choice, kind: 'prompt' | 'task'): Features {
+export function features(prompt: string, choice: Choice, kind: 'prompt' | 'task', projectId: number | null = null): Features {
   return {
     tokens: Math.ceil(prompt.length / 4),
     effort: EFFORT_IDX[choice.effort] ?? 1,
     tier: tier(choice.model),
     complexity: choice.complexity,
     task: kind === 'task' ? 1 : 0,
+    model: family(choice.model),
+    projectId,
   };
-}
-
-function vec(f: Features): number[] {
-  return [1, Math.log1p(f.tokens), f.effort / 4, Math.log(f.tier), f.complexity, f.task];
 }
 
 export function priorUnits(f: Features): Range {
@@ -49,55 +63,70 @@ export function priorUnits(f: Features): Range {
     (f.task ? TASK_MULT : 1) *
     Math.pow(1 + f.tokens / 1500, 0.35) *
     (0.6 + f.complexity);
-  return { lo: mid * 0.5, mid, hi: mid * 2 };
+  const k = Math.exp(Z * PRIOR_SIGMA);
+  return { lo: mid / k, mid, hi: mid * k };
 }
 
-/** Solve (XᵀX + λI) w = Xᵀy by Gaussian elimination. */
-export function ridge(X: number[][], y: number[], lambda = 0.5): number[] {
+/**
+ * Solve (XᵀWX + diag(λ)) w = XᵀWy by Gauss-Jordan elimination.
+ * Returns the weights and the inverse of the left-hand matrix (for leave-one-out residuals).
+ */
+export function ridge(X: number[][], y: number[], lambda: number | number[] = 0.5, weights?: number[]): { w: number[]; inv: number[][] } {
   const d = X[0].length;
-  const A = Array.from({ length: d }, (_, i) => Array.from({ length: d + 1 }, (_, j) => (j < d && i === j && i > 0 ? lambda : 0)));
-  for (let r = 0; r < X.length; r++)
+  const lam = (i: number) => (Array.isArray(lambda) ? lambda[i] : lambda);
+  const A = Array.from({ length: d }, (_, i) =>
+    Array.from({ length: 2 * d + 1 }, (_, j) => (j === i ? lam(i) : j === d + i ? 1 : 0)),
+  );
+  for (let r = 0; r < X.length; r++) {
+    const wr = weights?.[r] ?? 1;
     for (let i = 0; i < d; i++) {
-      for (let j = 0; j < d; j++) A[i][j] += X[r][i] * X[r][j];
-      A[i][d] += X[r][i] * y[r];
+      for (let j = 0; j < d; j++) A[i][j] += wr * X[r][i] * X[r][j];
+      A[i][2 * d] += wr * X[r][i] * y[r];
     }
+  }
   for (let c = 0; c < d; c++) {
     let piv = c;
     for (let r = c + 1; r < d; r++) if (Math.abs(A[r][c]) > Math.abs(A[piv][c])) piv = r;
     [A[c], A[piv]] = [A[piv], A[c]];
     if (Math.abs(A[c][c]) < 1e-12) A[c][c] = 1e-12;
+    const p = A[c][c];
+    for (let j = 0; j <= 2 * d; j++) A[c][j] /= p;
     for (let r = 0; r < d; r++) {
       if (r === c) continue;
-      const k = A[r][c] / A[c][c];
-      for (let j = c; j <= d; j++) A[r][j] -= k * A[c][j];
+      const k = A[r][c];
+      if (k) for (let j = 0; j <= 2 * d; j++) A[r][j] -= k * A[c][j];
     }
   }
-  return A.map((row, i) => row[d] / row[i]);
-}
-
-function quantile(sorted: number[], q: number): number {
-  if (!sorted.length) return 0;
-  const pos = (sorted.length - 1) * q;
-  const lo = Math.floor(pos);
-  const hi = Math.ceil(pos);
-  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+  return { w: A.map((row) => row[2 * d]), inv: A.map((row) => row.slice(d, 2 * d)) };
 }
 
 interface Model {
   w: number[];
-  q25: number;
-  q75: number;
+  models: string[];
+  projects: number[];
+  sigma: number;
   n: number;
 }
 
+interface Row {
+  id: number;
+  features: string;
+  cost_units: number;
+  model: string;
+  project_id: number | null;
+}
+
 /**
- * Predicts a run's cost in units as a p25–p75 range: priors at first, then a
- * log-space ridge regression fitted on this machine's own finished runs.
+ * Predicts a run's cost in units as a p10–p90 range. It starts from priors and
+ * learns a correction from every finished run: an overall offset, one per model
+ * and per project, and slopes for effort, prompt size, complexity and kind.
+ * The ridge penalty pulls each part toward the prior, so a single run already
+ * moves the estimate and each further run moves it less; recent runs count more.
  */
 export class Estimator {
   private db: Db;
   private usage: UsageTracker;
-  private cache: { model: Model | null; count: number } | null = null;
+  private cache: { model: Model | null; count: number; lastId: number } | null = null;
 
   constructor(db: Db, usage: UsageTracker) {
     this.db = db;
@@ -108,26 +137,58 @@ export class Estimator {
     this.cache = null;
   }
 
+  private vec(f: Features, m: Pick<Model, 'models' | 'projects'>): number[] {
+    const base = [1, (f.effort - 2) / 2, Math.log1p(f.tokens) - 5, f.complexity - 0.5, f.task];
+    const fam = f.model ? family(f.model) : '';
+    return [
+      ...base,
+      ...m.models.map((x) => (x === fam ? 1 : 0)),
+      ...m.projects.map((x) => (x === f.projectId ? 1 : 0)),
+    ];
+  }
+
   private fit(): Model | null {
     const rows = this.db.sql
       .prepare(
-        `SELECT features, cost_units FROM runs
+        `SELECT id, features, cost_units, model, project_id FROM runs
          WHERE status = 'done' AND cost_units > 0 AND features IS NOT NULL AND kind != 'probe'
-         ORDER BY id DESC LIMIT 400`,
+         ORDER BY id DESC LIMIT ${HISTORY}`,
       )
-      .all() as { features: string; cost_units: number }[];
+      .all() as unknown as Row[];
     const count = rows.length;
+    const lastId = rows[0]?.id ?? 0;
     const cached = this.cache;
-    if (cached && cached.count === count) return cached.model;
+    if (cached && cached.count === count && cached.lastId === lastId) return cached.model;
     let model: Model | null = null;
-    if (count >= MIN_SAMPLES) {
-      const X = rows.map((r) => vec(JSON.parse(r.features)));
-      const y = rows.map((r) => Math.log(r.cost_units));
-      const w = ridge(X, y);
-      const res = X.map((x, i) => y[i] - x.reduce((s, v, j) => s + v * w[j], 0)).sort((a, b) => a - b);
-      model = { w, q25: quantile(res, 0.25), q75: quantile(res, 0.75), n: count };
+    if (count > 0) {
+      const fs = rows.map((r) => {
+        const f = JSON.parse(r.features) as Features;
+        return { ...f, model: family(r.model), projectId: r.project_id };
+      });
+      const shape = {
+        models: [...new Set(fs.map((f) => f.model))],
+        projects: [...new Set(fs.map((f) => f.projectId).filter((p): p is number => p !== null))],
+      };
+      const X = fs.map((f) => this.vec(f, shape));
+      // Learn the gap between what happened and the prior, in log space.
+      const y = rows.map((r, i) => Math.log(r.cost_units) - Math.log(priorUnits(fs[i]).mid));
+      const wt = rows.map((_, i) => Math.pow(0.5, i / HALF_LIFE));
+      // The overall offset moves fastest, per-model and per-project offsets next, slopes need the most evidence.
+      const lambda = X[0].map((_, j) => (j === 0 ? 1 : j < 5 ? 6 : 2));
+      const { w, inv } = ridge(X, y, lambda, wt);
+      // Leave-one-out residuals, so the range reflects how well it predicts runs it hasn't seen.
+      let ss = PRIOR_WEIGHT * PRIOR_SIGMA ** 2;
+      let sw = PRIOR_WEIGHT;
+      X.forEach((x, i) => {
+        const pred = x.reduce((s, v, j) => s + v * w[j], 0);
+        const h = wt[i] * x.reduce((s, xi, a) => s + xi * inv[a].reduce((t, v, b) => t + v * x[b], 0), 0);
+        const loo = (y[i] - pred) / Math.max(0.05, 1 - h);
+        ss += wt[i] * loo * loo;
+        sw += wt[i];
+      });
+      model = { w, ...shape, sigma: Math.max(0.15, Math.sqrt(ss / sw)), n: count };
     }
-    this.cache = { model, count };
+    this.cache = { model, count, lastId };
     return model;
   }
 
@@ -136,11 +197,9 @@ export class Estimator {
     let units: Range;
     let basis: Estimate['basis'] = 'prior';
     if (model) {
-      const z = vec(f).reduce((s, v, j) => s + v * model.w[j], 0);
-      // Keep the band at least ±20% wide so it never claims false precision.
-      const lo = Math.min(model.q25, -0.18);
-      const hi = Math.max(model.q75, 0.18);
-      units = { lo: Math.exp(z + lo), mid: Math.exp(z), hi: Math.exp(z + hi) };
+      const mid = priorUnits(f).mid * Math.exp(this.vec(f, model).reduce((s, v, j) => s + v * model.w[j], 0));
+      const k = Math.exp(Z * model.sigma);
+      units = { lo: mid / k, mid, hi: mid * k };
       basis = 'model';
     } else {
       units = priorUnits(f);
@@ -153,7 +212,7 @@ export class Estimator {
       window: scale(units, w.value),
       week: scale(units, k.value),
       basis,
-      samples: model?.n ?? this.cache?.count ?? 0,
+      samples: model?.n ?? 0,
       calibrated: w.learned || k.learned,
     };
   }
