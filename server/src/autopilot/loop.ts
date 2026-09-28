@@ -1,4 +1,4 @@
-import type { AutopilotStatus, Choice, Project, ProviderId } from '../../../shared/types.ts';
+import type { AutopilotStatus, Choice, Project } from '../../../shared/types.ts';
 import type { Ctx, TaskRow } from './task.ts';
 import { TaskRunner, taskPrompt, fmtPct } from './task.ts';
 import { inActiveHours, nextActiveStart } from './hours.ts';
@@ -26,9 +26,9 @@ export class Autopilot {
   private busy = false;
   private pauseAfter = false;
   private abort: AbortController | null = null;
-  private lastProbe = new Map<ProviderId, number>();
-  /** Providers waiting on a known reset time, so their return is announced once. */
-  private awaitingReset = new Set<ProviderId>();
+  private lastProbe = 0;
+  /** Waiting on a known reset time, so the return is announced once. */
+  private awaitingReset = false;
   /** Project problems already notified about, so each is announced once. */
   private warned = new Set<string>();
   /** Projects whose finished work is being merged and pushed; autopilot leaves them alone meanwhile. */
@@ -136,7 +136,7 @@ export class Autopilot {
     const pending = this.tasks.pending();
     if (pending) {
       if (this.held.has(pending.project_id)) return this.sleepUntil(Date.now() + 5000, 'waiting for a merge to finish');
-      const gate = this.gate(pending.provider as ProviderId, 0);
+      const gate = this.gate(0);
       if (gate) return this.sleepUntil(gate.until, gate.reason);
       return this.runExclusive(() => this.tasks.resume(pending, this.abort!.signal), pending);
     }
@@ -170,7 +170,7 @@ export class Autopilot {
       }
       for (const k of [...this.warned]) if (k.startsWith(`${p.id}:`)) this.warned.delete(k);
 
-      const preGate = this.gate(p.provider, 0);
+      const preGate = this.gate(0);
       if (preGate) {
         reasons.push(`${p.name}: ${preGate.reason}`);
         earliest = Math.min(earliest, preGate.until);
@@ -189,10 +189,10 @@ export class Autopilot {
       const prev = this.tasks.latestForCard(p.id, card.id);
       if (prev && ['picked', 'running', 'verifying', 'committing'].includes(prev.state)) continue;
 
-      const { prompt, tag } = taskPrompt(card, this.c.settings().ladders[p.provider], file);
+      const { prompt, tag } = taskPrompt(card, this.c.settings().ladder, file);
       const choice = this.choiceFor(p, prompt, tag);
-      const est = this.c.estimator.estimate(choice.provider, features(prompt, choice, 'task'));
-      const gate = this.gate(choice.provider, est.window?.hi ?? 0);
+      const est = this.c.estimator.estimate(features(prompt, choice, 'task'));
+      const gate = this.gate(est.window?.hi ?? 0);
       if (gate) {
         reasons.push(`${p.name}: ${gate.reason}`);
         earliest = Math.min(earliest, gate.until);
@@ -231,51 +231,52 @@ export class Autopilot {
   choiceFor(p: Project, prompt: string, tag: Tag | null): Choice {
     const settings = this.c.settings();
     const manual = tag
-      ? tagOverride(settings.ladders[p.provider], tag, p.dial, complexity(prompt))
+      ? tagOverride(settings.ladder, tag, p.dial, complexity(prompt))
       : { model: p.model || undefined, effort: p.effort };
-    return choose(settings, p.provider, p.dial, prompt, manual);
+    return choose(settings, p.dial, prompt, manual);
   }
 
   /**
-   * Budget checks for a provider. Returns why and until when to wait, or null
+   * Budget checks. Returns why and until when to wait, or null
    * if a run needing `needPct` of the window may start now.
    */
-  gate(provider: ProviderId, needPct: number): { reason: string; until: number } | null {
+  gate(needPct: number): { reason: string; until: number } | null {
     const s = this.c.settings();
-    let st = this.c.usage.state(provider);
+    let st = this.c.usage.state();
     const now = Date.now();
     const soon = (t: number | null) => t ?? now + s.probeIntervalMin * 60_000;
 
     if (st.weeklyCapHit && s.resumeOnWeeklyReset && (st.week.usedPct ?? 0) < s.weeklyCapPct) {
-      this.c.usage.setWeeklyCapHit(provider, false);
-      st = this.c.usage.state(provider);
+      this.c.usage.setWeeklyCapHit(false);
+      st = this.c.usage.state();
     }
     const capped = (): { reason: string; until: number } => {
       // With auto-resume, sleep until the remembered weekly reset; otherwise the user has to change the limits.
       if (s.resumeOnWeeklyReset && st.week.resetsAt) {
-        this.awaitingReset.add(provider);
+        this.awaitingReset = true;
         return { reason: `weekly cap of ${s.weeklyCapPct}% reached — resumes after the weekly reset ${fmtWhen(st.week.resetsAt)}`, until: st.week.resetsAt };
       }
       return { reason: `weekly cap of ${s.weeklyCapPct}% reached — change the limits to continue`, until: now + 3600_000 };
     };
     if (st.weeklyCapHit) return capped();
     if (st.week.usedPct !== null && st.week.usedPct >= s.weeklyCapPct) {
-      this.c.usage.setWeeklyCapHit(provider, true);
+      this.c.usage.setWeeklyCapHit(true);
       const until = s.resumeOnWeeklyReset && st.week.resetsAt ? `the weekly reset ${fmtWhen(st.week.resetsAt)}` : 'you change the limits';
-      this.c.notifier.send('limits', 'Weekly cap reached', `${provider} is at ${fmtPct(st.week.usedPct)} of the week. Autopilot stops until ${until}.`);
+      this.c.notifier.send('limits', 'Weekly cap reached', `Claude is at ${fmtPct(st.week.usedPct)} of the week. Autopilot stops until ${until}.`);
       return capped();
     }
     if (st.rateLimitedUntil) {
-      this.awaitingReset.add(provider);
-      return { reason: `${provider} usage limit hit, resets ${fmtWhen(st.rateLimitedUntil)}`, until: st.rateLimitedUntil };
+      this.awaitingReset = true;
+      return { reason: `Claude usage limit hit, resets ${fmtWhen(st.rateLimitedUntil)}`, until: st.rateLimitedUntil };
     }
-    if (this.c.db.getMeta<number | null>(`limitHitUnknown:${provider}`, null)) {
-      // Limit was hit and the provider didn't say when it resets: probe every few minutes.
-      void this.probe(provider);
-      return { reason: `${provider} usage limit hit, checking every ${s.probeIntervalMin} min`, until: now + s.probeIntervalMin * 60_000 };
+    if (this.c.db.getMeta<number | null>('limitHitUnknown', null)) {
+      // Limit was hit and Claude didn't say when it resets: probe every few minutes.
+      void this.probe();
+      return { reason: `Claude usage limit hit, checking every ${s.probeIntervalMin} min`, until: now + s.probeIntervalMin * 60_000 };
     }
-    if (this.awaitingReset.delete(provider)) {
-      this.c.notifier.send('limits', 'Usage limit reset', `${provider} is available again. Autopilot continues.`);
+    if (this.awaitingReset) {
+      this.awaitingReset = false;
+      this.c.notifier.send('limits', 'Usage limit reset', 'Claude is available again. Autopilot continues.');
     }
     const used = st.window.usedPct ?? 0;
     if (used >= s.windowBudgetPct) {
@@ -289,19 +290,18 @@ export class Autopilot {
   }
 
   /** Cheapest possible run, only to learn whether the limit has reset. */
-  async probe(provider: ProviderId) {
+  async probe() {
     const s = this.c.settings();
-    const last = this.lastProbe.get(provider) ?? 0;
-    if (Date.now() - last < s.probeIntervalMin * 60_000 * 0.9 || this.busy) return;
-    this.lastProbe.set(provider, Date.now());
-    const rung = s.ladders[provider][0];
+    if (Date.now() - this.lastProbe < s.probeIntervalMin * 60_000 * 0.9 || this.busy) return;
+    this.lastProbe = Date.now();
+    const rung = s.ladder[0];
     const cwd = dataDir();
     if (!existsSync(cwd)) return;
     const r = await this.c.runner.run({
       kind: 'probe',
       projectId: null,
       taskId: null,
-      choice: { provider, model: rung.model, effort: 'low', appendNote: '', complexity: 0, preset: 'low' },
+      choice: { model: rung.model, effort: 'low', appendNote: '', complexity: 0, preset: 'low' },
       prompt: 'Reply with just: ok',
       append: '',
       cwd,
@@ -309,9 +309,9 @@ export class Autopilot {
       features: null,
     });
     if (r.result.ok && !r.result.rateLimited) {
-      this.c.db.setMeta(`limitHitUnknown:${provider}`, null);
-      this.c.usage.clearRateLimited(provider);
-      this.c.notifier.send('limits', 'Usage limit reset', `${provider} is available again.`);
+      this.c.db.setMeta('limitHitUnknown', null);
+      this.c.usage.clearRateLimited();
+      this.c.notifier.send('limits', 'Usage limit reset', 'Claude is available again.');
       this.wake(1000);
     }
   }
@@ -323,9 +323,8 @@ export class Autopilot {
     try {
       const outcome = await fn();
       const waiting = this.tasks.pending();
-      if (outcome === 'rate-limited' && waiting?.provider) {
-        const st = this.c.usage.state(waiting.provider as ProviderId);
-        if (!st.rateLimitedUntil) this.c.db.setMeta(`limitHitUnknown:${st.provider}`, Date.now());
+      if (outcome === 'rate-limited' && waiting) {
+        if (!this.c.usage.state().rateLimitedUntil) this.c.db.setMeta('limitHitUnknown', Date.now());
         this.c.notifier.send('limits', 'Usage limit hit', 'Autopilot will continue this task after the limit resets.');
       }
     } catch (e) {

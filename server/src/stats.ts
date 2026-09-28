@@ -1,5 +1,5 @@
 import type { Db } from './db.ts';
-import type { Estimate, ProviderId, Stats } from '../../shared/types.ts';
+import type { Estimate, Stats } from '../../shared/types.ts';
 
 export function startOfWeek(d = new Date()): number {
   const x = new Date(d);
@@ -32,26 +32,23 @@ export function computeStats(db: Db): Stats {
     .get() as { a: number | null };
 
   const runs = q
-    .prepare(`SELECT kind, provider, estimate, actual_window FROM runs WHERE estimate IS NOT NULL AND actual_window IS NOT NULL AND status = 'done' ORDER BY id DESC LIMIT 60`)
-    .all() as { kind: string; provider: ProviderId; estimate: string; actual_window: number }[];
+    .prepare(`SELECT kind, estimate, actual_window FROM runs WHERE estimate IS NOT NULL AND actual_window IS NOT NULL AND status = 'done' ORDER BY id DESC LIMIT 60`)
+    .all() as { kind: string; estimate: string; actual_window: number }[];
   const pairs = runs
-    .map((r) => ({ kind: r.kind, provider: r.provider, e: JSON.parse(r.estimate) as Estimate, actual: r.actual_window }))
+    .map((r) => ({ kind: r.kind, e: JSON.parse(r.estimate) as Estimate, actual: r.actual_window }))
     .filter((r) => r.e.window);
   const hits = pairs.slice(0, 40).filter((r) => r.actual >= r.e.window!.lo && r.actual <= r.e.window!.hi).length;
 
   const runsToday = (q.prepare(`SELECT COUNT(*) AS n FROM runs WHERE started_at >= ? AND kind != 'probe'`).get(startOfDay()) as { n: number }).n;
 
   const since = Date.now() - 7 * 24 * 3600_000;
-  const usageSeries = (['claude'] as ProviderId[]).map((provider) => {
-    const rows = q
-      .prepare('SELECT ts, window_pct, week_pct FROM usage_snapshots WHERE provider = ? AND ts >= ? ORDER BY ts')
-      .all(provider, since) as { ts: number; window_pct: number | null; week_pct: number | null }[];
-    const step = Math.max(1, Math.ceil(rows.length / 300));
-    return {
-      provider,
-      points: rows.filter((_, i) => i % step === 0 || i === rows.length - 1).map((r) => ({ t: r.ts, window: r.window_pct, week: r.week_pct })),
-    };
-  });
+  const snapshots = q
+    .prepare('SELECT ts, window_pct, week_pct FROM usage_snapshots WHERE ts >= ? ORDER BY ts')
+    .all(since) as { ts: number; window_pct: number | null; week_pct: number | null }[];
+  const step = Math.max(1, Math.ceil(snapshots.length / 300));
+  const usageSeries = snapshots
+    .filter((_, i) => i % step === 0 || i === snapshots.length - 1)
+    .map((r) => ({ t: r.ts, window: r.window_pct, week: r.week_pct }));
 
   const days = 14;
   const firstDay = startOfDay(new Date(Date.now() - (days - 1) * 24 * 3600_000));
@@ -75,7 +72,7 @@ export function computeStats(db: Db): Stats {
     estAccuracy: pairs.length >= 3 ? hits / Math.min(40, pairs.length) : null,
     runsToday,
     usageSeries,
-    estVsActual: pairs.map((r) => ({ est: r.e.window!.mid, lo: r.e.window!.lo, hi: r.e.window!.hi, actual: r.actual, kind: r.kind, provider: r.provider })).reverse(),
+    estVsActual: pairs.map((r) => ({ est: r.e.window!.mid, lo: r.e.window!.lo, hi: r.e.window!.hi, actual: r.actual, kind: r.kind })).reverse(),
     tasksPerDay: [...perDay.entries()].map(([day, v]) => ({ day, ...v })),
   };
 }

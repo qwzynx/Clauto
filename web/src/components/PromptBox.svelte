@@ -45,7 +45,7 @@
   });
 
   onMount(() => {
-    api.get<{ claude: string[] }>('/models').then((m) => (models = m.claude)).catch(() => {});
+    api.get<string[]>('/models').then((m) => (models = m)).catch(() => {});
   });
 
   // Live estimate, throttled rather than debounced so the dial's caption keeps
@@ -70,12 +70,12 @@
     return () => clearTimeout(timer);
   });
 
-  const usage = $derived(appState.usage.find((u) => u.provider === 'claude'));
+  const usage = $derived(appState.usage);
   const logs = $derived(runId !== null ? (app.logs[runId] ?? []) : []);
   const done = $derived(runId !== null ? (app.finished[runId] ?? null) : null);
   const running = $derived(runId !== null && !done);
   const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-  const modelOptions = $derived([...new Set([...appState.settings.ladders.claude.map((r) => r.model), ...models])]);
+  const modelOptions = $derived([...new Set([...appState.settings.ladder.map((r) => r.model), ...models])]);
   const isManual = $derived(!!(manual.model || manual.effort));
 
   $effect(() => {

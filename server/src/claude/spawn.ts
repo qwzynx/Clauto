@@ -71,17 +71,3 @@ export function spawnJsonLines(opts: SpawnJsonOptions): Promise<SpawnJsonResult>
     });
   });
 }
-
-export function runCapture(bin: string, args: string[], timeoutMs = 20000): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }) as ChildProcessWithoutNullStreams;
-    let out = '';
-    const timer = setTimeout(() => killTree(child, 'SIGKILL'), timeoutMs);
-    child.stdout.on('data', (d) => (out += d.toString()));
-    child.on('error', reject);
-    child.on('close', () => {
-      clearTimeout(timer);
-      resolve(out);
-    });
-  });
-}

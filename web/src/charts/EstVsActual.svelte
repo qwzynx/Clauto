@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Stats } from '../../../shared/types.ts';
   import { linear, niceTicks, fmtTick } from './scale.ts';
-  import { providerColor, providerName, pct, range } from '../lib/format.ts';
+  import { pct, range } from '../lib/format.ts';
 
   let { points, accuracy }: { points: Stats['estVsActual']; accuracy: number | null } = $props();
 
@@ -13,7 +13,6 @@
   const top = $derived(ticks[ticks.length - 1]);
   const x = $derived(linear(0, top, m.left, width - m.right));
   const y = $derived(linear(0, top, height - m.bottom, m.top));
-  const providers = $derived([...new Set(points.map((p) => p.provider))]);
   let hover = $state<number | null>(null);
 </script>
 
@@ -22,11 +21,6 @@
     <h3 class="text-[15px] font-semibold">Estimated vs actual</h3>
     {#if accuracy !== null}<span class="tabular text-xs text-ink-3">{Math.round(accuracy * 100)}% within range</span>{/if}
   </header>
-  {#if providers.length > 1}
-    <div class="mt-2 flex gap-4 text-xs text-ink-2">
-      {#each providers as p}<span class="flex items-center gap-1.5"><span class="h-2 w-2 rounded-full" style="background: {providerColor(p)}"></span>{providerName(p)}</span>{/each}
-    </div>
-  {/if}
   {#if points.length === 0}
     <p class="flex h-[220px] items-center justify-center px-6 text-center text-sm text-ink-3">Each run's estimate is compared with what it actually used, and the estimates learn from the difference.</p>
   {:else}
@@ -41,8 +35,8 @@
         <!-- perfect-estimate diagonal -->
         <line x1={x(0)} y1={y(0)} x2={x(top)} y2={y(top)} stroke="var(--ink-3)" stroke-dasharray="3 4" />
         {#each points as p, i}
-          {#if hover === i}<line x1={x(p.lo)} x2={x(p.hi)} y1={y(p.actual)} y2={y(p.actual)} stroke={providerColor(p.provider)} stroke-width="2" stroke-linecap="round" opacity="0.5" />{/if}
-          <circle cx={x(p.est)} cy={y(p.actual)} r={hover === i ? 6 : 4.5} fill={providerColor(p.provider)} stroke="var(--surface)" stroke-width="2" />
+          {#if hover === i}<line x1={x(p.lo)} x2={x(p.hi)} y1={y(p.actual)} y2={y(p.actual)} stroke="var(--series-1)" stroke-width="2" stroke-linecap="round" opacity="0.5" />{/if}
+          <circle cx={x(p.est)} cy={y(p.actual)} r={hover === i ? 6 : 4.5} fill="var(--series-1)" stroke="var(--surface)" stroke-width="2" />
           <!-- larger invisible hit target -->
           <circle cx={x(p.est)} cy={y(p.actual)} r="11" fill="transparent" role="presentation" onpointerenter={() => (hover = i)} onpointerleave={() => (hover = null)} />
         {/each}
@@ -50,7 +44,7 @@
       {#if hover !== null}
         {@const p = points[hover]}
         <div class="card pointer-events-none absolute z-10 px-3 py-2 text-xs" style="left: {Math.min(x(p.est) + 12, width - 180)}px; top: {Math.max(0, y(p.actual) - 50)}px">
-          <div class="font-medium">{providerName(p.provider)} · {p.kind}</div>
+          <div class="font-medium capitalize">{p.kind}</div>
           <div class="text-ink-2">estimated {range(p.lo, p.hi)}</div>
           <div class="tabular font-semibold">actual {pct(p.actual, 2)}</div>
         </div>

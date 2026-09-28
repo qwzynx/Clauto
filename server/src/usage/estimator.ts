@@ -1,10 +1,10 @@
 import type { Db } from '../db.ts';
-import type { Choice, Estimate, ProviderId, Range } from '../../../shared/types.ts';
+import type { Choice, Estimate, Range } from '../../../shared/types.ts';
 import type { UsageTracker } from './limits.ts';
 
 const EFFORT_IDX: Record<string, number> = { low: 0, medium: 1, high: 2, xhigh: 3, max: 4 };
 const EFFORT_MULT = [1, 1.5, 2.2, 3, 4];
-const BASE_UNITS: Record<ProviderId, number> = { claude: 0.02 };
+const BASE_UNITS = 0.02;
 const TASK_MULT = 20;
 const MIN_SAMPLES = 10;
 
@@ -41,9 +41,9 @@ function vec(f: Features): number[] {
   return [1, Math.log1p(f.tokens), f.effort / 4, Math.log(f.tier), f.complexity, f.task];
 }
 
-export function priorUnits(p: ProviderId, f: Features): Range {
+export function priorUnits(f: Features): Range {
   const mid =
-    BASE_UNITS[p] *
+    BASE_UNITS *
     f.tier *
     EFFORT_MULT[f.effort] *
     (f.task ? TASK_MULT : 1) *
@@ -97,7 +97,7 @@ interface Model {
 export class Estimator {
   private db: Db;
   private usage: UsageTracker;
-  private cache = new Map<ProviderId, { model: Model | null; count: number }>();
+  private cache: { model: Model | null; count: number } | null = null;
 
   constructor(db: Db, usage: UsageTracker) {
     this.db = db;
@@ -105,19 +105,19 @@ export class Estimator {
   }
 
   invalidate() {
-    this.cache.clear();
+    this.cache = null;
   }
 
-  private fit(p: ProviderId): Model | null {
+  private fit(): Model | null {
     const rows = this.db.sql
       .prepare(
         `SELECT features, cost_units FROM runs
-         WHERE provider = ? AND status = 'done' AND cost_units > 0 AND features IS NOT NULL AND kind != 'probe'
+         WHERE status = 'done' AND cost_units > 0 AND features IS NOT NULL AND kind != 'probe'
          ORDER BY id DESC LIMIT 400`,
       )
-      .all(p) as { features: string; cost_units: number }[];
+      .all() as { features: string; cost_units: number }[];
     const count = rows.length;
-    const cached = this.cache.get(p);
+    const cached = this.cache;
     if (cached && cached.count === count) return cached.model;
     let model: Model | null = null;
     if (count >= MIN_SAMPLES) {
@@ -127,12 +127,12 @@ export class Estimator {
       const res = X.map((x, i) => y[i] - x.reduce((s, v, j) => s + v * w[j], 0)).sort((a, b) => a - b);
       model = { w, q25: quantile(res, 0.25), q75: quantile(res, 0.75), n: count };
     }
-    this.cache.set(p, { model, count });
+    this.cache = { model, count };
     return model;
   }
 
-  estimate(p: ProviderId, f: Features): Estimate {
-    const model = this.fit(p);
+  estimate(f: Features): Estimate {
+    const model = this.fit();
     let units: Range;
     let basis: Estimate['basis'] = 'prior';
     if (model) {
@@ -143,17 +143,17 @@ export class Estimator {
       units = { lo: Math.exp(z + lo), mid: Math.exp(z), hi: Math.exp(z + hi) };
       basis = 'model';
     } else {
-      units = priorUnits(p, f);
+      units = priorUnits(f);
     }
-    const w = this.usage.ratio(p, 'window');
-    const k = this.usage.ratio(p, 'week');
+    const w = this.usage.ratio('window');
+    const k = this.usage.ratio('week');
     const scale = (r: Range, m: number): Range => ({ lo: r.lo * m, mid: r.mid * m, hi: r.hi * m });
     return {
       units,
       window: scale(units, w.value),
       week: scale(units, k.value),
       basis,
-      samples: model?.n ?? this.cache.get(p)?.count ?? 0,
+      samples: model?.n ?? this.cache?.count ?? 0,
       calibrated: w.learned || k.learned,
     };
   }

@@ -1,13 +1,13 @@
 <script lang="ts">
   import type { Estimate, UsageState } from '../../../shared/types.ts';
-  import { pct, range, providerColor } from '../lib/format.ts';
+  import { pct, range } from '../lib/format.ts';
 
   let { estimate, usage, actual = null }: { estimate: Estimate | null; usage: UsageState | undefined; actual?: number | null } = $props();
 
   const used = $derived(Math.min(100, usage?.window.usedPct ?? 0));
   const lo = $derived(estimate?.window ? Math.min(100 - used, estimate.window.lo) : 0);
   const hi = $derived(estimate?.window ? Math.min(100 - used, estimate.window.hi) : 0);
-  const color = $derived(providerColor(usage?.provider ?? 'claude'));
+  const color = 'var(--series-1)';
   const inRange = $derived(actual !== null && estimate?.window ? actual >= estimate.window.lo && actual <= estimate.window.hi : null);
 </script>
 

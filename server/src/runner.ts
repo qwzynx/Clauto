@@ -3,8 +3,8 @@ import type { Hub } from './hub.ts';
 import type { UsageTracker } from './usage/limits.ts';
 import type { Estimator, Features } from './usage/estimator.ts';
 import type { Choice, Estimate, RunSummary } from '../../shared/types.ts';
-import type { RunResult } from './providers/types.ts';
-import { providers } from './providers/index.ts';
+import type { RunResult } from './claude/types.ts';
+import { runClaude } from './claude/claude.ts';
 
 export interface ExecuteParams {
   kind: 'prompt' | 'task' | 'probe';
@@ -61,14 +61,13 @@ export class Runner {
     const c = p.choice;
     const res = this.db.sql
       .prepare(
-        `INSERT INTO runs (kind, project_id, task_id, provider, model, effort, preset, prompt, appended, features, status, started_at, estimate)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
+        `INSERT INTO runs (kind, project_id, task_id, model, effort, preset, prompt, appended, features, status, started_at, estimate)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
       )
       .run(
         p.kind,
         p.projectId,
         p.taskId,
-        c.provider,
         c.model,
         c.effort,
         c.preset,
@@ -108,7 +107,7 @@ export class Runner {
 
     let result: RunResult;
     try {
-      result = await providers[p.choice.provider].run({
+      result = await runClaude({
         cwd: p.cwd,
         prompt: p.prompt,
         append: p.append || undefined,
@@ -147,11 +146,10 @@ export class Runner {
       p.signal?.removeEventListener('abort', onOuterAbort);
     }
 
-    const provider = p.choice.provider;
-    const actual = this.usage.recordRun(provider, result.costUnits, result.rate);
+    const actual = this.usage.recordRun(result.costUnits, result.rate);
     if (result.rateLimited) {
-      if (result.rate) this.usage.applyRate(provider, { ...result.rate, status: 'rejected' });
-      else this.usage.markRateLimited(provider, null);
+      if (result.rate) this.usage.applyRate({ ...result.rate, status: 'rejected' });
+      else this.usage.markRateLimited(null);
     }
     if (result.error) line(result.error, 'error');
     for (const d of result.denials) line(`permission denied: ${d}`, 'error');
@@ -195,7 +193,6 @@ export function toSummary(r: Record<string, any>): RunSummary {
     kind: r.kind,
     projectId: r.project_id,
     taskId: r.task_id,
-    provider: r.provider,
     model: r.model,
     effort: r.effort,
     preset: r.preset,

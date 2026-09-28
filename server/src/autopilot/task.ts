@@ -40,7 +40,6 @@ export interface TaskRow {
   branch: string | null;
   base: string | null;
   session_id: string | null;
-  provider: string | null;
   model: string | null;
   effort: string | null;
   summary: string | null;
@@ -227,10 +226,10 @@ export class TaskRunner {
     const now = Date.now();
     const res = this.c.db.sql
       .prepare(
-        `INSERT INTO tasks (project_id, card_id, title, round, state, provider, model, effort, estimate, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'picked', ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (project_id, card_id, title, round, state, model, effort, estimate, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'picked', ?, ?, ?, ?, ?)`,
       )
-      .run(p.id, card.id, card.title, (prev?.round ?? 0) + 1, choice.provider, choice.model, choice.effort, JSON.stringify(est), now, now);
+      .run(p.id, card.id, card.title, (prev?.round ?? 0) + 1, choice.model, choice.effort, JSON.stringify(est), now, now);
     let task = this.get(Number(res.lastInsertRowid));
     this.onStep(task, 'preparing git branch');
 
@@ -254,7 +253,7 @@ export class TaskRunner {
 
     this.move(p, file, task, 'Doing', `picked up · ${choice.model}/${choice.effort} · est ${fmtRange(est)}`, null);
     this.step(task, 'running', 'AI is working');
-    return this.work(this.get(task.id), p, file, choice, signal, { prompt: taskPrompt(card, this.c.settings().ladders[p.provider], file).prompt, fresh: true, est });
+    return this.work(this.get(task.id), p, file, choice, signal, { prompt: taskPrompt(card, this.c.settings().ladder, file).prompt, fresh: true, est });
   }
 
   /** Continue a task left unfinished by a crash, restart or rate limit. Never re-runs completed work. */
@@ -266,7 +265,6 @@ export class TaskRunner {
       return 'blocked';
     }
     const choice: Choice = {
-      provider: (task.provider as Choice['provider']) ?? p.provider,
       model: task.model ?? 'sonnet',
       effort: (task.effort as Choice['effort']) ?? 'medium',
       appendNote: '',

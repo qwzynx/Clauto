@@ -21,7 +21,7 @@ import { Autopilot } from './autopilot/loop.ts';
 import { Shipper } from './autopilot/ship.ts';
 import { allowedToolsFor, DEFAULT_CLAUDE_TOOLS } from './autopilot/task.ts';
 import { isRepo } from './autopilot/git.ts';
-import { providers } from './providers/index.ts';
+import { MODELS } from './claude/claude.ts';
 import { computeStats } from './stats.ts';
 import { setStartOnBoot, serviceInstalled, serviceInfo } from './service.ts';
 import type {
@@ -30,13 +30,11 @@ import type {
   ManualOverride,
   Project,
   ProjectConfig,
-  ProviderId,
   Settings,
 } from '../../shared/types.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version as string;
-const PROVIDERS: ProviderId[] = ['claude'];
 
 export function createApp(opts: { db?: Db } = {}) {
   const db = opts.db ?? new Db();
@@ -117,7 +115,7 @@ export function createApp(opts: { db?: Db } = {}) {
     return {
       settings: settings(),
       boards: boards(),
-      usage: PROVIDERS.map((p) => usage.state(p)),
+      usage: usage.state(),
       autopilot: autopilot.status,
       projects: db.listProjects(),
       lastEvent: lastEvent(),
@@ -205,7 +203,7 @@ export function createApp(opts: { db?: Db } = {}) {
     next.windowBudgetPct = clamp(next.windowBudgetPct, 1, 100);
     next.weeklyCapPct = clamp(next.weeklyCapPct, 1, 100);
     next.probeIntervalMin = clamp(next.probeIntervalMin, 10, 15);
-    for (const p of PROVIDERS) if (!next.ladders[p]?.length) next.ladders[p] = prev.ladders[p];
+    if (!Array.isArray(next.ladder) || !next.ladder.length) next.ladder = prev.ladder;
     let bootMsg: string | null = null;
     if (next.startOnBoot !== prev.startOnBoot) {
       try {
@@ -218,7 +216,7 @@ export function createApp(opts: { db?: Db } = {}) {
     db.saveSettings(next);
     // Changing the limits is what lifts a reached weekly cap.
     if (next.weeklyCapPct !== prev.weeklyCapPct || next.windowBudgetPct !== prev.windowBudgetPct) {
-      for (const p of PROVIDERS) usage.setWeeklyCapHit(p, false);
+      usage.setWeeklyCapHit(false);
     }
     autopilot.wake(200);
     pushState();
@@ -227,20 +225,19 @@ export function createApp(opts: { db?: Db } = {}) {
 
   // usage
   app.post('/api/usage/calibrate', async (c) => {
-    const b = await c.req.json<{ provider: ProviderId; windowPct: number | null; weekPct: number | null }>();
-    usage.calibrate(b.provider, num(b.windowPct), num(b.weekPct));
+    const b = await c.req.json<{ windowPct: number | null; weekPct: number | null }>();
+    usage.calibrate(num(b.windowPct), num(b.weekPct));
     estimator.invalidate();
     pushState();
-    return c.json(usage.state(b.provider));
+    return c.json(usage.state());
   });
   app.post('/api/usage/refresh', async (c) => {
-    const { provider } = await c.req.json<{ provider: ProviderId }>();
-    const rung = settings().ladders[provider][0];
+    const rung = settings().ladder[0];
     const r = await runner.run({
       kind: 'probe',
       projectId: null,
       taskId: null,
-      choice: { provider, model: rung.model, effort: 'low', appendNote: '', complexity: 0, preset: 'low' },
+      choice: { model: rung.model, effort: 'low', appendNote: '', complexity: 0, preset: 'low' },
       prompt: 'Reply with just: ok',
       append: '',
       cwd: dataDir(),
@@ -248,18 +245,18 @@ export function createApp(opts: { db?: Db } = {}) {
       features: null,
     });
     pushState();
-    return c.json({ ok: r.result.ok, usage: usage.state(provider), error: r.result.error });
+    return c.json({ ok: r.result.ok, usage: usage.state(), error: r.result.error });
   });
   app.get('/api/models', async (c) => {
-    return c.json({ claude: await providers.claude.models() });
+    return c.json(MODELS);
   });
 
   // prompt mode
   app.post('/api/estimate', async (c) => {
     const b = await c.req.json<{ prompt: string; projectId?: number | null; dial: number; manual?: ManualOverride }>();
     const project = b.projectId ? db.getProject(b.projectId) : undefined;
-    const choice = choose(settings(), project?.provider ?? 'claude', clamp(b.dial, 0, 1), b.prompt ?? '', b.manual);
-    const estimate = estimator.estimate(choice.provider, features(b.prompt ?? '', choice, 'prompt'));
+    const choice = choose(settings(), clamp(b.dial, 0, 1), b.prompt ?? '', b.manual);
+    const estimate = estimator.estimate(features(b.prompt ?? '', choice, 'prompt'));
     return c.json({ choice, estimate });
   });
 
@@ -273,16 +270,16 @@ export function createApp(opts: { db?: Db } = {}) {
     if (project && shipper.job(project.id)?.state === 'running') {
       return c.json({ error: `${project.name} is being merged and pushed right now. Try again in a moment.` }, 409);
     }
-    const choice = choose(settings(), project?.provider ?? 'claude', clamp(b.dial, 0, 1), b.prompt, b.manual);
+    const choice = choose(settings(), clamp(b.dial, 0, 1), b.prompt, b.manual);
     const f = features(b.prompt, choice, 'prompt');
-    const estimate = estimator.estimate(choice.provider, f);
+    const estimate = estimator.estimate(f);
     let cwd = project?.dir;
     if (!cwd) {
       cwd = join(dataDir(), 'scratch');
       mkdirSync(cwd, { recursive: true });
     }
     const resume = b.resumeRunId
-      ? (db.sql.prepare('SELECT session_id, provider FROM runs WHERE id = ?').get(b.resumeRunId) as { session_id: string | null; provider: string } | undefined)
+      ? (db.sql.prepare('SELECT session_id FROM runs WHERE id = ?').get(b.resumeRunId) as { session_id: string | null } | undefined)
       : undefined;
     const { runId, done } = runner.start({
       kind: 'prompt',
@@ -293,7 +290,7 @@ export function createApp(opts: { db?: Db } = {}) {
       append: choice.appendNote,
       cwd,
       allowedTools: project ? allowedToolsFor(project) : ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch'],
-      resumeId: resume?.provider === choice.provider ? resume.session_id : null,
+      resumeId: resume?.session_id ?? null,
       estimate,
       features: resume ? null : f,
     });
@@ -458,7 +455,6 @@ function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {
   }
   cfg.dial = clamp(Number(cfg.dial), 0, 1);
   cfg.allowedTools = (cfg.allowedTools ?? []).map((t) => String(t).trim()).filter(Boolean);
-  cfg.provider = 'claude';
   if (!cfg.model) delete cfg.model;
   if (!cfg.effort) delete cfg.effort;
   return cfg;

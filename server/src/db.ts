@@ -52,6 +52,19 @@ const MIGRATIONS: string[] = [
    DELETE FROM meta WHERE key IN ('usage:antigravity', 'limitHitUnknown:antigravity', 'agyManagedRules');
    UPDATE tasks SET provider = 'claude', model = NULL, effort = NULL, session_id = NULL
      WHERE provider = 'antigravity' AND state IN ('picked', 'running', 'verifying', 'committing');`,
+  // Claude is the only backend, so nothing is keyed by provider any more.
+  `DROP INDEX usage_snapshots_ts;
+   ALTER TABLE usage_snapshots DROP COLUMN provider;
+   CREATE INDEX usage_snapshots_ts ON usage_snapshots(ts);
+   ALTER TABLE runs DROP COLUMN provider;
+   ALTER TABLE tasks DROP COLUMN provider;
+   UPDATE meta SET key = 'usage' WHERE key = 'usage:claude';
+   UPDATE meta SET key = 'limitHitUnknown' WHERE key = 'limitHitUnknown:claude';
+   DELETE FROM meta WHERE key LIKE 'usage:%' OR key LIKE 'limitHitUnknown:%';
+   UPDATE meta SET value = json_set(value, '$.ladder', json(json_extract(value, '$.ladders.claude')))
+     WHERE key = 'settings' AND json_type(value, '$.ladders.claude') = 'array';
+   UPDATE meta SET value = json_remove(value, '$.ladders', '$.defaultProvider') WHERE key = 'settings';
+   UPDATE projects SET config = json_remove(config, '$.provider');`,
 ];
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -60,19 +73,17 @@ export const DEFAULT_SETTINGS: Settings = {
   resumeOnWeeklyReset: false,
   activeHours: { enabled: false, start: '23:00', end: '07:00' },
   notifications: { desktop: true, blocked: true, testing: true, done: false, limits: true, errors: true },
-  ladders: {
-    claude: [
-      { model: 'haiku', effort: 'low' },
-      { model: 'haiku', effort: 'medium' },
-      { model: 'sonnet', effort: 'low' },
-      { model: 'sonnet', effort: 'medium' },
-      { model: 'sonnet', effort: 'high' },
-      { model: 'opus', effort: 'medium' },
-      { model: 'opus', effort: 'high' },
-      { model: 'opus', effort: 'xhigh' },
-      { model: 'opus', effort: 'max' },
-    ],
-  },
+  ladder: [
+    { model: 'haiku', effort: 'low' },
+    { model: 'haiku', effort: 'medium' },
+    { model: 'sonnet', effort: 'low' },
+    { model: 'sonnet', effort: 'medium' },
+    { model: 'sonnet', effort: 'high' },
+    { model: 'opus', effort: 'medium' },
+    { model: 'opus', effort: 'high' },
+    { model: 'opus', effort: 'xhigh' },
+    { model: 'opus', effort: 'max' },
+  ],
   economyNote:
     'Work economically: read only the files you need, avoid re-reading files, skip optional exploration, and keep your final reply short.',
   probeIntervalMin: 12,
@@ -84,7 +95,6 @@ export const DEFAULT_PROJECT: ProjectConfig = {
   dir: '',
   kanbanPath: '',
   testCommand: '',
-  provider: 'claude',
   dial: 0.5,
   allowedTools: [],
   extraInstructions: '',
@@ -144,14 +154,13 @@ export class Db {
   // --- settings ---
 
   getSettings(): Settings {
-    // Older settings may still carry Antigravity's ladder and a default provider.
-    const { defaultProvider: _, ...stored } = this.getMeta<Partial<Settings> & { defaultProvider?: string }>('settings', {});
+    const stored = this.getMeta<Partial<Settings>>('settings', {});
     return {
       ...DEFAULT_SETTINGS,
       ...stored,
       activeHours: { ...DEFAULT_SETTINGS.activeHours, ...stored.activeHours },
       notifications: { ...DEFAULT_SETTINGS.notifications, ...stored.notifications },
-      ladders: { claude: stored.ladders?.claude?.length ? stored.ladders.claude : DEFAULT_SETTINGS.ladders.claude },
+      ladder: stored.ladder?.length ? stored.ladder : DEFAULT_SETTINGS.ladder,
     };
   }
 
@@ -167,7 +176,7 @@ export class Db {
       priority: number;
       config: string;
     }[];
-    return rows.map((r) => ({ ...DEFAULT_PROJECT, ...JSON.parse(r.config), provider: 'claude', id: r.id, priority: r.priority }));
+    return rows.map((r) => ({ ...DEFAULT_PROJECT, ...JSON.parse(r.config), id: r.id, priority: r.priority }));
   }
 
   getProject(id: number): Project | undefined {

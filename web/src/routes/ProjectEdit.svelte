@@ -18,7 +18,6 @@
     dir: '',
     kanbanPath: '',
     testCommand: '',
-    provider: 'claude',
     dial: 0.5,
     allowedTools: [],
     extraInstructions: '',
@@ -42,7 +41,7 @@
 
   onMount(async () => {
     api.get<{ defaultTools: string[] }>('/system').then((s) => (defaults = s.defaultTools)).catch(() => {});
-    api.get<{ claude: string[] }>('/models').then((m) => (models = m.claude)).catch(() => {});
+    api.get<string[]>('/models').then((m) => (models = m)).catch(() => {});
     if (id !== null) {
       const p = app.state?.projects.find((x) => x.id === id);
       if (p) {
@@ -101,7 +100,7 @@
   }
 
   const efforts: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-  const modelOptions = $derived([...new Set([...(app.state?.settings.ladders.claude.map((r) => r.model) ?? []), ...models])]);
+  const modelOptions = $derived([...new Set([...(app.state?.settings.ladder.map((r) => r.model) ?? []), ...models])]);
   const lockedTools = $derived(form.testCommand.trim() ? [...defaults, `Bash(${form.testCommand.trim()}:*)`] : defaults);
   const suggestions = ['Bash(npm run lint:*)', 'Bash(npm run build:*)', 'Bash(npm install:*)', 'Bash(pnpm *)', 'Bash(cargo build:*)', 'Bash(cargo test:*)', 'Bash(python -m pytest:*)', 'Bash(make:*)', 'WebFetch', 'WebSearch'];
 </script>

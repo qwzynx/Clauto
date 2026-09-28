@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { claude, parseClaudeRate } from '../src/providers/claude.ts';
+import { runClaude, parseClaudeRate } from '../src/claude/claude.ts';
 
 const fixtures = fileURLToPath(new URL('./fixtures/', import.meta.url));
 
@@ -25,7 +25,7 @@ test('parses the real Claude stream: text, session, usage, cost and 5h/7d limits
   process.env.CLAUTO_CLAUDE_BIN = bin;
   const events: string[] = [];
   const prompt = '--weird prompt $(not expanded) "quotes"\n';
-  const r = await claude.run({
+  const r = await runClaude({
     cwd: dir,
     prompt,
     model: 'haiku',

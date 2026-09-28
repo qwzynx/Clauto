@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { Project } from '../../../shared/types.ts';
   import Icon from './Icon.svelte';
-  import { providerColor } from '../lib/format.ts';
 
   let { projects, value = $bindable(null) }: { projects: Project[]; value: number | null } = $props();
   let open = $state(false);
@@ -31,7 +30,7 @@
       </button>
       {#each projects as p, i}
         <button class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm hover:bg-surface-2" onclick={() => pick(p.id)} role="option" aria-selected={value === p.id}>
-          <span class="h-2 w-2 rounded-full" style="background: {providerColor(p.provider)}"></span>
+          <span class="h-2 w-2 rounded-full" style="background: var(--series-1)"></span>
           <span class="flex-1 truncate">{p.name}</span>
           <span class="tabular text-xs text-ink-3">#{i + 1}</span>
           {#if value === p.id}<Icon name="check" size={15} />{/if}

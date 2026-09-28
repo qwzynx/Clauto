@@ -73,7 +73,6 @@ function addProject(f: ReturnType<typeof fixture>, extra: Partial<Project> = {})
     dir: f.repo,
     kanbanPath: f.boardFile,
     testCommand: 'test ! -f FAIL',
-    provider: 'claude',
     dial: 0.5,
     allowedTools: [],
     extraInstructions: '',
@@ -141,7 +140,7 @@ test('happy path: This week → Doing → Testing with a note, a task branch and
   assert.ok(first.args.includes('--append-system-prompt'));
   assert.ok(!first.args.some((a: string) => a.includes('push') && a.startsWith('Bash')));
   // Usage is tracked from the reported limits.
-  assert.equal(f.inst.usage.state('claude').source, 'server');
+  assert.equal(f.inst.usage.state().source, 'server');
 });
 
 test('needs input → Blocked with the question written on the card', async () => {
@@ -216,11 +215,11 @@ test('pause stops after the current task finishes', async () => {
 test('weekly cap stops all prompting until the limits change', async () => {
   const f = fixture(['Capped card']);
   addProject(f);
-  f.inst.usage.applyRate('claude', { status: 'allowed', windowPct: 10, windowResetsAt: Date.now() + 3600_000, weekPct: 85, weekResetsAt: Date.now() + 86400_000 });
+  f.inst.usage.applyRate({ status: 'allowed', windowPct: 10, windowResetsAt: Date.now() + 3600_000, weekPct: 85, weekResetsAt: Date.now() + 86400_000 });
   start(f);
   await until(() => f.inst.autopilot.status.mode === 'waiting', 5000, 'waiting');
   assert.match(f.inst.autopilot.status.reason, /weekly cap of 80% reached/);
-  assert.equal(f.inst.usage.state('claude').weeklyCapHit, true);
+  assert.equal(f.inst.usage.state().weeklyCapHit, true);
   assert.equal(fakeCalls(f.log).length, 0);
   // Raising the cap is "changing the restrictions".
   const res = await f.inst.app.request('/api/settings', {
@@ -238,11 +237,11 @@ test('weekly cap with auto-resume sleeps until the remembered weekly reset', asy
   addProject(f);
   f.db.saveSettings({ ...f.db.getSettings(), resumeOnWeeklyReset: true });
   const weekResetsAt = Date.now() + 3 * 86400_000;
-  f.inst.usage.applyRate('claude', { status: 'allowed', windowPct: 10, windowResetsAt: Date.now() + 3600_000, weekPct: 85, weekResetsAt });
+  f.inst.usage.applyRate({ status: 'allowed', windowPct: 10, windowResetsAt: Date.now() + 3600_000, weekPct: 85, weekResetsAt });
   start(f);
   await until(() => f.inst.autopilot.status.mode === 'waiting', 5000, 'waiting');
   assert.match(f.inst.autopilot.status.reason, /resumes after the weekly reset/);
-  assert.equal(f.inst.usage.state('claude').week.resetsAt, weekResetsAt);
+  assert.equal(f.inst.usage.state().week.resetsAt, weekResetsAt);
   stop(f);
   assert.equal(fakeCalls(f.log).length, 0);
 });
@@ -250,7 +249,7 @@ test('weekly cap with auto-resume sleeps until the remembered weekly reset', asy
 test('5-hour budget used → waits for the window reset', async () => {
   const f = fixture(['Budget card']);
   addProject(f);
-  f.inst.usage.applyRate('claude', { status: 'allowed', windowPct: 70, windowResetsAt: Date.now() + 3600_000, weekPct: 10, weekResetsAt: Date.now() + 86400_000 });
+  f.inst.usage.applyRate({ status: 'allowed', windowPct: 70, windowResetsAt: Date.now() + 3600_000, weekPct: 10, weekResetsAt: Date.now() + 86400_000 });
   start(f);
   await until(() => f.inst.autopilot.status.mode === 'waiting', 5000, 'waiting');
   assert.match(f.inst.autopilot.status.reason, /5-hour budget used/);
@@ -327,13 +326,13 @@ test('usage limit mid-task: remembers the reset, waits, then resumes the same se
   const f = fixture(['[ratelimit] Big job']);
   start(f);
   await until(() => f.inst.autopilot.status.mode === 'waiting', 10000, 'waiting on the limit');
-  const st = f.inst.usage.state('claude');
+  const st = f.inst.usage.state();
   assert.ok(st.rateLimitedUntil && st.rateLimitedUntil > Date.now() + 50 * 60_000, 'reset time remembered');
   assert.match(f.inst.autopilot.status.reason, /usage limit hit, resets/);
   assert.deepEqual(lanes(f.boardFile).Doing, ['[ratelimit] Big job']);
   // The window resets.
-  f.inst.usage.clearRateLimited('claude');
-  f.inst.usage.applyRate('claude', { status: 'allowed', windowPct: 1, windowResetsAt: Date.now() + 5 * 3600_000, weekPct: 10, weekResetsAt: Date.now() + 86400_000 });
+  f.inst.usage.clearRateLimited();
+  f.inst.usage.applyRate({ status: 'allowed', windowPct: 1, windowResetsAt: Date.now() + 5 * 3600_000, weekPct: 10, weekResetsAt: Date.now() + 86400_000 });
   f.inst.autopilot.wake();
   await until(() => lanes(f.boardFile).Testing.length === 1, 10000, 'Testing after reset');
   stop(f);

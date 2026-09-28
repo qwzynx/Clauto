@@ -12,16 +12,11 @@
   import { pct } from '../lib/format.ts';
 
   const s = $derived(app.state!);
-  const usages = $derived(s.usage);
-  const soonestReset = $derived(
-    Math.min(...s.usage.map((u) => u.window.resetsAt ?? Infinity)),
-  );
+  const nextReset = $derived(s.usage.window.resetsAt);
 </script>
 
-<div class="grid gap-4 {usages.length > 1 ? 'lg:grid-cols-3' : 'md:grid-cols-2'}">
-  {#each usages as u (u.provider)}
-    <UsageCard usage={u} settings={s.settings} />
-  {/each}
+<div class="grid gap-4 md:grid-cols-2">
+  <UsageCard usage={s.usage} settings={s.settings} />
   <AutopilotCard appState={s} />
 </div>
 
@@ -29,7 +24,7 @@
   <StatTile label="Done this week" value={String(s.stats.tasksThisWeek)} hint="cards moved to Testing or Done since Monday" />
   <StatTile label="Avg per task" value={pct(s.stats.avgTaskPct)} hint="of a 5-hour window, last 30 tasks" />
   <StatTile label="Estimate accuracy" value={s.stats.estAccuracy === null ? '–' : `${Math.round(s.stats.estAccuracy * 100)}%`} hint="runs that landed inside their estimated range" />
-  <StatTile label="Runs today" value={String(s.stats.runsToday)} hint={Number.isFinite(soonestReset) ? `next window reset ${new Date(soonestReset).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'prompts and tasks'} />
+  <StatTile label="Runs today" value={String(s.stats.runsToday)} hint={nextReset ? `next window reset ${new Date(nextReset).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'prompts and tasks'} />
 </div>
 
 <div class="mt-4 grid gap-4 lg:grid-cols-3">
@@ -59,7 +54,7 @@
 </div>
 
 <div class="mt-4 grid gap-4 lg:grid-cols-3">
-  <div class="min-w-0 lg:col-span-3 xl:col-span-1"><UsageChart series={s.stats.usageSeries} settings={s.settings} /></div>
+  <div class="min-w-0 lg:col-span-3 xl:col-span-1"><UsageChart points={s.stats.usageSeries} settings={s.settings} /></div>
   <div class="min-w-0 lg:col-span-1 xl:col-span-1"><EstVsActual points={s.stats.estVsActual} accuracy={s.stats.estAccuracy} /></div>
   <div class="min-w-0 lg:col-span-2 xl:col-span-1"><TasksChart days={s.stats.tasksPerDay} /></div>
 </div>

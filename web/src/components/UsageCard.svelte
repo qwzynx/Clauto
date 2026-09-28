@@ -3,10 +3,10 @@
   import Ring from './Ring.svelte';
   import Icon from './Icon.svelte';
   import { app } from '../lib/store.svelte.ts';
-  import { countdown, ago, providerName, providerColor } from '../lib/format.ts';
+  import { countdown, ago } from '../lib/format.ts';
 
   let { usage, settings }: { usage: UsageState; settings: Settings } = $props();
-  const color = $derived(providerColor(usage.provider));
+  const color = 'var(--series-1)';
   const windowSub = $derived(usage.window.resetsAt ? `resets in ${countdown(usage.window.resetsAt, app.now)}` : 'no active window');
   const weekSub = $derived(usage.week.resetsAt ? `resets in ${countdown(usage.week.resetsAt, app.now)}` : '');
 </script>
@@ -15,10 +15,10 @@
   <header class="flex items-center justify-between gap-2">
     <h2 class="flex items-center gap-2 text-[15px] font-semibold">
       <span class="h-2.5 w-2.5 rounded-full" style="background: {color}"></span>
-      {providerName(usage.provider)}
+      Claude
     </h2>
     {#if usage.source === 'server'}
-      <span class="text-xs text-ink-3" title="Percentages reported by the provider, updated after every run">live · {ago(usage.updatedAt, app.now)}</span>
+      <span class="text-xs text-ink-3" title="Percentages reported by Claude, updated after every run">live · {ago(usage.updatedAt, app.now)}</span>
     {:else if usage.source === 'local'}
       <a href="#/settings" class="text-xs text-ink-3 underline decoration-dotted underline-offset-2" title="Claude hasn't reported its limits yet, so Clauto counts usage itself">
         estimated{usage.calibrated ? '' : ' · calibrate'}

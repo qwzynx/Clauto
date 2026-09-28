@@ -1,4 +1,4 @@
-import type { Choice, Effort, ManualOverride, PresetId, ProviderId, Rung, Settings } from '../../../shared/types.ts';
+import type { Choice, Effort, ManualOverride, PresetId, Rung, Settings } from '../../../shared/types.ts';
 
 export const PRESET_DIAL: Record<PresetId, number> = { low: 0.15, balanced: 0.5, max: 0.9 };
 
@@ -24,7 +24,7 @@ export function complexity(prompt: string): number {
 }
 
 /**
- * Pick a rung on the provider's cost ladder. The dial sets the centre and a
+ * Pick a rung on the cost ladder. The dial sets the centre and a
  * band of ±25% of the ladder; prompt complexity moves the pick within the band.
  */
 export function pickRung(ladder: Rung[], dial: number, cx: number): Rung {
@@ -62,12 +62,11 @@ export function tagOverride(ladder: Rung[], tag: Tag, dial: number, cx: number):
   return { model: tag.model, effort: tag.effort ?? pickRung(ladder.filter((r) => r.model === tag.model), dial, cx).effort };
 }
 
-export function choose(settings: Settings, provider: ProviderId, dial: number, prompt: string, manual: ManualOverride = {}): Choice {
+export function choose(settings: Settings, dial: number, prompt: string, manual: ManualOverride = {}): Choice {
   const cx = complexity(prompt);
-  const rung = pickRung(settings.ladders[provider], dial, cx);
+  const rung = pickRung(settings.ladder, dial, cx);
   const preset = presetOf(dial);
   return {
-    provider,
     model: manual.model || rung.model,
     effort: manual.effort ?? rung.effort,
     appendNote: preset === 'low' ? settings.economyNote : '',

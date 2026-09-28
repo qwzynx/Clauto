@@ -125,8 +125,8 @@ async function main() {
       const s = (await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()) as AppState;
       console.log(`Clauto on http://localhost:${port}`);
       console.log(`autopilot: ${s.autopilot.mode} (${s.autopilot.reason})`);
-      for (const u of s.usage)
-        if (u.source !== 'none') console.log(`${u.provider}: 5h ${u.window.usedPct ?? '?'}%  week ${u.week.usedPct ?? '?'}%  (${u.source})`);
+      const u = s.usage;
+      if (u.source !== 'none') console.log(`usage: 5h ${u.window.usedPct ?? '?'}%  week ${u.week.usedPct ?? '?'}%  (${u.source})`);
       break;
     }
     case 'help':

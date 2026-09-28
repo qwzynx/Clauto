@@ -2,7 +2,6 @@
   import type { Project } from '../../../shared/types.ts';
   import { api } from '../lib/api.ts';
   import { app, toast } from '../lib/store.svelte.ts';
-  import { providerColor, providerName } from '../lib/format.ts';
   import Icon from '../components/Icon.svelte';
   import ShipDialog from '../components/ShipDialog.svelte';
 
@@ -81,12 +80,11 @@
         <span class="tabular w-6 text-center text-lg font-semibold text-ink-3">{i + 1}</span>
         <div class="min-w-0 flex-1">
           <a href="#/projects/{p.id}" class="flex items-center gap-2 font-medium hover:underline">
-            <span class="h-2 w-2 shrink-0 rounded-full" style="background: {providerColor(p.provider)}"></span>
             <span class="truncate" class:line-through={!p.enabled}>{p.name}</span>
           </a>
           <div class="mt-0.5 truncate font-mono text-xs text-ink-3" title={p.dir}>{p.dir || 'no folder set'}</div>
           <div class="mt-1 flex flex-wrap gap-x-3 text-xs text-ink-3">
-            <span>{providerName(p.provider)}{p.model ? ` · ${p.model}` : ''}</span>
+            {#if p.model}<span>{p.model}{p.effort ? ` · ${p.effort}` : ''}</span>{/if}
             {#if p.testCommand}<span class="font-mono">{p.testCommand}</span>{/if}
             {#if p.allowPush}<span class="text-serious">push allowed</span>{/if}
             {#if p.autoDone}<span>auto-Done</span>{/if}

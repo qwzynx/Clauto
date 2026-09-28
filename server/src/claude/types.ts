@@ -1,5 +1,3 @@
-import type { ProviderId } from '../../../shared/types.ts';
-
 export interface RateInfo {
   status: string;
   /** 0..100 */
@@ -9,7 +7,7 @@ export interface RateInfo {
   weekResetsAt: number | null;
 }
 
-export type ProviderEvent =
+export type RunEvent =
   | { kind: 'session'; id: string }
   | { kind: 'text'; text: string }
   | { kind: 'tool'; text: string }
@@ -29,7 +27,7 @@ export interface RunOptions {
   jsonSchema?: object;
   resumeId?: string | null;
   signal?: AbortSignal;
-  onEvent?: (e: ProviderEvent) => void;
+  onEvent?: (e: RunEvent) => void;
 }
 
 export interface Tokens {
@@ -53,12 +51,6 @@ export interface RunResult {
   rateLimited: boolean;
   error: string | null;
   killed: boolean;
-}
-
-export interface Provider {
-  id: ProviderId;
-  run(opts: RunOptions): Promise<RunResult>;
-  models(): Promise<string[]>;
 }
 
 export function emptyTokens(): Tokens {

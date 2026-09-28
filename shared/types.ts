@@ -1,13 +1,12 @@
 // Types shared by the server and the web UI.
 
-export type ProviderId = 'claude';
 export type PresetId = 'low' | 'balanced' | 'max';
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export const LANES = ['Icebox', 'Backlog', 'This week', 'Doing', 'Blocked', 'Testing', 'Done'] as const;
 export type LaneName = (typeof LANES)[number];
 
-/** One step on a provider's cost ladder, cheapest first. */
+/** One step on the cost ladder, cheapest first. */
 export interface Rung {
   model: string;
   effort: Effort;
@@ -19,7 +18,6 @@ export interface ProjectConfig {
   /** A kanban .md file, or a folder containing one. */
   kanbanPath: string;
   testCommand: string;
-  provider: ProviderId;
   /** Dial position (0..1) used for autopilot runs. */
   dial: number;
   /** Pin a model/effort for autopilot runs instead of using the dial. */
@@ -55,7 +53,7 @@ export interface Settings {
     limits: boolean;
     errors: boolean;
   };
-  ladders: Record<ProviderId, Rung[]>;
+  ladder: Rung[];
   /** Appended (never prepended) to prompts sent in the Low region of the dial. */
   economyNote: string;
   probeIntervalMin: number;
@@ -70,7 +68,6 @@ export interface WindowState {
 }
 
 export interface UsageState {
-  provider: ProviderId;
   window: WindowState;
   week: WindowState;
   /** 'server' = reported by the CLI; 'local' = Clauto's own accounting; 'none' = no data yet. */
@@ -97,7 +94,6 @@ export interface Estimate {
 }
 
 export interface Choice {
-  provider: ProviderId;
   model: string;
   effort: Effort;
   appendNote: string;
@@ -122,7 +118,6 @@ export interface RunSummary {
   kind: 'prompt' | 'task' | 'probe';
   projectId: number | null;
   taskId: number | null;
-  provider: ProviderId;
   model: string;
   effort: string;
   preset: string;
@@ -180,8 +175,8 @@ export interface Stats {
   avgTaskPct: number | null;
   estAccuracy: number | null;
   runsToday: number;
-  usageSeries: { provider: ProviderId; points: { t: number; window: number | null; week: number | null }[] }[];
-  estVsActual: { est: number; lo: number; hi: number; actual: number; kind: string; provider: ProviderId }[];
+  usageSeries: { t: number; window: number | null; week: number | null }[];
+  estVsActual: { est: number; lo: number; hi: number; actual: number; kind: string }[];
   tasksPerDay: { day: string; testing: number; blocked: number; done: number }[];
 }
 
@@ -197,7 +192,7 @@ export interface BoardSummary {
 export interface AppState {
   settings: Settings;
   boards: BoardSummary[];
-  usage: UsageState[];
+  usage: UsageState;
   autopilot: AutopilotStatus;
   projects: Project[];
   lastEvent: BoardEvent | null;

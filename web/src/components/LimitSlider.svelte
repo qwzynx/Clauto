@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { providerColor, providerName, pct } from '../lib/format.ts';
+  import { pct } from '../lib/format.ts';
 
   let {
     value = $bindable(50),
     label,
     hint = '',
-    markers = [],
-  }: { value: number; label: string; hint?: string; markers?: { provider: string; used: number | null }[] } = $props();
+    current = null,
+  }: { value: number; label: string; hint?: string; current?: number | null } = $props();
 
   let track: HTMLDivElement;
   let dragging = $state(false);
@@ -52,19 +52,17 @@
   >
     <div class="absolute top-3.5 right-0 left-0 h-2 rounded-full bg-surface-3"></div>
     <div class="absolute top-3.5 left-0 h-2 rounded-full bg-ink/80" style="width: {value}%"></div>
-    <!-- where each provider is right now -->
-    {#each markers.filter((m) => m.used !== null) as m}
-      <div class="absolute top-0 flex -translate-x-1/2 flex-col items-center" style="left: {Math.min(100, m.used!)}%" title="{providerName(m.provider)} now at {pct(m.used)}">
-        <div class="h-2.5 w-0.5 rounded" style="background: {providerColor(m.provider)}"></div>
+    <!-- where usage is right now -->
+    {#if current !== null}
+      <div class="absolute top-0 flex -translate-x-1/2 flex-col items-center" style="left: {Math.min(100, current)}%" title="Now at {pct(current)}">
+        <div class="h-2.5 w-0.5 rounded" style="background: var(--series-1)"></div>
       </div>
-    {/each}
+    {/if}
     <div class="absolute top-1.5 h-6 w-6 -translate-x-1/2 rounded-full border-2 border-ink bg-surface shadow transition-transform {dragging ? 'scale-110' : ''}" style="left: {value}%"></div>
   </div>
-  {#if markers.some((m) => m.used !== null)}
+  {#if current !== null}
     <div class="mt-1 flex flex-wrap gap-3 text-xs text-ink-3">
-      {#each markers.filter((m) => m.used !== null) as m}
-        <span class="flex items-center gap-1.5"><span class="h-2.5 w-0.5 rounded" style="background: {providerColor(m.provider)}"></span>{providerName(m.provider)} now {pct(m.used)}</span>
-      {/each}
+      <span class="flex items-center gap-1.5"><span class="h-2.5 w-0.5 rounded" style="background: var(--series-1)"></span>Now {pct(current)}</span>
     </div>
   {/if}
 </div>

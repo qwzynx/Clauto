@@ -2,7 +2,7 @@
   import type { RunSummary } from '../../../shared/types.ts';
   import { api } from '../lib/api.ts';
   import { app } from '../lib/store.svelte.ts';
-  import { ago, pct, range, providerColor } from '../lib/format.ts';
+  import { ago, pct, range } from '../lib/format.ts';
 
   let runs = $state<RunSummary[]>([]);
   let kind = $state<'' | 'prompt' | 'task'>('');
@@ -36,7 +36,7 @@
           <div class="min-w-0 flex-1">
             <div class="truncate text-sm font-medium">{r.prompt.split('\n')[0]}</div>
             <div class="mt-0.5 flex flex-wrap gap-x-2 text-xs text-ink-3">
-              <span class="flex items-center gap-1"><span class="h-1.5 w-1.5 rounded-full" style="background: {providerColor(r.provider)}"></span>{r.model} · {r.effort}</span>
+              <span>{r.model} · {r.effort}</span>
               <span>· {r.kind}</span>
               <span>· {ago(r.startedAt, app.now)}</span>
               {#if r.status !== 'done'}<span>· {r.status}</span>{/if}

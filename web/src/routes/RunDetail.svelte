@@ -2,7 +2,7 @@
   import type { RunSummary } from '../../../shared/types.ts';
   import { api } from '../lib/api.ts';
   import { app } from '../lib/store.svelte.ts';
-  import { dateTime, pct, range, providerName } from '../lib/format.ts';
+  import { dateTime, pct, range } from '../lib/format.ts';
   import Icon from '../components/Icon.svelte';
 
   let { id }: { id: number } = $props();
@@ -25,7 +25,7 @@
 {:else if run}
   <h1 class="mt-2 text-xl font-semibold tracking-tight">Run #{run.id}</h1>
   <div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-    {#each [['Model', `${run.model} · ${run.effort}`], ['Provider', providerName(run.provider)], ['Used', `${pct(run.actualWindow, 2)} of 5h`], ['Estimated', run.estimate?.window ? range(run.estimate.window.lo, run.estimate.window.hi) : '–']] as [k, v]}
+    {#each [['Model', run.model], ['Effort', run.effort], ['Used', `${pct(run.actualWindow, 2)} of 5h`], ['Estimated', run.estimate?.window ? range(run.estimate.window.lo, run.estimate.window.hi) : '–']] as [k, v]}
       <div class="card p-3"><div class="label">{k}</div><div class="tabular mt-1 text-sm font-medium">{v}</div></div>
     {/each}
   </div>

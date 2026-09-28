@@ -157,4 +157,4 @@ npm test          # server unit + end-to-end tests (fake CLI, temp git repos and
 npm run check     # tsc + svelte-check
 ```
 
-Layout: `server/src` (Hono API, autopilot, kanban parser, providers), `web/src` (Svelte 5 + Tailwind v4), `shared/types.ts`.
+Layout: `server/src` (Hono API, autopilot, kanban parser, Claude CLI runner), `web/src` (Svelte 5 + Tailwind v4), `shared/types.ts`.

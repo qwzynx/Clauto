@@ -56,7 +56,6 @@
         <li>
           <a href="#/projects/{p.id}" class="flex h-9 items-center gap-3 rounded-lg px-3 text-[13px] text-ink-2 hover:bg-surface-2 hover:text-ink">
             <span class="tabular w-4 text-ink-3">{i + 1}</span>
-            <span class="h-2 w-2 shrink-0 rounded-full" style="background: var(--series-1)"></span>
             <span class="truncate" class:line-through={!p.enabled}>{p.name}</span>
           </a>
         </li>
