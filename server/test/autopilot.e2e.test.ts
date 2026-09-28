@@ -1,0 +1,345 @@
+import { test, before, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { newBoardText, parseBoard, findLane, cards, cardTitle, serializeBoard, insertCardTop } from '../src/kanban/parser.ts';
+import type { Project } from '../../shared/types.ts';
+
+const FAKE = fileURLToPath(new URL('./fake-cli/fake-claude.mjs', import.meta.url));
+const CLI = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+const root = mkdtempSync(join(tmpdir(), 'clauto-e2e-'));
+process.env.CLAUTO_DATA_DIR = join(root, 'data');
+process.env.CLAUTO_CLAUDE_BIN = FAKE;
+process.env.CLAUTO_NO_DESKTOP = '1';
+process.env.FAKE_SLOW_MS = '2500';
+
+const { createApp } = await import('../src/app.ts');
+const { Db } = await import('../src/db.ts');
+
+const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+let n = 0;
+const live: { inst: { autopilot: { pause(): void }; close(): void } }[] = [];
+afterEach(() => {
+  // Always stop timers and watchers, even when a test failed half way.
+  for (const f of live.splice(0)) {
+    f.inst.autopilot.pause();
+    f.inst.close();
+  }
+});
+
+function fixture(cardsInThisWeek: string[], opts: { boardInRepo?: boolean } = {}) {
+  const base = join(root, `case${++n}`);
+  const repo = join(base, 'repo');
+  const vault = join(base, 'vault');
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(vault, { recursive: true });
+  sh(repo, 'init', '-q', '-b', 'main');
+  sh(repo, 'config', 'user.email', 't@t');
+  sh(repo, 'config', 'user.name', 't');
+  writeFileSync(join(repo, 'README.md'), '# test\n');
+  sh(repo, 'add', '-A');
+  sh(repo, 'commit', '-qm', 'init');
+  const boardFile = opts.boardInRepo ? join(repo, 'Board.md') : join(vault, 'Board.md');
+  const b = parseBoard(newBoardText());
+  const lane = findLane(b, 'This week')!;
+  for (const title of [...cardsInThisWeek].reverse()) insertCardTop(lane, { kind: 'card', lines: [`- [ ] ${title}`] });
+  writeFileSync(boardFile, serializeBoard(b));
+  if (opts.boardInRepo) {
+    sh(repo, 'add', '-A');
+    sh(repo, 'commit', '-qm', 'board');
+  }
+  const log = join(base, 'fake.log');
+  process.env.FAKE_LOG = log;
+  const db = new Db(join(base, 'c.db'));
+  const inst = createApp({ db });
+  const f = { base, repo, vault, boardFile, log, db, inst };
+  live.push(f);
+  return f;
+}
+
+function addProject(f: ReturnType<typeof fixture>, extra: Partial<Project> = {}): Project {
+  return f.db.createProject({
+    name: 'Test',
+    dir: f.repo,
+    kanbanPath: f.boardFile,
+    testCommand: 'test ! -f FAIL',
+    provider: 'claude',
+    dial: 0.5,
+    allowedTools: [],
+    extraInstructions: '',
+    baseBranch: 'main',
+    allowPush: false,
+    autoDone: false,
+    enabled: true,
+    ...extra,
+  });
+}
+
+function lanes(file: string): Record<string, string[]> {
+  const b = parseBoard(readFileSync(file, 'utf8'));
+  return Object.fromEntries(b.lanes.map((l) => [l.name, cards(l).map(cardTitle)]));
+}
+
+async function until(fn: () => boolean, ms = 15000, what = 'condition') {
+  const start = Date.now();
+  while (!fn()) {
+    if (Date.now() - start > ms) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+function start(f: ReturnType<typeof fixture>) {
+  addProjectIfNone(f);
+  f.inst.boot();
+  f.inst.autopilot.start();
+}
+
+function addProjectIfNone(f: ReturnType<typeof fixture>) {
+  if (!f.db.listProjects().length) addProject(f);
+}
+
+function stop(f: ReturnType<typeof fixture>) {
+  f.inst.autopilot.pause();
+  f.inst.close();
+}
+
+const fakeCalls = (log: string) =>
+  existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+
+before(() => mkdirSync(process.env.CLAUTO_DATA_DIR!, { recursive: true }));
+
+test('happy path: This week → Doing → Testing with a note, a task branch and no push', async () => {
+  const f = fixture(['Add feature A', 'Add feature B']);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 2, 20000, 'both cards in Testing');
+  stop(f);
+  const text = readFileSync(f.boardFile, 'utf8');
+  assert.match(text, /- \[ \] Add feature A %%clauto:[0-9a-f]{6}%%\n\t↳ .* · picked up · sonnet\/\w+ · est [\d.]+–[\d.]+%\n\t↳ .* · made the change · [\d.]+% \(est [\d.]+–[\d.]+%\) · clauto\/[0-9a-f]{6}-add-feature-a@[0-9a-f]+ · tests pass/);
+  assert.deepEqual(lanes(f.boardFile)['This week'], []);
+  // Work is on task branches; main is untouched and checked out again.
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(sh(f.repo, 'log', '--oneline', 'main').split('\n').length, 1);
+  const branches = sh(f.repo, 'branch', '--format=%(refname:short)').split('\n').filter((b) => b.startsWith('clauto/'));
+  assert.equal(branches.length, 2);
+  assert.match(sh(f.repo, 'show', `${branches[0]}:work.txt`), /Add feature/);
+  // Card notes and history.
+  const events = f.db.sql.prepare("SELECT to_lane FROM board_events WHERE actor = 'ai' ORDER BY id").all() as { to_lane: string }[];
+  assert.deepEqual(events.map((e) => e.to_lane), ['Doing', 'Testing', 'Doing', 'Testing']);
+  // The prompt the CLI got is exactly the card, with the rules only in the appended system prompt.
+  const first = fakeCalls(f.log)[0];
+  assert.equal(first.prompt, 'Add feature A');
+  assert.ok(first.args.includes('--append-system-prompt'));
+  assert.ok(!first.args.some((a: string) => a.includes('push') && a.startsWith('Bash')));
+  // Usage is tracked from the reported limits.
+  assert.equal(f.inst.usage.state('claude').source, 'server');
+});
+
+test('needs input → Blocked with the question written on the card', async () => {
+  const f = fixture(['[needs-input] Pick a database']);
+  start(f);
+  await until(() => lanes(f.boardFile).Blocked.length === 1, 15000, 'Blocked');
+  stop(f);
+  assert.match(readFileSync(f.boardFile, 'utf8'), /⛔ Needs input: Which database should I use\?/);
+});
+
+test('failing tests get one fix attempt in the same session, then pass', async () => {
+  const f = fixture(['[fail-tests] Flaky thing']);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
+  stop(f);
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].resume, calls[0].session);
+  assert.match(calls[1].prompt, /test ! -f FAIL` failed/);
+});
+
+test('tests failing twice → Blocked, WIP committed on the branch, tree clean', async () => {
+  const f = fixture(['[fail-twice] Broken thing', 'Next card']);
+  start(f);
+  await until(() => lanes(f.boardFile).Blocked.length === 1 && lanes(f.boardFile).Testing.length === 1, 20000, 'Blocked + next card done');
+  stop(f);
+  assert.match(readFileSync(f.boardFile, 'utf8'), /⛔ Tests failed twice/);
+  assert.equal(sh(f.repo, 'status', '--porcelain'), '');
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+});
+
+test('dirty working tree puts the project on hold without touching any card', async () => {
+  const f = fixture(['Some card', 'Another card']);
+  writeFileSync(join(f.repo, 'uncommitted.txt'), 'x');
+  start(f);
+  await until(() => f.inst.autopilot.status.mode === 'waiting', 10000, 'waiting');
+  assert.match(f.inst.autopilot.status.reason, /uncommitted changes in the repo \(uncommitted\.txt\)/);
+  assert.deepEqual(lanes(f.boardFile)['This week'], ['Some card', 'Another card']);
+  assert.equal(fakeCalls(f.log).length, 0);
+  // Once the user commits, work continues.
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'user work');
+  f.inst.autopilot.wake();
+  await until(() => lanes(f.boardFile).Testing.length === 2, 15000, 'both cards done');
+  stop(f);
+});
+
+test('a board inside the repo is never committed as the AI’s work, and autoDone moves to Done', async () => {
+  const f = fixture(['Inside card'], { boardInRepo: true });
+  addProject(f, { autoDone: true });
+  start(f);
+  await until(() => lanes(f.boardFile).Done.length === 1, 15000, 'Done');
+  stop(f);
+  const branch = sh(f.repo, 'branch', '--format=%(refname:short)').split('\n').find((b) => b.startsWith('clauto/'))!;
+  const files = sh(f.repo, 'diff', '--name-only', `main...${branch}`);
+  assert.equal(files, 'work.txt');
+  assert.match(readFileSync(f.boardFile, 'utf8'), /\*\*Complete\*\*\n- \[x\] Inside card/);
+});
+
+test('pause stops after the current task finishes', async () => {
+  const f = fixture(['[slow] First', 'Second']);
+  start(f);
+  await until(() => f.inst.autopilot.status.mode === 'working', 5000, 'working');
+  f.inst.autopilot.pause();
+  assert.equal(f.inst.autopilot.status.mode, 'pausing');
+  await until(() => f.inst.autopilot.status.mode === 'off', 15000, 'off');
+  f.inst.close();
+  assert.deepEqual(lanes(f.boardFile).Testing, ['[slow] First']);
+  assert.deepEqual(lanes(f.boardFile)['This week'], ['Second']);
+});
+
+test('weekly cap stops all prompting until the limits change', async () => {
+  const f = fixture(['Capped card']);
+  addProject(f);
+  f.inst.usage.applyRate('claude', { status: 'allowed', windowPct: 10, windowResetsAt: Date.now() + 3600_000, weekPct: 85, weekResetsAt: Date.now() + 86400_000 });
+  start(f);
+  await until(() => f.inst.autopilot.status.mode === 'waiting', 5000, 'waiting');
+  assert.match(f.inst.autopilot.status.reason, /weekly cap of 80% reached/);
+  assert.equal(f.inst.usage.state('claude').weeklyCapHit, true);
+  assert.equal(fakeCalls(f.log).length, 0);
+  // Raising the cap is "changing the restrictions".
+  const res = await f.inst.app.request('/api/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ weeklyCapPct: 95 }),
+    headers: { 'content-type': 'application/json' },
+  }, { incoming: { socket: { remoteAddress: '127.0.0.1' } } });
+  assert.equal(res.status, 200);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'card runs after raising the cap');
+  stop(f);
+});
+
+test('5-hour budget used → waits for the window reset', async () => {
+  const f = fixture(['Budget card']);
+  addProject(f);
+  f.inst.usage.applyRate('claude', { status: 'allowed', windowPct: 70, windowResetsAt: Date.now() + 3600_000, weekPct: 10, weekResetsAt: Date.now() + 86400_000 });
+  start(f);
+  await until(() => f.inst.autopilot.status.mode === 'waiting', 5000, 'waiting');
+  assert.match(f.inst.autopilot.status.reason, /5-hour budget used/);
+  stop(f);
+  assert.equal(fakeCalls(f.log).length, 0);
+});
+
+test('API auth: LAN needs the PIN, localhost and tailnet do not', async () => {
+  const f = fixture([]);
+  const req = (path: string, addr: string, init: RequestInit = {}) => f.inst.app.request(path, init, { incoming: { socket: { remoteAddress: addr } } });
+  assert.equal((await req('/api/state', '127.0.0.1')).status, 200);
+  assert.equal((await req('/api/state', '100.100.1.2')).status, 200);
+  assert.equal((await req('/api/state', '192.168.1.50')).status, 401);
+  const setPin = await req('/api/pin', '192.168.1.50', { method: 'POST', body: JSON.stringify({ pin: '1234' }) });
+  assert.equal(setPin.status, 401);
+  assert.equal((await req('/api/pin', '127.0.0.1', { method: 'POST', body: JSON.stringify({ pin: '1234' }) })).status, 200);
+  const login = await req('/api/auth/pin', '192.168.1.50', { method: 'POST', body: JSON.stringify({ pin: '1234' }) });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get('set-cookie')!.split(';')[0];
+  assert.equal((await req('/api/state', '192.168.1.50', { headers: { cookie } })).status, 200);
+  f.inst.close();
+});
+
+test('crash mid-task (kill -9) → restart resumes the same session; nothing runs twice', async () => {
+  const f = fixture(['[slow] Survive a crash', 'After crash']);
+  addProject(f);
+  f.inst.close();
+  f.db.sql.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  const dataDir = join(f.base, 'data');
+  mkdirSync(dataDir);
+  // Point the server at the same DB the fixture created.
+  execFileSync('cp', [join(f.base, 'c.db'), join(dataDir, 'clauto.db')]);
+  const port = 47000 + Math.floor(Math.random() * 1000);
+  const env = { ...process.env, CLAUTO_DATA_DIR: dataDir, FAKE_LOG: f.log, FAKE_SLOW_MS: '4000' };
+  const serve = (): ChildProcess => spawn(process.execPath, [CLI, 'serve', '--port', String(port), '--host', '127.0.0.1'], { env, stdio: 'ignore' });
+  const api = (path: string, body?: unknown) =>
+    fetch(`http://127.0.0.1:${port}${path}`, body ? { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } } : {}).then((r) => r.json());
+  const waitUp = async () => {
+    for (let i = 0; i < 100; i++) {
+      try {
+        await api('/api/state');
+        return;
+      } catch {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+    throw new Error('server did not start');
+  };
+
+  let server = serve();
+  await waitUp();
+  await api('/api/autopilot', { action: 'start' });
+  await until(() => fakeCalls(f.log).length === 1, 10000, 'first run started');
+  await new Promise((r) => setTimeout(r, 300));
+  server.kill('SIGKILL');
+  await new Promise((r) => server.once('exit', r));
+  assert.deepEqual(lanes(f.boardFile).Doing, ['[slow] Survive a crash']);
+
+  server = serve();
+  await waitUp();
+  await until(() => lanes(f.boardFile).Testing.length === 2, 30000, 'both cards finished after restart');
+  server.kill('SIGTERM');
+  await new Promise((r) => server.once('exit', r));
+
+  const calls = fakeCalls(f.log);
+  const fresh = calls.filter((c) => !c.resume);
+  // The crashed card ran fresh exactly once; after restart it was resumed, not restarted.
+  assert.equal(fresh.filter((c) => c.prompt === '[slow] Survive a crash').length, 1);
+  assert.ok(calls.some((c) => c.resume === fresh[0].session && /interrupted/.test(c.prompt)));
+  assert.equal(fresh.filter((c) => c.prompt === 'After crash').length, 1);
+});
+
+test('usage limit mid-task: remembers the reset, waits, then resumes the same session', async () => {
+  const f = fixture(['[ratelimit] Big job']);
+  start(f);
+  await until(() => f.inst.autopilot.status.mode === 'waiting', 10000, 'waiting on the limit');
+  const st = f.inst.usage.state('claude');
+  assert.ok(st.rateLimitedUntil && st.rateLimitedUntil > Date.now() + 50 * 60_000, 'reset time remembered');
+  assert.match(f.inst.autopilot.status.reason, /usage limit hit, resets/);
+  assert.deepEqual(lanes(f.boardFile).Doing, ['[ratelimit] Big job']);
+  // The window resets.
+  f.inst.usage.clearRateLimited('claude');
+  f.inst.usage.applyRate('claude', { status: 'allowed', windowPct: 1, windowResetsAt: Date.now() + 5 * 3600_000, weekPct: 10, weekResetsAt: Date.now() + 86400_000 });
+  f.inst.autopilot.wake();
+  await until(() => lanes(f.boardFile).Testing.length === 1, 10000, 'Testing after reset');
+  stop(f);
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].resume, calls[0].session);
+});
+
+test('a card the user moves back to This week is logged and runs as a new round', async () => {
+  const f = fixture(['[needs-input] Choose a DB']);
+  start(f);
+  await until(() => lanes(f.boardFile).Blocked.length === 1, 10000, 'Blocked');
+  // The user answers on the card (removing the marker) and drags it back, e.g. in Obsidian.
+  const b = parseBoard(readFileSync(f.boardFile, 'utf8'));
+  const blocked = findLane(b, 'Blocked')!;
+  const card = cards(blocked)[0];
+  blocked.items.splice(blocked.items.indexOf(card), 1);
+  card.lines[0] = card.lines[0].replace('[needs-input] ', '');
+  card.lines.push('\tUse SQLite.');
+  insertCardTop(findLane(b, 'This week')!, card);
+  writeFileSync(f.boardFile, serializeBoard(b));
+  await until(() => lanes(f.boardFile).Testing.length === 1, 10000, 'Testing after requeue');
+  stop(f);
+  const userMoves = f.db.sql.prepare("SELECT from_lane, to_lane FROM board_events WHERE actor = 'user'").all() as { from_lane: string; to_lane: string }[];
+  assert.deepEqual(userMoves.map((m) => `${m.from_lane}→${m.to_lane}`), ['Blocked→This week']);
+  const rounds = f.db.sql.prepare('SELECT round, state FROM tasks ORDER BY id').all() as { round: number; state: string }[];
+  assert.deepEqual(rounds.map((r) => `${r.round}:${r.state}`), ['1:blocked', '2:testing']);
+  assert.match(fakeCalls(f.log)[1].prompt, /Choose a DB\n\n[\s\S]*⛔ Needs input[\s\S]*Use SQLite\./);
+});

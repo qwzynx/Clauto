@@ -1,0 +1,54 @@
+import type { Choice, ManualOverride, PresetId, ProviderId, Rung, Settings } from '../../../shared/types.ts';
+
+export const PRESET_DIAL: Record<PresetId, number> = { low: 0.15, balanced: 0.5, max: 0.9 };
+
+export function presetOf(dial: number): PresetId {
+  return dial < 0.34 ? 'low' : dial < 0.67 ? 'balanced' : 'max';
+}
+
+const HEAVY =
+  /\b(refactor|architect\w*|redesign|migrat\w*|rewrite|implement\w*|build|entire|whole|across|end-to-end|integrat\w*|optimi[sz]\w*|performance|security|debug\w*|race condition|concurren\w*|from scratch|feature)\b/gi;
+const LIGHT = /\b(typo|rename|explain|what is|what's|summari[sz]e|quick|small|one-line|comment|format|lint|tweak|bump)\b/gi;
+const FILE_REF = /\b[\w./-]+\.(ts|tsx|js|jsx|mjs|py|rs|go|svelte|vue|java|kt|c|cpp|h|md|json|css|html|sql|toml|yaml|yml)\b/g;
+
+/** 0 (trivial) .. 1 (large multi-file task), from the prompt text alone. */
+export function complexity(prompt: string): number {
+  const tokens = Math.max(1, prompt.length / 4);
+  const lenScore = Math.min(1, Math.log10(tokens) / 3.5);
+  const heavy = Math.min(0.4, (prompt.match(HEAVY)?.length ?? 0) * 0.12);
+  const light = Math.min(0.3, (prompt.match(LIGHT)?.length ?? 0) * 0.12);
+  const bullets = Math.min(0.2, (prompt.match(/^\s*([-*]|\d+\.)\s+/gm)?.length ?? 0) * 0.03);
+  const files = Math.min(0.2, new Set(prompt.match(FILE_REF) ?? []).size * 0.04);
+  const score = 0.1 + 0.35 * lenScore + heavy - light + bullets + files;
+  return Math.round(Math.min(1, Math.max(0, score)) * 100) / 100;
+}
+
+/**
+ * Pick a rung on the provider's cost ladder. The dial sets the centre and a
+ * band of ±25% of the ladder; prompt complexity moves the pick within the band.
+ */
+export function pickRung(ladder: Rung[], dial: number, cx: number): Rung {
+  const n = ladder.length;
+  if (n === 0) throw new Error('empty model ladder');
+  const span = n - 1;
+  const base = dial * span;
+  const lo = Math.max(0, Math.floor(base - 0.25 * span));
+  const hi = Math.min(span, Math.ceil(base + 0.25 * span));
+  const idx = Math.round(base + (cx - 0.5) * 0.5 * span);
+  return ladder[Math.min(hi, Math.max(lo, idx))];
+}
+
+export function choose(settings: Settings, provider: ProviderId, dial: number, prompt: string, manual: ManualOverride = {}): Choice {
+  const p = manual.provider ?? provider;
+  const cx = complexity(prompt);
+  const rung = pickRung(settings.ladders[p], dial, cx);
+  const preset = presetOf(dial);
+  return {
+    provider: p,
+    model: manual.model || rung.model,
+    effort: manual.effort ?? rung.effort,
+    appendNote: preset === 'low' ? settings.economyNote : '',
+    complexity: cx,
+    preset,
+  };
+}

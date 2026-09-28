@@ -1,0 +1,70 @@
+#!/usr/bin/env node
+// Stand-in for `claude -p --output-format stream-json`, shaped like the real
+// output captured in test/fixtures/claude-stream.jsonl.
+//
+// Behaviour is picked by markers in the prompt:
+//   [needs-input]  -> structured status needs_input
+//   [fail-tests]   -> creates FAIL (test command `test ! -f FAIL` fails); a resumed fix run removes it
+//   [fail-twice]   -> creates FAIL and never fixes it
+//   [slow]         -> sleeps FAKE_SLOW_MS (default 4000) before finishing
+//   [error]        -> exits with an error result
+//   [ratelimit]    -> rejected rate limit event
+// Every invocation is appended to $FAKE_LOG as JSON (argv + prompt).
+import { appendFileSync, writeFileSync, existsSync, unlinkSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+
+const args = process.argv.slice(2);
+const val = (f) => {
+  const i = args.indexOf(f);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+const prompt = readFileSync(0, 'utf8');
+const resume = val('--resume');
+const session = resume ?? randomUUID();
+const log = process.env.FAKE_LOG;
+// For a resumed session, the task markers live in the session's first prompt.
+const earlier = log && existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+const original = earlier.find((e) => e.session === session && !e.resume)?.prompt ?? prompt;
+if (log) appendFileSync(log, JSON.stringify({ args, prompt, resume: resume ?? null, session, cwd: process.cwd() }) + '\n');
+
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+const counterFile = process.env.FAKE_COUNTER;
+let util = 0.1;
+if (counterFile) {
+  util = existsSync(counterFile) ? Number(readFileSync(counterFile, 'utf8')) : 0.1;
+  writeFileSync(counterFile, String(Math.round((util + 0.03) * 100) / 100));
+}
+
+out({ type: 'system', subtype: 'init', cwd: process.cwd(), session_id: session, model: val('--model'), permissionMode: val('--permission-mode') });
+
+const has = (m) => prompt.includes(m) || original.includes(m);
+
+if (has('[slow]')) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_SLOW_MS ?? 4000)));
+
+if (has('[ratelimit]') && !resume) {
+  out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: Math.floor(Date.now() / 1000) + 3600, unifiedWindows: { five_hour: { utilization: 1, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, seven_day: { utilization: 0.5, resetsAt: Math.floor(Date.now() / 1000) + 86400 } } }, session_id: session });
+  out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: "You've hit your usage limit", session_id: session, total_cost_usd: 0, usage: {}, permission_denials: [], api_error_status: 429 });
+  process.exit(1);
+}
+
+if (has('[error]')) {
+  out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'simulated failure', session_id: session, total_cost_usd: 0.01, usage: {}, permission_denials: [] });
+  process.exit(1);
+}
+
+out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Write', input: { file_path: 'work.txt' } }] }, session_id: session });
+
+let structured = { status: 'done', summary: 'made the change' };
+if (has('[needs-input]')) structured = { status: 'needs_input', summary: 'unclear', question: 'Which database should I use?' };
+else if (has('[fail-twice]')) writeFileSync('FAIL', 'x');
+else if (has('[fail-tests]')) {
+  if (prompt.includes('failed')) {
+    if (existsSync('FAIL')) unlinkSync('FAIL');
+  } else writeFileSync('FAIL', 'x');
+}
+if (structured.status === 'done') appendFileSync('work.txt', `${original.split('\n')[0]}\n`);
+
+out({ type: 'assistant', message: { content: [{ type: 'text', text: structured.summary }] }, session_id: session });
+const reset = Math.floor(Date.now() / 1000) + 3 * 3600;
+out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', resetsAt: reset, rateLimitType: 'five_hour', unifiedWindows: { five_hour: { utilization: util, resetsAt: reset }, seven_day: { utilization: util / 4, resetsAt: reset + 86400 * 3 } } }, session_id: session });
+out({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(structured), structured_output: structured, session_id: session, total_cost_usd: 0.25, usage: { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0, output_tokens_details: { thinking_tokens: 10 } }, permission_denials: [], num_turns: 2 });

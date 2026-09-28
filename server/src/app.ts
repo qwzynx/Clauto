@@ -1,0 +1,490 @@
+import { Hono, type Context } from 'hono';
+import { getCookie, setCookie } from 'hono/cookie';
+import { streamSSE } from 'hono/streaming';
+import { serveStatic } from '@hono/node-server/serve-static';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { networkInterfaces } from 'node:os';
+import { join, resolve, dirname, isAbsolute } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Db, DEFAULT_PROJECT, dataDir } from './db.ts';
+import { Auth, COOKIE, isTrustedAddress } from './auth.ts';
+import { PathGuard, resolveBoardFile, isDir } from './paths.ts';
+import { BoardStore } from './kanban/board.ts';
+import { BoardWatcher } from './kanban/watcher.ts';
+import { UsageTracker } from './usage/limits.ts';
+import { Estimator, features } from './usage/estimator.ts';
+import { choose } from './usage/presets.ts';
+import { Runner, toSummary } from './runner.ts';
+import { Hub } from './hub.ts';
+import { Notifier } from './notify.ts';
+import { Autopilot } from './autopilot/loop.ts';
+import { allowedToolsFor, DEFAULT_CLAUDE_TOOLS } from './autopilot/task.ts';
+import { isRepo } from './autopilot/git.ts';
+import { providers } from './providers/index.ts';
+import { syncAgyRules, agyRulesFor, agySettingsFile } from './providers/agy-rules.ts';
+import { computeStats } from './stats.ts';
+import { setStartOnBoot, serviceInstalled } from './service.ts';
+import type {
+  AppState,
+  BoardEvent,
+  ManualOverride,
+  Project,
+  ProjectConfig,
+  ProviderId,
+  Settings,
+} from '../../shared/types.ts';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version as string;
+const PROVIDERS: ProviderId[] = ['claude', 'antigravity'];
+
+export function createApp(opts: { db?: Db } = {}) {
+  const db = opts.db ?? new Db();
+  const hub = new Hub();
+  const auth = new Auth(db);
+  const guard = new PathGuard(db.listProjects(), [dataDir()]);
+  const store = new BoardStore(guard);
+  const usage = new UsageTracker(db);
+  const estimator = new Estimator(db, usage);
+  const runner = new Runner(db, hub, usage, estimator);
+  const settings = () => db.getSettings();
+  const notifier = new Notifier(hub, settings);
+
+  const watcher = new BoardWatcher(db, store, guard, (m) => {
+    autopilot.tasks.logEvent({
+      projectId: m.projectId,
+      cardId: m.cardId,
+      title: m.title,
+      fromLane: m.from,
+      toLane: m.to,
+      actor: 'user',
+      note: null,
+      usagePct: null,
+    });
+    if (m.to.toLowerCase() === 'this week') autopilot.wake(500);
+    pushState();
+  });
+
+  const ctx = { db, store, watcher, usage, estimator, runner, hub, notifier, guard, settings };
+  const autopilot = new Autopilot(ctx);
+
+  // --- live state push (debounced) ---
+  let pushTimer: NodeJS.Timeout | null = null;
+  function pushState() {
+    if (pushTimer) return;
+    pushTimer = setTimeout(() => {
+      pushTimer = null;
+      hub.send({ type: 'state', data: appState() });
+    }, 250);
+  }
+  autopilot.onChange = () => pushState();
+  hub.subscribe((e) => {
+    if (e.type === 'run-done' || e.type === 'board') pushState();
+  });
+
+  function refreshProjects() {
+    const projects = db.listProjects();
+    guard.update(projects, [dataDir()]);
+    watcher.sync(projects);
+    pushState();
+  }
+
+  function lastEvent(): BoardEvent | null {
+    const r = db.sql
+      .prepare('SELECT e.*, p.config AS pconfig FROM board_events e LEFT JOIN projects p ON p.id = e.project_id ORDER BY e.id DESC LIMIT 1')
+      .get() as Record<string, any> | undefined;
+    return r ? toEvent(r) : null;
+  }
+
+  function boards(): AppState['boards'] {
+    return db.listProjects().map((p) => {
+      try {
+        const file = resolveBoardFile(p.kanbanPath, guard);
+        if (!file || !existsSync(file)) return { projectId: p.id, counts: {}, next: null, error: 'board not found' };
+        const view = store.view(file);
+        const counts = Object.fromEntries(view.lanes.map((l) => [l.name, l.cards.length]));
+        const week = view.lanes.find((l) => l.name.toLowerCase() === 'this week');
+        return { projectId: p.id, counts, next: week?.cards[0]?.title ?? null, error: null };
+      } catch (e) {
+        return { projectId: p.id, counts: {}, next: null, error: (e as Error).message };
+      }
+    });
+  }
+
+  function appState(): AppState {
+    return {
+      settings: settings(),
+      boards: boards(),
+      usage: PROVIDERS.map((p) => usage.state(p)),
+      autopilot: autopilot.status,
+      projects: db.listProjects(),
+      lastEvent: lastEvent(),
+      stats: computeStats(db),
+      pinSet: auth.pinSet(),
+      version: VERSION,
+    };
+  }
+
+  // --- HTTP ---
+  const app = new Hono();
+
+  const remoteAddr = (c: Context) => (c.env as any)?.incoming?.socket?.remoteAddress as string | undefined;
+  const isAuthed = (c: Context) => isTrustedAddress(remoteAddr(c)) || auth.verifyCookie(getCookie(c, COOKIE));
+
+  app.use('/api/*', async (c, next) => {
+    if (c.req.path.startsWith('/api/auth/')) return next();
+    if (!isAuthed(c)) return c.json({ error: 'auth required', pinSet: auth.pinSet() }, 401);
+    return next();
+  });
+
+  app.onError((err, c) => {
+    console.error('[api]', err);
+    return c.json({ error: err.message }, 400);
+  });
+
+  // auth
+  app.get('/api/auth/status', (c) =>
+    c.json({ authed: isAuthed(c), trusted: isTrustedAddress(remoteAddr(c)), pinSet: auth.pinSet() }),
+  );
+  app.post('/api/auth/pin', async (c) => {
+    const addr = remoteAddr(c) ?? 'unknown';
+    if (!auth.allowAttempt(addr)) return c.json({ error: 'Too many attempts. Wait a minute.' }, 429);
+    const { pin } = await c.req.json<{ pin: string }>();
+    if (!auth.checkPin(addr, String(pin ?? ''))) return c.json({ error: 'Wrong PIN' }, 401);
+    const cookie = auth.issueCookie();
+    setCookie(c, COOKIE, cookie.value, { httpOnly: true, sameSite: 'Lax', maxAge: cookie.maxAge, path: '/' });
+    return c.json({ ok: true });
+  });
+  app.post('/api/pin', async (c) => {
+    // Only from a trusted address, so a LAN device can't change the PIN it just used.
+    if (!isTrustedAddress(remoteAddr(c))) return c.json({ error: 'Set the PIN from this computer or your tailnet.' }, 403);
+    const { pin } = await c.req.json<{ pin: string }>();
+    auth.setPin(String(pin));
+    pushState();
+    return c.json({ ok: true });
+  });
+
+  // state + events
+  app.get('/api/state', (c) => c.json(appState()));
+  app.get('/api/events', (c) =>
+    streamSSE(c, async (stream) => {
+      const send = (data: unknown) => void stream.writeSSE({ data: JSON.stringify(data) });
+      send({ type: 'state', data: appState() });
+      const off = hub.subscribe(send);
+      const ping = setInterval(() => void stream.writeSSE({ event: 'ping', data: '' }), 25_000);
+      await new Promise<void>((res) => stream.onAbort(() => res()));
+      clearInterval(ping);
+      off();
+    }),
+  );
+
+  app.get('/api/system', (c) => {
+    const addresses = Object.entries(networkInterfaces()).flatMap(([name, list]) =>
+      (list ?? [])
+        .filter((a) => a.family === 'IPv4' && !a.internal)
+        .map((a) => ({ address: a.address, tailnet: name.startsWith('tailscale') || isTrustedAddress(a.address) })),
+    );
+    return c.json({
+      serviceInstalled: serviceInstalled(),
+      dataDir: dataDir(),
+      addresses,
+      port: Number(new URL(c.req.url).port || 80),
+      trusted: isTrustedAddress(remoteAddr(c)),
+      defaultTools: DEFAULT_CLAUDE_TOOLS,
+    });
+  });
+
+  // settings
+  app.get('/api/settings', (c) => c.json(settings()));
+  app.put('/api/settings', async (c) => {
+    const prev = settings();
+    const next = { ...prev, ...(await c.req.json<Partial<Settings>>()) } as Settings;
+    next.windowBudgetPct = clamp(next.windowBudgetPct, 1, 100);
+    next.weeklyCapPct = clamp(next.weeklyCapPct, 1, 100);
+    next.probeIntervalMin = clamp(next.probeIntervalMin, 10, 15);
+    for (const p of PROVIDERS) if (!next.ladders[p]?.length) next.ladders[p] = prev.ladders[p];
+    let bootMsg: string | null = null;
+    if (next.startOnBoot !== prev.startOnBoot) {
+      try {
+        bootMsg = setStartOnBoot(next.startOnBoot);
+      } catch (e) {
+        next.startOnBoot = prev.startOnBoot;
+        bootMsg = `could not change start on boot: ${(e as Error).message}`;
+      }
+    }
+    db.saveSettings(next);
+    // Changing the limits is what lifts a reached weekly cap.
+    if (next.weeklyCapPct !== prev.weeklyCapPct || next.windowBudgetPct !== prev.windowBudgetPct) {
+      for (const p of PROVIDERS) usage.setWeeklyCapHit(p, false);
+    }
+    autopilot.wake(200);
+    pushState();
+    return c.json({ settings: next, message: bootMsg, serviceInstalled: serviceInstalled() });
+  });
+
+  // usage
+  app.post('/api/usage/calibrate', async (c) => {
+    const b = await c.req.json<{ provider: ProviderId; windowPct: number | null; weekPct: number | null }>();
+    usage.calibrate(b.provider, num(b.windowPct), num(b.weekPct));
+    estimator.invalidate();
+    pushState();
+    return c.json(usage.state(b.provider));
+  });
+  app.post('/api/usage/refresh', async (c) => {
+    const { provider } = await c.req.json<{ provider: ProviderId }>();
+    const rung = settings().ladders[provider][0];
+    const r = await runner.run({
+      kind: 'probe',
+      projectId: null,
+      taskId: null,
+      choice: { provider, model: rung.model, effort: 'low', appendNote: '', complexity: 0, preset: 'low' },
+      prompt: 'Reply with just: ok',
+      append: '',
+      cwd: dataDir(),
+      estimate: null,
+      features: null,
+    });
+    pushState();
+    return c.json({ ok: r.result.ok, usage: usage.state(provider), error: r.result.error });
+  });
+  app.get('/api/models', async (c) => {
+    const [cl, ag] = await Promise.all([providers.claude.models(), providers.antigravity.models()]);
+    return c.json({ claude: cl, antigravity: ag });
+  });
+
+  // prompt mode
+  app.post('/api/estimate', async (c) => {
+    const b = await c.req.json<{ prompt: string; projectId?: number | null; dial: number; manual?: ManualOverride }>();
+    const project = b.projectId ? db.getProject(b.projectId) : undefined;
+    const choice = choose(settings(), project?.provider ?? settings().defaultProvider, clamp(b.dial, 0, 1), b.prompt ?? '', b.manual);
+    const estimate = estimator.estimate(choice.provider, features(b.prompt ?? '', choice, 'prompt'));
+    return c.json({ choice, estimate });
+  });
+
+  app.post('/api/prompt', async (c) => {
+    const b = await c.req.json<{ prompt: string; projectId?: number | null; dial: number; manual?: ManualOverride; resumeRunId?: number }>();
+    if (!b.prompt?.trim()) return c.json({ error: 'empty prompt' }, 400);
+    const project = b.projectId ? db.getProject(b.projectId) : undefined;
+    if (project && autopilot.status.current?.projectId === project.id && autopilot.status.mode === 'working') {
+      return c.json({ error: `Autopilot is working in ${project.name} right now. Pick another project or pause autopilot.` }, 409);
+    }
+    const choice = choose(settings(), project?.provider ?? settings().defaultProvider, clamp(b.dial, 0, 1), b.prompt, b.manual);
+    const f = features(b.prompt, choice, 'prompt');
+    const estimate = estimator.estimate(choice.provider, f);
+    let cwd = project?.dir;
+    if (!cwd) {
+      cwd = join(dataDir(), 'scratch');
+      mkdirSync(cwd, { recursive: true });
+    }
+    const resume = b.resumeRunId
+      ? (db.sql.prepare('SELECT session_id, provider FROM runs WHERE id = ?').get(b.resumeRunId) as { session_id: string | null; provider: string } | undefined)
+      : undefined;
+    const { runId, done } = runner.start({
+      kind: 'prompt',
+      projectId: project?.id ?? null,
+      taskId: null,
+      choice,
+      prompt: b.prompt,
+      append: choice.appendNote,
+      cwd,
+      allowedTools: project ? allowedToolsFor(project) : ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch'],
+      resumeId: resume?.provider === choice.provider ? resume.session_id : null,
+      estimate,
+      features: resume ? null : f,
+    });
+    done.then(({ result }) => {
+      if (!result.ok && result.error && !result.killed) notifier.send('errors', 'Prompt failed', result.error.slice(0, 200));
+    });
+    return c.json({ runId, choice, estimate });
+  });
+
+  app.post('/api/runs/:id/stop', (c) => c.json({ ok: runner.stop(Number(c.req.param('id'))) }));
+  app.get('/api/runs', (c) => {
+    const limit = clamp(Number(c.req.query('limit') ?? 50), 1, 500);
+    const kind = c.req.query('kind');
+    const rows = (
+      kind
+        ? db.sql.prepare('SELECT * FROM runs WHERE kind = ? ORDER BY id DESC LIMIT ?').all(kind, limit)
+        : db.sql.prepare("SELECT * FROM runs WHERE kind != 'probe' ORDER BY id DESC LIMIT ?").all(limit)
+    ) as Record<string, any>[];
+    return c.json(rows.map(toSummary));
+  });
+  app.get('/api/runs/:id', (c) => {
+    const r = db.sql.prepare('SELECT * FROM runs WHERE id = ?').get(Number(c.req.param('id'))) as Record<string, any> | undefined;
+    if (!r) return c.json({ error: 'not found' }, 404);
+    return c.json({ ...toSummary(r), log: r.log, tokens: r.tokens ? JSON.parse(r.tokens) : null, appended: r.appended });
+  });
+
+  // history
+  app.get('/api/history', (c) => {
+    const limit = clamp(Number(c.req.query('limit') ?? 200), 1, 2000);
+    const pid = c.req.query('projectId');
+    const rows = (
+      pid
+        ? db.sql.prepare('SELECT e.*, p.config AS pconfig FROM board_events e LEFT JOIN projects p ON p.id = e.project_id WHERE e.project_id = ? ORDER BY e.id DESC LIMIT ?').all(Number(pid), limit)
+        : db.sql.prepare('SELECT e.*, p.config AS pconfig FROM board_events e LEFT JOIN projects p ON p.id = e.project_id ORDER BY e.id DESC LIMIT ?').all(limit)
+    ) as Record<string, any>[];
+    return c.json(rows.map(toEvent));
+  });
+
+  // projects
+  app.get('/api/projects', (c) => c.json(db.listProjects()));
+  app.post('/api/projects', async (c) => {
+    const cfg = normalizeProject(await c.req.json<Partial<ProjectConfig>>());
+    const p = db.createProject(cfg);
+    refreshProjects();
+    return c.json(p);
+  });
+  app.put('/api/projects/:id', async (c) => {
+    const id = Number(c.req.param('id'));
+    const existing = db.getProject(id);
+    if (!existing) return c.json({ error: 'not found' }, 404);
+    const cfg = normalizeProject({ ...existing, ...(await c.req.json<Partial<ProjectConfig>>()) });
+    db.updateProject(id, cfg);
+    refreshProjects();
+    return c.json(db.getProject(id));
+  });
+  app.delete('/api/projects/:id', (c) => {
+    db.deleteProject(Number(c.req.param('id')));
+    refreshProjects();
+    return c.json({ ok: true });
+  });
+  app.post('/api/projects/reorder', async (c) => {
+    const { ids } = await c.req.json<{ ids: number[] }>();
+    db.reorderProjects(ids);
+    refreshProjects();
+    return c.json(db.listProjects());
+  });
+  app.get('/api/projects/:id/check', async (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    return c.json(await checkProject(p));
+  });
+  app.get('/api/projects/:id/board', (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    const file = resolveBoardFile(p.kanbanPath, guard);
+    if (!file || !existsSync(file)) return c.json({ error: 'board file not found' }, 404);
+    return c.json(store.view(file));
+  });
+  app.post('/api/projects/:id/board/init', (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    let file = resolveBoardFile(p.kanbanPath, guard);
+    if (!file && isDir(p.kanbanPath)) file = join(p.kanbanPath, `${p.name || 'Board'}.md`);
+    if (!file) return c.json({ error: 'kanban path must be a .md file or a folder' }, 400);
+    if (existsSync(file)) store.addMissingLanes(file);
+    else store.create(file);
+    watcher.acknowledge(p.id, file);
+    refreshProjects();
+    return c.json(store.view(file));
+  });
+  app.get('/api/projects/:id/agy-rules', (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    return c.json({ file: agySettingsFile(), rules: agyRulesFor(p) });
+  });
+  app.post('/api/agy-rules/sync', (c) => c.json(syncAgyRules(db, db.listProjects())));
+
+  // autopilot
+  app.post('/api/autopilot', async (c) => {
+    const { action } = await c.req.json<{ action: 'start' | 'pause' | 'stop' }>();
+    if (action === 'start') autopilot.start();
+    else if (action === 'pause') autopilot.pause();
+    else if (action === 'stop') autopilot.stopNow();
+    return c.json(autopilot.status);
+  });
+
+  // static web UI (built by `npm run build`)
+  const dist = join(ROOT, 'web/dist');
+  if (existsSync(dist)) {
+    app.use('/*', serveStatic({ root: relativeToCwd(dist) }));
+    app.get('*', (c) => c.html(readFileSync(join(dist, 'index.html'), 'utf8')));
+  } else {
+    app.get('/', (c) => c.text('Clauto API is running. Build the UI with `npm run build`, or use `npm run dev` for the dev server.'));
+  }
+
+  async function checkProject(p: Project) {
+    const problems: string[] = [];
+    if (!isDir(p.dir)) problems.push('Project folder does not exist.');
+    else if (!(await isRepo(p.dir))) problems.push('Project folder is not a git repository.');
+    let board: string | null = null;
+    try {
+      board = resolveBoardFile(p.kanbanPath, guard);
+    } catch (e) {
+      problems.push((e as Error).message);
+    }
+    let missing: string[] = [];
+    if (!board || !existsSync(board)) problems.push('No kanban board found at the kanban path.');
+    else missing = store.view(board).missingLanes;
+    if (missing.length) problems.push(`Board is missing lanes: ${missing.join(', ')}`);
+    return { ok: problems.length === 0, problems, board, missingLanes: missing };
+  }
+
+  function boot() {
+    refreshProjects();
+    autopilot.boot();
+  }
+
+  function close() {
+    watcher.close();
+  }
+
+  return { app, boot, close, db, autopilot, hub, usage, runner, store, estimator };
+}
+
+function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {
+  const cfg: ProjectConfig = { ...DEFAULT_PROJECT, ...pick(input) };
+  cfg.name = String(cfg.name || '').trim() || 'Untitled project';
+  for (const k of ['dir', 'kanbanPath'] as const) {
+    const v = String(cfg[k] || '').trim().replace(/^~(?=\/|$)/, process.env.HOME ?? '~');
+    if (v && !isAbsolute(v)) throw new Error(`${k === 'dir' ? 'Project folder' : 'Kanban path'} must be an absolute path`);
+    cfg[k] = v ? resolve(v) : '';
+  }
+  cfg.dial = clamp(Number(cfg.dial), 0, 1);
+  cfg.allowedTools = (cfg.allowedTools ?? []).map((t) => String(t).trim()).filter(Boolean);
+  if (!['claude', 'antigravity'].includes(cfg.provider)) cfg.provider = 'claude';
+  if (!cfg.model) delete cfg.model;
+  if (!cfg.effort) delete cfg.effort;
+  return cfg;
+}
+
+function pick(input: Partial<ProjectConfig>): Partial<ProjectConfig> {
+  const keys = Object.keys(DEFAULT_PROJECT).concat(['model', 'effort']);
+  return Object.fromEntries(Object.entries(input).filter(([k]) => keys.includes(k))) as Partial<ProjectConfig>;
+}
+
+function toEvent(r: Record<string, any>): BoardEvent {
+  let projectName: string | undefined;
+  try {
+    projectName = r.pconfig ? JSON.parse(r.pconfig).name : undefined;
+  } catch {
+    projectName = undefined;
+  }
+  return {
+    id: r.id,
+    ts: r.ts,
+    projectId: r.project_id,
+    projectName,
+    cardId: r.card_id,
+    title: r.title,
+    fromLane: r.from_lane,
+    toLane: r.to_lane,
+    actor: r.actor,
+    note: r.note,
+    usagePct: r.usage_pct,
+  };
+}
+
+function clamp(n: number, lo: number, hi: number) {
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : lo;
+}
+
+function num(v: unknown): number | null {
+  return v === null || v === undefined || v === '' ? null : Number(v);
+}
+
+function relativeToCwd(p: string) {
+  const rel = p.startsWith(process.cwd()) ? p.slice(process.cwd().length + 1) : p;
+  return rel || '.';
+}

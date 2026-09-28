@@ -1,0 +1,141 @@
+import { serve } from '@hono/node-server';
+import { createInterface } from 'node:readline/promises';
+import { networkInterfaces } from 'node:os';
+import { createApp } from './app.ts';
+import { Db } from './db.ts';
+import { Auth } from './auth.ts';
+import { installService, uninstallService } from './service.ts';
+import * as launcher from './launcher.ts';
+import type { AppState } from '../../shared/types.ts';
+
+function flag(args: string[], name: string): string | undefined {
+  const i = args.indexOf(`--${name}`);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+
+function addresses(port: number): string[] {
+  const out = [`http://localhost:${port}`];
+  for (const [name, list] of Object.entries(networkInterfaces())) {
+    for (const a of list ?? []) {
+      if (a.family !== 'IPv4' || a.internal) continue;
+      const tag = name.startsWith('tailscale') || a.address.startsWith('100.') ? 'tailnet, no PIN' : 'LAN, PIN';
+      out.push(`http://${a.address}:${port}  (${tag})`);
+    }
+  }
+  return out;
+}
+
+const HELP = `usage: clauto <command>
+
+Everyday
+  open                  start Clauto if needed and open it as an app window
+  start | stop | restart
+  status                what autopilot is doing and current usage
+  logs [-f]             recent server logs (-f to follow)
+
+Setup
+  install [--boot] [--no-boot] [--no-service] [--no-open] [--port 4711]
+                        link the \`clauto\` command, add it to your app launcher,
+                        install the background service and set a PIN
+  set-pin [pin]         set the PIN for LAN devices
+  update                git pull, reinstall dependencies, rebuild and restart
+  uninstall [--purge]   remove the service, command and launcher entry (--purge: also your data)
+
+Advanced
+  serve [--port 4711] [--host ::]   run the server in the foreground
+  install-service [--boot] | uninstall-service`;
+
+async function main() {
+  const [cmd = 'help', ...args] = process.argv.slice(2);
+  const port = launcher.resolvePort(flag(args, 'port'));
+
+  switch (cmd) {
+    case 'serve': {
+      const host = flag(args, 'host') ?? process.env.CLAUTO_HOST ?? '::';
+      const { app, boot } = createApp();
+      serve({ fetch: app.fetch, port, hostname: host }, () => {
+        console.log(`Clauto listening on:\n  ${addresses(port).join('\n  ')}`);
+        boot();
+      });
+      // Exit straight away: state is already in SQLite, and an interrupted task
+      // resumes from its saved session on the next start.
+      const exit = () => process.exit(0);
+      process.on('SIGTERM', exit);
+      process.on('SIGINT', exit);
+      break;
+    }
+    case 'open':
+      await launcher.open(port);
+      break;
+    case 'start':
+      await launcher.start(port);
+      break;
+    case 'stop':
+      await launcher.stop();
+      break;
+    case 'restart':
+      await launcher.restart(port);
+      break;
+    case 'logs':
+      launcher.logs(args.includes('-f') || args.includes('--follow'));
+      break;
+    case 'install':
+      await launcher.install({
+        port: Number(flag(args, 'port') ?? launcher.DEFAULT_PORT),
+        boot: args.includes('--boot') ? true : args.includes('--no-boot') ? false : null,
+        service: !args.includes('--no-service'),
+        openAfter: !args.includes('--no-open'),
+      });
+      break;
+    case 'uninstall':
+      await launcher.uninstall(args.includes('--purge'));
+      break;
+    case 'update':
+      await launcher.update(port);
+      break;
+    case 'set-pin': {
+      let pin = args[0];
+      if (!pin) {
+        const rl = createInterface({ input: process.stdin, output: process.stdout });
+        pin = (await rl.question('New PIN (4–12 digits): ')).trim();
+        rl.close();
+      }
+      new Auth(new Db()).setPin(pin);
+      console.log('PIN set. Devices that used the old PIN will need the new one.');
+      break;
+    }
+    case 'install-service':
+      for (const line of installService(port, args.includes('--boot'))) console.log(line);
+      console.log(`\nOpen ${addresses(port)[0]}`);
+      break;
+    case 'uninstall-service':
+      for (const line of uninstallService()) console.log(line);
+      break;
+    case 'status': {
+      if (!(await launcher.isRunning(port))) {
+        console.log('Clauto is not running. Start it with `clauto open` or `clauto start`.');
+        process.exitCode = 1;
+        break;
+      }
+      const s = (await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()) as AppState;
+      console.log(`Clauto on http://localhost:${port}`);
+      console.log(`autopilot: ${s.autopilot.mode} (${s.autopilot.reason})`);
+      for (const u of s.usage)
+        if (u.source !== 'none') console.log(`${u.provider}: 5h ${u.window.usedPct ?? '?'}%  week ${u.week.usedPct ?? '?'}%  (${u.source})`);
+      break;
+    }
+    case 'help':
+    case '--help':
+    case '-h':
+      console.log(HELP);
+      break;
+    default:
+      console.log(HELP);
+      process.exitCode = 1;
+  }
+}
+
+main().catch((e) => {
+  console.error(e instanceof Error ? e.message : e);
+  process.exit(1);
+});

@@ -1,0 +1,18 @@
+{
+  "name": "clauto",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Usage-aware prompting and Obsidian Kanban autopilot for Claude Code and Antigravity",
+  "engines": { "node": ">=24.12" },
+  "workspaces": ["server", "web"],
+  "bin": { "clauto": "bin/clauto" },
+  "scripts": {
+    "dev": "npm run dev -w web & npm run dev -w server",
+    "build": "npm run build -w web",
+    "start": "node server/src/cli.ts serve",
+    "setup": "./install.sh",
+    "test": "npm test -w server",
+    "check": "npm run check -w server && npm run check -w web"
+  }
+}

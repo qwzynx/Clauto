@@ -1,0 +1,129 @@
+import { readFileSync, writeFileSync, renameSync, statSync, existsSync, unlinkSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { basename, dirname, join } from 'node:path';
+import type { PathGuard } from '../paths.ts';
+import {
+  parseBoard,
+  serializeBoard,
+  findLane,
+  cards,
+  cardId,
+  setCardId,
+  findCard,
+  appendNote,
+  moveCard,
+  addMissingLanes,
+  newBoardText,
+  cardView,
+  missingLanes,
+  type Board,
+  type CardItem,
+} from './parser.ts';
+import type { BoardView, CardView } from '../../../shared/types.ts';
+
+export function hash(text: string) {
+  return createHash('sha1').update(text).digest('hex');
+}
+
+export function newCardId() {
+  return randomBytes(4).toString('hex').slice(0, 6);
+}
+
+/**
+ * Reads and edits board files directly (Obsidian doesn't need to be open).
+ * Every edit re-reads the file, applies the change and writes atomically; if
+ * the file changed underneath us in the meantime the edit is re-applied.
+ */
+export class BoardStore {
+  private guard: PathGuard;
+  /** Hash of the last content we wrote per file, so the watcher can ignore our own writes. */
+  readonly ownWrites = new Map<string, string>();
+
+  constructor(guard: PathGuard) {
+    this.guard = guard;
+  }
+
+  read(file: string): { board: Board; text: string; mtimeMs: number } {
+    this.guard.assert(file);
+    const text = readFileSync(file, 'utf8');
+    return { board: parseBoard(text), text, mtimeMs: statSync(file).mtimeMs };
+  }
+
+  view(file: string): BoardView {
+    const { board } = this.read(file);
+    return {
+      path: file,
+      lanes: board.lanes.map((l) => ({ name: l.name, cards: cards(l).map(cardView) })),
+      missingLanes: missingLanes(board),
+    };
+  }
+
+  /** Apply `fn` to a fresh copy of the board and write it back. Returns fn's result. */
+  mutate<T>(file: string, fn: (b: Board) => T): T {
+    for (let attempt = 0; ; attempt++) {
+      const { board, text, mtimeMs } = this.read(file);
+      const result = fn(board);
+      const next = serializeBoard(board);
+      if (next === text) return result;
+      if (statSync(file).mtimeMs !== mtimeMs && attempt < 3) continue;
+      this.writeAtomic(file, next);
+      return result;
+    }
+  }
+
+  create(file: string) {
+    this.guard.assert(file);
+    if (existsSync(file)) throw new Error(`${file} already exists`);
+    this.writeAtomic(file, newBoardText());
+  }
+
+  private writeAtomic(file: string, text: string) {
+    // Syncthing ignores ".syncthing.*.tmp" files and Obsidian ignores dotfiles, so the temp file never syncs or shows up.
+    const tmp = join(dirname(file), `.syncthing.${basename(file)}.${process.pid}.tmp`);
+    try {
+      writeFileSync(tmp, text, 'utf8');
+      this.ownWrites.set(file, hash(text));
+      renameSync(tmp, file);
+    } catch (e) {
+      if (existsSync(tmp)) unlinkSync(tmp);
+      throw e;
+    }
+  }
+
+  // --- higher-level operations used by autopilot ---
+
+  /** Top card of a lane, giving it a Clauto id if it has none. */
+  topCard(file: string, laneName: string): (CardView & { id: string }) | null {
+    return this.mutate(file, (b) => {
+      const lane = findLane(b, laneName);
+      const top = lane && cards(lane).find((c: CardItem) => cardView(c).title !== '');
+      if (!top) return null;
+      if (!cardId(top)) setCardId(top, newCardId());
+      return cardView(top) as CardView & { id: string };
+    });
+  }
+
+  card(file: string, id: string): { lane: string; card: CardView } | null {
+    const found = findCard(this.read(file).board, id);
+    return found ? { lane: found.lane.name, card: cardView(found.card) } : null;
+  }
+
+  move(file: string, id: string, toLane: string, note?: string): { from: string; to: string } {
+    return this.mutate(file, (b) => {
+      const res = moveCard(b, id, toLane);
+      if (note) appendNote(b, findCard(b, id)!.card, note);
+      return res;
+    });
+  }
+
+  note(file: string, id: string, note: string) {
+    this.mutate(file, (b) => {
+      const found = findCard(b, id);
+      if (found) appendNote(b, found.card, note);
+    });
+  }
+
+  addMissingLanes(file: string) {
+    this.mutate(file, (b) => addMissingLanes(b));
+  }
+}

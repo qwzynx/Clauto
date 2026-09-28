@@ -1,0 +1,4 @@
+#!/bin/sh
+# Clauto CLI wrapper: runs the TypeScript sources directly with Node's type stripping.
+here=$(dirname "$(readlink -f "$0")")
+exec node "$here/../server/src/cli.ts" "$@"

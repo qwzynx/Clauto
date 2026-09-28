@@ -1,0 +1,436 @@
+import { spawn } from 'node:child_process';
+import type { Db } from '../db.ts';
+import type { BoardStore } from '../kanban/board.ts';
+import type { BoardWatcher } from '../kanban/watcher.ts';
+import type { UsageTracker } from '../usage/limits.ts';
+import type { Estimator } from '../usage/estimator.ts';
+import { features } from '../usage/estimator.ts';
+import type { Runner } from '../runner.ts';
+import type { Hub } from '../hub.ts';
+import type { Notifier } from '../notify.ts';
+import type { PathGuard } from '../paths.ts';
+import { resolveBoardFile } from '../paths.ts';
+import type { BoardEvent, CardView, Choice, Estimate, Project, Settings } from '../../../shared/types.ts';
+import * as g from './git.ts';
+
+export interface Ctx {
+  db: Db;
+  store: BoardStore;
+  watcher: BoardWatcher;
+  usage: UsageTracker;
+  estimator: Estimator;
+  runner: Runner;
+  hub: Hub;
+  notifier: Notifier;
+  guard: PathGuard;
+  settings: () => Settings;
+}
+
+export interface TaskRow {
+  id: number;
+  project_id: number;
+  card_id: string;
+  title: string;
+  round: number;
+  state: TaskState;
+  attempts: number;
+  branch: string | null;
+  base: string | null;
+  session_id: string | null;
+  provider: string | null;
+  model: string | null;
+  effort: string | null;
+  summary: string | null;
+  blocked_reason: string | null;
+  tests_passed: number | null;
+  usage_pct: number;
+  estimate: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export type TaskState = 'picked' | 'running' | 'verifying' | 'committing' | 'testing' | 'done' | 'blocked' | 'abandoned';
+export const ACTIVE_STATES: TaskState[] = ['picked', 'running', 'verifying', 'committing'];
+
+export const RESULT_SCHEMA = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['done', 'needs_input'] },
+    summary: { type: 'string', description: 'One sentence: what changed.' },
+    question: { type: 'string', description: 'Only for needs_input: what you need from the user.' },
+  },
+  required: ['status', 'summary'],
+};
+
+export type Outcome = 'finished' | 'blocked' | 'rate-limited';
+
+export const DEFAULT_CLAUDE_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'TodoWrite', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(ls:*)'];
+
+export function allowedToolsFor(p: Project): string[] {
+  const tools = [...DEFAULT_CLAUDE_TOOLS];
+  if (p.testCommand.trim()) tools.push(`Bash(${p.testCommand.trim()}:*)`);
+  return [...new Set([...tools, ...p.allowedTools.filter(Boolean)])];
+}
+
+export function fmtPct(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return '?%';
+  return n < 1 ? `${n.toFixed(1)}%` : n < 10 ? `${n.toFixed(1).replace(/\.0$/, '')}%` : `${Math.round(n)}%`;
+}
+
+export function fmtRange(e: Estimate | null): string {
+  if (!e?.window) return '?';
+  const lo = e.window.lo;
+  const hi = e.window.hi;
+  const f = (n: number) => (n < 1 ? n.toFixed(1) : String(Math.round(n)));
+  return `${f(lo)}–${f(hi)}%`;
+}
+
+function stamp(d = new Date()) {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function tail(text: string, n = 3000) {
+  return text.length > n ? '…' + text.slice(-n) : text;
+}
+
+export function taskPrompt(card: CardView): string {
+  return card.body.trim() ? `${card.title}\n\n${card.body}` : card.title;
+}
+
+export function taskInstructions(p: Project, choice: Choice): string {
+  return [
+    'You are running unattended for Clauto on a task from this project\'s kanban board. No human can answer questions during this run.',
+    'Work only inside this repository. Do not commit, create branches or push: Clauto commits your changes on a task branch after you finish.',
+    p.testCommand.trim() ? `After you finish, Clauto runs \`${p.testCommand.trim()}\`. Make sure it passes.` : '',
+    'If you cannot finish without information or a decision from the user, stop and return status "needs_input" with a clear question. Otherwise return status "done" with a one-sentence summary of what changed.',
+    p.extraInstructions.trim(),
+    choice.appendNote,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function runTests(dir: string, cmd: string, signal?: AbortSignal): Promise<{ ok: boolean; skipped: boolean; output: string }> {
+  if (!cmd.trim()) return Promise.resolve({ ok: true, skipped: true, output: '' });
+  return new Promise((resolve) => {
+    const child = spawn('sh', ['-c', cmd], { cwd: dir, env: { ...process.env, CI: '1', CLAUTO: '1' } });
+    let out = '';
+    const add = (d: Buffer) => (out = (out + d.toString()).slice(-20_000));
+    child.stdout.on('data', add);
+    child.stderr.on('data', add);
+    const timer = setTimeout(() => child.kill('SIGKILL'), 20 * 60_000);
+    const abort = () => child.kill('SIGTERM');
+    signal?.addEventListener('abort', abort, { once: true });
+    child.on('error', (e) => (out += `\n${e.message}`));
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      resolve({ ok: code === 0, skipped: false, output: out });
+    });
+  });
+}
+
+/** Runs one card through Doing → Testing (or Blocked), recording each step before acting on it. */
+export class TaskRunner {
+  private c: Ctx;
+  onStep: (task: TaskRow, step: string) => void = () => {};
+
+  constructor(ctx: Ctx) {
+    this.c = ctx;
+  }
+
+  get(id: number): TaskRow {
+    return this.c.db.sql.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as unknown as TaskRow;
+  }
+
+  latestForCard(projectId: number, cardId: string): TaskRow | undefined {
+    return this.c.db.sql
+      .prepare('SELECT * FROM tasks WHERE project_id = ? AND card_id = ? ORDER BY round DESC LIMIT 1')
+      .get(projectId, cardId) as unknown as TaskRow | undefined;
+  }
+
+  pending(): TaskRow | undefined {
+    return this.c.db.sql
+      .prepare(`SELECT * FROM tasks WHERE state IN (${ACTIVE_STATES.map(() => '?').join(',')}) ORDER BY id LIMIT 1`)
+      .get(...ACTIVE_STATES) as unknown as TaskRow | undefined;
+  }
+
+  private update(id: number, fields: Partial<TaskRow>) {
+    const keys = Object.keys(fields);
+    if (!keys.length) return;
+    this.c.db.sql
+      .prepare(`UPDATE tasks SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`)
+      .run(...keys.map((k) => (fields as any)[k]), Date.now(), id);
+  }
+
+  private step(task: TaskRow, state: TaskState | null, label: string, extra: Partial<TaskRow> = {}) {
+    this.update(task.id, state ? { state, ...extra } : extra);
+    this.onStep(this.get(task.id), label);
+  }
+
+  logEvent(e: Omit<BoardEvent, 'id' | 'ts'>): BoardEvent {
+    const ts = Date.now();
+    const res = this.c.db.sql
+      .prepare(
+        'INSERT INTO board_events (ts, project_id, card_id, title, from_lane, to_lane, actor, note, usage_pct) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(ts, e.projectId, e.cardId, e.title, e.fromLane, e.toLane, e.actor, e.note, e.usagePct);
+    const ev: BoardEvent = { ...e, id: Number(res.lastInsertRowid), ts };
+    this.c.hub.send({ type: 'board', event: ev });
+    return ev;
+  }
+
+  /** Move a card as the AI, append its note line and log it. */
+  private move(p: Project, file: string, task: TaskRow, to: string, note: string, usagePct: number | null) {
+    const { from } = this.c.store.move(file, task.card_id, to, `${stamp()} · ${note}`);
+    this.c.watcher.acknowledge(p.id, file);
+    this.logEvent({ projectId: p.id, cardId: task.card_id, title: task.title, fromLane: from, toLane: to, actor: 'ai', note, usagePct });
+  }
+
+  /** Start a fresh round for the top card of This week. */
+  async start(p: Project, file: string, card: CardView & { id: string }, choice: Choice, est: Estimate, signal: AbortSignal): Promise<Outcome> {
+    const prev = this.latestForCard(p.id, card.id);
+    const now = Date.now();
+    const res = this.c.db.sql
+      .prepare(
+        `INSERT INTO tasks (project_id, card_id, title, round, state, provider, model, effort, estimate, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'picked', ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(p.id, card.id, card.title, (prev?.round ?? 0) + 1, choice.provider, choice.model, choice.effort, JSON.stringify(est), now, now);
+    let task = this.get(Number(res.lastInsertRowid));
+    this.onStep(task, 'preparing git branch');
+
+    const own = g.ownPaths(p.dir, [file]);
+    try {
+      if (!(await g.isRepo(p.dir))) return this.block(p, file, task, 'Project folder is not a git repository.');
+      const dirty = await g.dirtyFiles(p.dir, own);
+      if (dirty.length) {
+        const list = dirty.slice(0, 3).join(', ') + (dirty.length > 3 ? ` +${dirty.length - 3} more` : '');
+        return this.block(p, file, task, `Working tree has uncommitted changes (${list}). Commit or stash them, then move the card back to This week.`, false);
+      }
+      const base = await g.resolveBase(p.dir, p.baseBranch);
+      const branch = `clauto/${card.id}-${g.slug(card.title)}`;
+      await g.checkoutTaskBranch(p.dir, base, branch);
+      this.update(task.id, { branch, base });
+      task = this.get(task.id);
+    } catch (e) {
+      return this.block(p, file, task, `Git error: ${(e as Error).message}`, false);
+    }
+
+    this.move(p, file, task, 'Doing', `picked up · ${choice.model}/${choice.effort} · est ${fmtRange(est)}`, null);
+    this.step(task, 'running', 'AI is working');
+    return this.work(this.get(task.id), p, file, choice, signal, { prompt: taskPrompt(card), fresh: true, est });
+  }
+
+  /** Continue a task left unfinished by a crash, restart or rate limit. Never re-runs completed work. */
+  async resume(task: TaskRow, signal: AbortSignal): Promise<Outcome> {
+    const p = this.c.db.getProject(task.project_id);
+    const file = p ? this.boardFile(p) : null;
+    if (!p || !file) {
+      this.update(task.id, { state: 'abandoned', blocked_reason: 'project or board no longer configured' });
+      return 'blocked';
+    }
+    const choice: Choice = {
+      provider: (task.provider as Choice['provider']) ?? p.provider,
+      model: task.model ?? 'sonnet',
+      effort: (task.effort as Choice['effort']) ?? 'medium',
+      appendNote: '',
+      complexity: 0.5,
+      preset: 'balanced',
+    };
+
+    if (task.state === 'picked' || (task.state === 'running' && !task.session_id)) {
+      // Nothing ran yet: put the card back and let it be picked again.
+      if (task.base) await g.checkout(p.dir, task.base).catch(() => {});
+      const where = this.c.store.card(file, task.card_id);
+      if (where && where.lane.toLowerCase() === 'doing') this.move(p, file, task, 'This week', 'interrupted before the AI started · requeued', null);
+      this.update(task.id, { state: 'abandoned' });
+      return 'finished';
+    }
+
+    if (task.branch) {
+      try {
+        await g.checkout(p.dir, task.branch);
+      } catch (e) {
+        return this.block(p, file, task, `Could not return to branch ${task.branch}: ${(e as Error).message}`);
+      }
+    }
+    if (task.state === 'committing') return this.finish(p, file, this.get(task.id), task.tests_passed === 1);
+    if (task.state === 'verifying') return this.work(task, p, file, choice, signal, { verifyOnly: true });
+    return this.work(task, p, file, choice, signal, {
+      prompt: 'Clauto was interrupted while you were working on this task. Check the current state of the repository and finish the task.',
+    });
+  }
+
+  boardFile(p: Project): string | null {
+    try {
+      return resolveBoardFile(p.kanbanPath, this.c.guard);
+    } catch {
+      return null;
+    }
+  }
+
+  private async work(
+    task: TaskRow,
+    p: Project,
+    file: string,
+    choice: Choice,
+    signal: AbortSignal,
+    opts: { prompt?: string; fresh?: boolean; est?: Estimate; verifyOnly?: boolean },
+  ): Promise<Outcome> {
+    const original = opts.prompt ?? '';
+    let nextPrompt = original;
+    let first = !!opts.fresh;
+    let summary = task.summary ?? '';
+    let skipRun = !!opts.verifyOnly;
+
+    for (;;) {
+      if (!skipRun) {
+        const append = taskInstructions(p, choice);
+        const exec = await this.c.runner.run({
+          kind: 'task',
+          projectId: p.id,
+          taskId: task.id,
+          choice,
+          prompt: nextPrompt,
+          append,
+          cwd: p.dir,
+          allowedTools: allowedToolsFor(p),
+          jsonSchema: RESULT_SCHEMA,
+          resumeId: first ? null : this.get(task.id).session_id,
+          estimate: first ? (opts.est ?? null) : null,
+          features: first ? features(nextPrompt, choice, 'task') : null,
+          signal,
+          onSession: (id) => this.update(task.id, { session_id: id }),
+        });
+        first = false;
+        const r = exec.result;
+        const t = this.get(task.id);
+        this.update(task.id, { usage_pct: t.usage_pct + (exec.actual.window || 0) });
+
+        if (r.killed) return this.block(p, file, this.get(task.id), 'Stopped by user.');
+        if (r.rateLimited) {
+          this.onStep(this.get(task.id), 'waiting for usage limit reset');
+          return 'rate-limited';
+        }
+        const structured = r.structured ?? tryJson(r.text);
+        if (!r.ok) {
+          const attempts = t.attempts + 1;
+          this.update(task.id, { attempts });
+          if (attempts >= 2) return this.block(p, file, this.get(task.id), `Failed twice. Last error: ${oneLine(r.error ?? 'unknown error')}`);
+          // Without a session to resume, the retry has to start from the original prompt.
+          nextPrompt = this.get(task.id).session_id
+            ? `The previous attempt ended with an error: ${oneLine(r.error ?? '')}. Continue the task.`
+            : original;
+          first = !this.get(task.id).session_id;
+          continue;
+        }
+        if (structured?.status === 'needs_input') {
+          const q = String(structured.question || structured.summary || 'The AI needs input.');
+          return this.block(p, file, this.get(task.id), `Needs input: ${q}`);
+        }
+        if (r.denials.length && structured?.status !== 'done') {
+          const list = [...new Set(r.denials)].slice(0, 5).join(', ');
+          return this.block(p, file, this.get(task.id), `Needed permissions outside the allowlist: ${list}. Allow them in the project's settings, then move the card back to This week.`);
+        }
+        summary = String(structured?.summary || firstLine(r.text) || 'completed');
+        this.step(task, 'verifying', p.testCommand ? 'running tests' : 'finishing', { summary });
+      }
+      skipRun = false;
+
+      const test = await runTests(p.dir, p.testCommand, signal);
+      if (signal.aborted) return this.block(p, file, this.get(task.id), 'Stopped by user.');
+      if (test.ok) {
+        this.update(task.id, { tests_passed: test.skipped ? null : 1 });
+        break;
+      }
+      const t = this.get(task.id);
+      const attempts = t.attempts + 1;
+      this.update(task.id, { attempts, tests_passed: 0 });
+      const lastLines = test.output.trim().split('\n').slice(-3).join(' | ');
+      if (attempts >= 2) return this.block(p, file, this.get(task.id), `Tests failed twice: ${lastLines}`);
+      nextPrompt = `The test command \`${p.testCommand}\` failed:\n\n${tail(test.output)}\n\nFix the problem so the tests pass.`;
+      this.step(task, 'running', 'fixing failing tests');
+    }
+    const t = this.get(task.id);
+    return this.finish(p, file, t, t.tests_passed === 1);
+  }
+
+  private async finish(p: Project, file: string, task: TaskRow, testsPassed: boolean): Promise<Outcome> {
+    this.step(task, 'committing', 'committing');
+    const own = g.ownPaths(p.dir, [file]);
+    let sha: string | null = null;
+    let pushNote = '';
+    try {
+      sha = await g.commitAll(p.dir, `clauto: ${task.title}\n\n${task.summary ?? ''}\n\nCard: ${task.card_id}`, own);
+      if (sha && p.allowPush && task.branch) {
+        try {
+          await g.pushBranch(p.dir, task.branch);
+          pushNote = ' · pushed';
+        } catch (e) {
+          pushNote = ` · push failed: ${oneLine((e as Error).message).slice(0, 80)}`;
+        }
+      }
+      if (task.base) await g.checkout(p.dir, task.base);
+    } catch (e) {
+      return this.block(p, file, task, `Git error while committing: ${oneLine((e as Error).message)}`);
+    }
+    const fresh = this.get(task.id);
+    const to = p.autoDone && testsPassed ? 'Done' : 'Testing';
+    const change = sha ? `${task.branch}@${sha}` : 'no file changes';
+    const tests = !p.testCommand ? '' : testsPassed ? ' · tests pass' : '';
+    this.move(p, file, fresh, to, `${fresh.summary ?? 'done'} · ${fmtPct(fresh.usage_pct)} (est ${fmtRange(parseEst(fresh))}) · ${change}${tests}${pushNote}`, fresh.usage_pct);
+    this.step(fresh, to === 'Done' ? 'done' : 'testing', to);
+    this.c.notifier.send(to === 'Done' ? 'done' : 'testing', `Ready in ${to}: ${task.title}`, `${p.name} · ${fresh.summary ?? ''} · ${fmtPct(fresh.usage_pct)}`);
+    return 'finished';
+  }
+
+  /** Move to Blocked with the reason on the card. WIP is committed to the task branch so the tree stays clean. */
+  async block(p: Project, file: string, task: TaskRow, reason: string, touchGit = true): Promise<Outcome> {
+    if (touchGit && task.branch) {
+      try {
+        const own = g.ownPaths(p.dir, [file]);
+        if ((await g.dirtyFiles(p.dir, own)).length) await g.commitAll(p.dir, `clauto(wip): ${task.title}\n\nBlocked: ${reason}`, own);
+        if (task.base) await g.checkout(p.dir, task.base);
+      } catch {
+        // leave the repo as is; the reason below still reaches the user
+      }
+    }
+    const fresh = this.get(task.id);
+    try {
+      this.move(p, file, fresh, 'Blocked', `⛔ ${reason}${fresh.usage_pct ? ` · ${fmtPct(fresh.usage_pct)}` : ''}`, fresh.usage_pct || null);
+    } catch (e) {
+      reason += ` (could not move card: ${(e as Error).message})`;
+    }
+    this.step(fresh, 'blocked', 'blocked', { blocked_reason: reason });
+    this.c.notifier.send('blocked', `Blocked: ${task.title}`, `${p.name} · ${reason}`);
+    return 'blocked';
+  }
+}
+
+function parseEst(t: TaskRow): Estimate | null {
+  try {
+    return t.estimate ? JSON.parse(t.estimate) : null;
+  } catch {
+    return null;
+  }
+}
+
+function tryJson(text: string): Record<string, unknown> | null {
+  const m = /\{[\s\S]*\}\s*$/.exec(text.trim());
+  if (!m) return null;
+  try {
+    return JSON.parse(m[0]);
+  } catch {
+    return null;
+  }
+}
+
+function firstLine(text: string): string {
+  return (text.trim().split('\n').find((l) => l.trim()) ?? '').slice(0, 200);
+}
+
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().slice(0, 300);
+}

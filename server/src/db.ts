@@ -1,0 +1,193 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import type { Project, ProjectConfig, Settings } from '../../shared/types.ts';
+
+export function dataDir(): string {
+  const dir = process.env.CLAUTO_DATA_DIR ?? join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local/share'), 'clauto');
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+const MIGRATIONS: string[] = [
+  `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+   CREATE TABLE projects (
+     id INTEGER PRIMARY KEY, priority INTEGER NOT NULL, config TEXT NOT NULL, created_at INTEGER NOT NULL);
+   CREATE TABLE runs (
+     id INTEGER PRIMARY KEY, kind TEXT NOT NULL, project_id INTEGER, task_id INTEGER,
+     provider TEXT NOT NULL, model TEXT NOT NULL, effort TEXT NOT NULL, preset TEXT NOT NULL,
+     prompt TEXT NOT NULL, appended TEXT NOT NULL DEFAULT '', features TEXT,
+     status TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER,
+     session_id TEXT, result_text TEXT, structured TEXT, tokens TEXT, cost_units REAL,
+     estimate TEXT, actual_window REAL, actual_week REAL, denials TEXT, error TEXT, log TEXT NOT NULL DEFAULT '');
+   CREATE INDEX runs_started ON runs(started_at);
+   CREATE TABLE tasks (
+     id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, card_id TEXT NOT NULL, title TEXT NOT NULL,
+     round INTEGER NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+     branch TEXT, base TEXT, session_id TEXT, provider TEXT, model TEXT, effort TEXT,
+     summary TEXT, blocked_reason TEXT, tests_passed INTEGER, usage_pct REAL NOT NULL DEFAULT 0, estimate TEXT,
+     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+     UNIQUE(project_id, card_id, round));
+   CREATE TABLE board_events (
+     id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, project_id INTEGER NOT NULL, card_id TEXT, title TEXT NOT NULL,
+     from_lane TEXT, to_lane TEXT NOT NULL, actor TEXT NOT NULL, note TEXT, usage_pct REAL);
+   CREATE INDEX board_events_ts ON board_events(ts);
+   CREATE TABLE usage_snapshots (
+     id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, provider TEXT NOT NULL,
+     window_pct REAL, window_resets INTEGER, week_pct REAL, week_resets INTEGER, source TEXT NOT NULL);
+   CREATE INDEX usage_snapshots_ts ON usage_snapshots(provider, ts);`,
+];
+
+export const DEFAULT_SETTINGS: Settings = {
+  windowBudgetPct: 60,
+  weeklyCapPct: 80,
+  resumeOnWeeklyReset: false,
+  activeHours: { enabled: false, start: '23:00', end: '07:00' },
+  notifications: { desktop: true, blocked: true, testing: true, done: false, limits: true, errors: true },
+  ladders: {
+    claude: [
+      { model: 'haiku', effort: 'low' },
+      { model: 'haiku', effort: 'medium' },
+      { model: 'sonnet', effort: 'low' },
+      { model: 'sonnet', effort: 'medium' },
+      { model: 'sonnet', effort: 'high' },
+      { model: 'opus', effort: 'medium' },
+      { model: 'opus', effort: 'high' },
+      { model: 'opus', effort: 'xhigh' },
+      { model: 'opus', effort: 'max' },
+    ],
+    antigravity: [
+      { model: 'gemini-3.8-flash-low', effort: 'low' },
+      { model: 'gemini-3.8-flash-medium', effort: 'medium' },
+      { model: 'gemini-3.8-flash-high', effort: 'medium' },
+      { model: 'gemini-3.8-flash-high', effort: 'high' },
+      { model: 'gemini-3.1-pro-low', effort: 'medium' },
+      { model: 'gemini-3.1-pro-high', effort: 'high' },
+      { model: 'claude-opus-4-6-thinking', effort: 'high' },
+    ],
+  },
+  economyNote:
+    'Work economically: read only the files you need, avoid re-reading files, skip optional exploration, and keep your final reply short.',
+  defaultProvider: 'claude',
+  probeIntervalMin: 12,
+  startOnBoot: false,
+};
+
+export const DEFAULT_PROJECT: ProjectConfig = {
+  name: '',
+  dir: '',
+  kanbanPath: '',
+  testCommand: '',
+  provider: 'claude',
+  dial: 0.5,
+  allowedTools: [],
+  extraInstructions: '',
+  baseBranch: 'main',
+  allowPush: false,
+  autoDone: false,
+  enabled: true,
+};
+
+export class Db {
+  sql: DatabaseSync;
+
+  constructor(file = join(dataDir(), 'clauto.db')) {
+    this.sql = new DatabaseSync(file);
+    this.sql.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+    this.migrate();
+  }
+
+  private migrate() {
+    this.sql.exec('CREATE TABLE IF NOT EXISTS schema_version (v INTEGER NOT NULL)');
+    const row = this.sql.prepare('SELECT v FROM schema_version').get() as { v: number } | undefined;
+    let v = row?.v ?? 0;
+    if (!row) this.sql.prepare('INSERT INTO schema_version (v) VALUES (0)').run();
+    for (; v < MIGRATIONS.length; v++) {
+      this.tx(() => {
+        this.sql.exec(MIGRATIONS[v]);
+        this.sql.prepare('UPDATE schema_version SET v = ?').run(v + 1);
+      });
+    }
+  }
+
+  tx<T>(fn: () => T): T {
+    this.sql.exec('BEGIN IMMEDIATE');
+    try {
+      const out = fn();
+      this.sql.exec('COMMIT');
+      return out;
+    } catch (e) {
+      this.sql.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
+  // --- meta: small JSON key/value store for state that must survive restarts ---
+
+  getMeta<T>(key: string, fallback: T): T {
+    const row = this.sql.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined;
+    return row ? (JSON.parse(row.value) as T) : fallback;
+  }
+
+  setMeta(key: string, value: unknown) {
+    this.sql
+      .prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run(key, JSON.stringify(value));
+  }
+
+  // --- settings ---
+
+  getSettings(): Settings {
+    const stored = this.getMeta<Partial<Settings>>('settings', {});
+    return {
+      ...DEFAULT_SETTINGS,
+      ...stored,
+      activeHours: { ...DEFAULT_SETTINGS.activeHours, ...stored.activeHours },
+      notifications: { ...DEFAULT_SETTINGS.notifications, ...stored.notifications },
+      ladders: { ...DEFAULT_SETTINGS.ladders, ...stored.ladders },
+    };
+  }
+
+  saveSettings(s: Settings) {
+    this.setMeta('settings', s);
+  }
+
+  // --- projects ---
+
+  listProjects(): Project[] {
+    const rows = this.sql.prepare('SELECT id, priority, config FROM projects ORDER BY priority, id').all() as {
+      id: number;
+      priority: number;
+      config: string;
+    }[];
+    return rows.map((r) => ({ ...DEFAULT_PROJECT, ...JSON.parse(r.config), id: r.id, priority: r.priority }));
+  }
+
+  getProject(id: number): Project | undefined {
+    return this.listProjects().find((p) => p.id === id);
+  }
+
+  createProject(cfg: ProjectConfig): Project {
+    const max = this.sql.prepare('SELECT COALESCE(MAX(priority), -1) AS m FROM projects').get() as { m: number };
+    const res = this.sql
+      .prepare('INSERT INTO projects (priority, config, created_at) VALUES (?, ?, ?)')
+      .run(max.m + 1, JSON.stringify(cfg), Date.now());
+    return this.getProject(Number(res.lastInsertRowid))!;
+  }
+
+  updateProject(id: number, cfg: ProjectConfig) {
+    this.sql.prepare('UPDATE projects SET config = ? WHERE id = ?').run(JSON.stringify(cfg), id);
+  }
+
+  deleteProject(id: number) {
+    this.sql.prepare('DELETE FROM projects WHERE id = ?').run(id);
+  }
+
+  reorderProjects(ids: number[]) {
+    this.tx(() => {
+      const stmt = this.sql.prepare('UPDATE projects SET priority = ? WHERE id = ?');
+      ids.forEach((id, i) => stmt.run(i, id));
+    });
+  }
+}

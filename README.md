@@ -1,1 +1,121 @@
 # Clauto
+
+Usage-aware prompting and an Obsidian Kanban autopilot for **Claude Code** and **Antigravity**.
+
+1. **Prompt mode.** Type a prompt and see what it will cost before you send it, as a range (`~2–4% of 5h window`). A dial with Low / Balanced / Max picks the model and effort, or you choose them yourself. Your prompt is sent exactly as written. The only addition is a short "work economically" note on Low, appended after it. After each run, Clauto compares actual usage with the estimate and uses the difference to improve future estimates.
+2. **Autopilot.** Clauto takes the top card of *This week* on each project's board and moves it **This week → Doing → Testing**, or to **Blocked** with the reason written on the card. It stays within a budget per 5-hour window and a weekly cap.
+
+Everything runs locally: one Node process, one SQLite file, and the `claude` / `agy` CLIs you already use.
+
+## Requirements
+
+- Node ≥ 24.12 (the TypeScript server runs directly with Node's type stripping, with no build step)
+- `claude` (Claude Code) and/or `agy` (Antigravity CLI) on your `PATH`, already logged in
+- git, and `notify-send` for desktop notifications
+
+## Install
+
+```sh
+git clone https://github.com/qwzynx/Clauto.git && cd Clauto
+./install.sh
+```
+
+That's it. The installer:
+- checks Node, installs dependencies and builds the UI
+- links a `clauto` command into `~/.local/bin`
+- adds **Clauto** to your app launcher
+- installs a systemd user service, so Clauto runs 24/7, restarts if it crashes and starts at login
+- asks whether to also start on boot (before login), and for a PIN for phones on your LAN
+- opens the app
+
+Flags: `--boot` / `--no-boot` skip the question, `--no-service` starts Clauto only on demand, and `--port 4711` picks the port.
+
+## Everyday use
+
+| Command | What it does |
+| --- | --- |
+| `clauto open` | start if needed and open Clauto as an app window (same as the launcher icon) |
+| `clauto status` | what autopilot is doing and current usage |
+| `clauto start` / `stop` / `restart` | control the background server |
+| `clauto logs -f` | follow the server log |
+| `clauto set-pin` | set or change the PIN for LAN devices |
+| `clauto update` | `git pull`, reinstall, rebuild and restart |
+| `clauto uninstall [--purge]` | remove the service, command and launcher entry (`--purge` also deletes your data) |
+
+In Chromium/Chrome, `clauto open` opens Clauto as its own app window. Closing that window doesn't stop anything, because the background service does the work.
+
+### Phone access
+
+The server listens on all interfaces:
+
+| From | Access |
+| --- | --- |
+| this computer (`localhost`) | trusted |
+| your Tailscale tailnet (`100.64.0.0/10`) | trusted |
+| other LAN devices | PIN once per device (long-lived cookie) |
+
+Set the PIN in **Settings → Access** or with `clauto set-pin`. The PIN can only be changed from a trusted address. To install the PWA on a phone you need HTTPS, e.g. `tailscale serve 4711`.
+
+## Projects
+
+In **Projects → Add project**, set:
+
+- **Project folder**: the git repo the AI works in.
+- **Kanban board**: the Obsidian Kanban `.md` file, or the folder it's in. Clauto reads and writes only this file in your vault. Use *Create board / Add missing lanes* to get the standard lanes: Icebox, Backlog, This week, Doing, Blocked, Testing, Done.
+- **Test command**, **base branch**, **provider**, the **dial** (or a pinned model and effort), **allowed permissions**, and optional extra instructions.
+
+Projects are an ordered list, and autopilot goes through them by priority (drag to reorder).
+
+## How autopilot works
+
+- It only takes cards from **This week**, top card first. Icebox and Backlog are yours.
+- **Each card:**
+  - A branch `clauto/<id>-<slug>` is created from the base branch.
+  - The card moves to Doing.
+  - The AI runs headless with the project's allowlist.
+  - The test command runs. If it fails, the AI gets one fix attempt in the same session.
+  - Changes are committed on the branch and the base branch is checked out again.
+  - The card moves to **Testing** (or **Done** if *auto-Done* is on and tests pass).
+- **Blocked:** a card goes to Blocked when the AI asks a question, fails twice, or needs a permission you haven't allowed. Clauto writes why on the card and commits any partial work to the task branch. Answer on the card and drag it back to This week to retry it as a new round.
+- **Card notes:** every move adds one line to the card, e.g. `↳ 2026-09-27 14:02 · made the change · 3% (est 2–7%) · clauto/1b8f1a-cache-avatars@fa8792b · tests pass`.
+- **Git safety:**
+  - Clauto never pushes unless you turn on *Allow pushing* for the project. Even then it only pushes `clauto/*` branches, never with force.
+  - A dirty working tree puts the project on hold, with one notification, instead of blocking cards.
+  - A board file that lives inside the repo is never committed as the AI's work.
+- **Controls:**
+  - **Pause** stops after the current task.
+  - **Stop now** kills the running task and moves its card to Blocked.
+  - **Active hours** (optional) limit when autopilot runs, e.g. only at night.
+- **Budgets:**
+  - Autopilot uses up to *Budget per 5-hour window*, then waits for the window to reset.
+  - Reaching the *Weekly cap* stops it completely until you change the limits (optionally, until the weekly reset).
+  - When a limit is hit, Clauto remembers the reset time. If the reset time is unknown, it checks every 10–15 minutes with the cheapest possible prompt.
+- **Crash safety:**
+  - Every step is written to SQLite before it happens.
+  - After a crash or restart, an interrupted task resumes its saved CLI session (`--resume`). Finished work is never run again.
+
+## Where the usage numbers come from
+
+- **Claude:** `claude -p --output-format stream-json` reports the real server-side utilization of the 5-hour and 7-day windows after every run. Clauto shows those numbers as they are, and learns how cost units convert to % from how they move.
+- **Antigravity:** `agy` doesn't report limits, so Clauto counts usage locally, as token counts converted to cost units. You can calibrate this in **Settings → Usage data** by typing in what Antigravity's own usage screen shows. Hitting a limit also teaches Clauto where 100% is.
+
+Estimates start from built-in priors. After 10 runs they switch to a regression fitted on your own runs. The dashboard shows how often actual usage lands inside the estimated range.
+
+## Permissions
+
+- **Claude** runs get `--permission-mode dontAsk` plus the project allowlist: Read/Edit/Write/Glob/Grep, read-only git, `ls`, your test command, and whatever you add. Anything else is denied, and the card goes to Blocked with the denied tool named.
+- **Antigravity** has no per-run allowlist. Edits are auto-approved (`--mode accept-edits`) and shell commands are denied unless allowed in agy's own settings. **Sync rules to Antigravity** on the project page adds the project's `command(...)` rules to `~/.gemini/antigravity-cli/settings.json`. Clauto remembers which rules it added and only ever removes those.
+
+## Data
+
+All state is in `~/.local/share/clauto/clauto.db`: settings, projects, runs, tasks, board history and usage snapshots. Nothing leaves the machine except what the CLIs themselves send.
+
+## Development
+
+```sh
+npm run dev       # API on :4711 (data in .clauto-dev/) + Vite UI on :5173
+npm test          # server unit + end-to-end tests (fake CLI, temp git repos and boards)
+npm run check     # tsc + svelte-check
+```
+
+Layout: `server/src` (Hono API, autopilot, kanban parser, providers), `web/src` (Svelte 5 + Tailwind v4), `shared/types.ts`.

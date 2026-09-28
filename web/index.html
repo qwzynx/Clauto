@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#111110" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f6f6f4" media="(prefers-color-scheme: light)" />
+    <meta name="description" content="Usage-aware prompting and kanban autopilot for Claude Code and Antigravity" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>Clauto</title>
+    <script>
+      // Always carry a data-theme so the dark: variant works; follow the OS until the user picks one.
+      (function () {
+        var mq = matchMedia('(prefers-color-scheme: dark)');
+        var stored = null;
+        try { stored = localStorage.getItem('clauto-theme'); } catch (e) {}
+        var apply = function () {
+          document.documentElement.dataset.theme = stored === 'light' || stored === 'dark' ? stored : mq.matches ? 'dark' : 'light';
+        };
+        apply();
+        mq.addEventListener('change', function () {
+          try { stored = localStorage.getItem('clauto-theme'); } catch (e) {}
+          apply();
+        });
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

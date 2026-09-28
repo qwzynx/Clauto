@@ -1,0 +1,306 @@
+import type { AutopilotStatus, Choice, Project, ProviderId } from '../../../shared/types.ts';
+import type { Ctx, TaskRow } from './task.ts';
+import { TaskRunner, taskPrompt, fmtPct } from './task.ts';
+import { inActiveHours, nextActiveStart } from './hours.ts';
+import { choose } from '../usage/presets.ts';
+import { features } from '../usage/estimator.ts';
+import { resolveBoardFile, isDir } from '../paths.ts';
+import { dataDir } from '../db.ts';
+import { existsSync } from 'node:fs';
+import { isRepo, dirtyFiles, ownPaths } from './git.ts';
+
+const IDLE_POLL_MS = 60_000;
+
+/**
+ * Single worker that takes the top card of *This week* (projects in priority
+ * order) whenever the usage budget allows, one task at a time.
+ */
+export class Autopilot {
+  readonly tasks: TaskRunner;
+  status: AutopilotStatus;
+  private c: Ctx;
+  private timer: NodeJS.Timeout | null = null;
+  private busy = false;
+  private pauseAfter = false;
+  private abort: AbortController | null = null;
+  private lastProbe = new Map<ProviderId, number>();
+  /** Project problems already notified about, so each is announced once. */
+  private warned = new Set<string>();
+  onChange: (s: AutopilotStatus) => void = () => {};
+
+  constructor(ctx: Ctx) {
+    this.c = ctx;
+    this.tasks = new TaskRunner(ctx);
+    const enabled = ctx.db.getMeta<boolean>('autopilotEnabled', false);
+    this.status = { enabled, mode: enabled ? 'idle' : 'off', reason: enabled ? 'starting' : 'stopped', nextWakeAt: null, current: null };
+    this.tasks.onStep = (t, step) => {
+      this.set({
+        mode: this.pauseAfter ? 'pausing' : 'working',
+        reason: step,
+        current: { taskId: t.id, projectId: t.project_id, title: t.title, step, startedAt: this.status.current?.startedAt ?? Date.now() },
+      });
+    };
+  }
+
+  /** Called once at boot: continue where we stopped (an unfinished task is resumed first). */
+  boot() {
+    if (this.status.enabled) this.wake(1500);
+    else if (this.tasks.pending()) this.set({ reason: 'an interrupted task will resume when autopilot starts' });
+  }
+
+  start() {
+    this.pauseAfter = false;
+    this.c.db.setMeta('autopilotEnabled', true);
+    this.set({ enabled: true, mode: this.busy ? 'working' : 'idle', reason: this.busy ? this.status.reason : 'starting' });
+    this.wake();
+  }
+
+  /** Stop after the current task finishes. */
+  pause() {
+    this.c.db.setMeta('autopilotEnabled', false);
+    if (this.busy) {
+      this.pauseAfter = true;
+      this.set({ enabled: false, mode: 'pausing', reason: 'will stop after the current task' });
+    } else {
+      this.set({ enabled: false, mode: 'off', reason: 'stopped', nextWakeAt: null });
+      this.clearTimer();
+    }
+  }
+
+  /** Kill the running task now; the card goes to Blocked. */
+  stopNow() {
+    this.pause();
+    this.abort?.abort();
+  }
+
+  wake(delay = 0) {
+    this.clearTimer();
+    this.timer = setTimeout(() => void this.tick(), delay);
+  }
+
+  private clearTimer() {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  private set(patch: Partial<AutopilotStatus>) {
+    this.status = { ...this.status, ...patch };
+    this.onChange(this.status);
+  }
+
+  private sleepUntil(t: number, reason: string) {
+    const at = Math.max(Date.now() + 5000, t);
+    this.set({ mode: 'waiting', reason, nextWakeAt: at, current: null });
+    this.wake(Math.min(at - Date.now(), 2 ** 31 - 1));
+  }
+
+  private async tick() {
+    if (this.busy) return;
+    if (!this.status.enabled) {
+      this.set({ mode: 'off', reason: this.tasks.pending() ? 'an interrupted task will resume when autopilot starts' : 'stopped', nextWakeAt: null });
+      return;
+    }
+    const settings = this.c.settings();
+    if (!inActiveHours(settings.activeHours)) {
+      return this.sleepUntil(nextActiveStart(settings.activeHours), `outside active hours (${settings.activeHours.start}–${settings.activeHours.end})`);
+    }
+
+    // 1. An unfinished task always goes first, so nothing is ever started twice.
+    const pending = this.tasks.pending();
+    if (pending) {
+      const gate = this.gate(pending.provider as ProviderId, 0);
+      if (gate) return this.sleepUntil(gate.until, gate.reason);
+      return this.runExclusive(() => this.tasks.resume(pending, this.abort!.signal), pending);
+    }
+
+    // 2. Otherwise the top card of This week, projects in priority order.
+    let earliest = Date.now() + IDLE_POLL_MS;
+    const reasons: string[] = [];
+    for (const p of this.c.db.listProjects()) {
+      if (!p.enabled) continue;
+      const file = this.boardFile(p);
+      if (!file) {
+        reasons.push(`${p.name}: board not found`);
+        continue;
+      }
+      if (!isDir(p.dir)) {
+        reasons.push(`${p.name}: project folder missing`);
+        continue;
+      }
+      // Repo problems belong to the project, not to a card: skip it instead of blocking cards one by one.
+      const problem = await this.preflight(p, file);
+      if (problem) {
+        reasons.push(`${p.name}: ${problem}`);
+        const key = `${p.id}:${problem}`;
+        if (!this.warned.has(key)) {
+          this.warned.add(key);
+          this.c.notifier.send('errors', `${p.name} is on hold`, problem);
+        }
+        continue;
+      }
+      for (const k of [...this.warned]) if (k.startsWith(`${p.id}:`)) this.warned.delete(k);
+
+      const preGate = this.gate(p.provider, 0);
+      if (preGate) {
+        reasons.push(`${p.name}: ${preGate.reason}`);
+        earliest = Math.min(earliest, preGate.until);
+        continue;
+      }
+      let card;
+      try {
+        card = this.c.store.topCard(file, 'This week');
+        this.c.watcher.acknowledge(p.id, file);
+      } catch (e) {
+        reasons.push(`${p.name}: ${(e as Error).message}`);
+        continue;
+      }
+      if (!card) continue;
+
+      const prev = this.tasks.latestForCard(p.id, card.id);
+      if (prev && ['picked', 'running', 'verifying', 'committing'].includes(prev.state)) continue;
+
+      const prompt = taskPrompt(card);
+      const choice = this.choiceFor(p, prompt);
+      const est = this.c.estimator.estimate(choice.provider, features(prompt, choice, 'task'));
+      const gate = this.gate(choice.provider, est.window?.hi ?? 0);
+      if (gate) {
+        reasons.push(`${p.name}: ${gate.reason}`);
+        earliest = Math.min(earliest, gate.until);
+        continue;
+      }
+      this.set({ current: { taskId: 0, projectId: p.id, title: card.title, step: 'starting', startedAt: Date.now() } });
+      return this.runExclusive(() => this.tasks.start(p, file, card, choice, est, this.abort!.signal));
+    }
+
+    // Held back by a limit (budget, cap, reset) rather than simply having nothing to do.
+    const waiting = reasons.length > 0;
+    this.set({
+      mode: waiting ? 'waiting' : 'idle',
+      reason: reasons[0] ?? 'no cards in This week',
+      nextWakeAt: earliest,
+      current: null,
+    });
+    this.wake(Math.max(5000, earliest - Date.now()));
+  }
+
+  private async preflight(p: Project, file: string): Promise<string | null> {
+    try {
+      if (!(await isRepo(p.dir))) return 'project folder is not a git repository';
+      const dirty = await dirtyFiles(p.dir, ownPaths(p.dir, [file]));
+      if (dirty.length) {
+        const list = dirty.slice(0, 3).join(', ') + (dirty.length > 3 ? ` +${dirty.length - 3} more` : '');
+        return `uncommitted changes in the repo (${list}); commit or stash them to continue`;
+      }
+      return null;
+    } catch (e) {
+      return `git error: ${(e as Error).message}`;
+    }
+  }
+
+  choiceFor(p: Project, prompt: string): Choice {
+    const settings = this.c.settings();
+    return choose(settings, p.provider, p.dial, prompt, { model: p.model || undefined, effort: p.effort });
+  }
+
+  /**
+   * Budget checks for a provider. Returns why and until when to wait, or null
+   * if a run needing `needPct` of the window may start now.
+   */
+  gate(provider: ProviderId, needPct: number): { reason: string; until: number } | null {
+    const s = this.c.settings();
+    let st = this.c.usage.state(provider);
+    const now = Date.now();
+    const soon = (t: number | null) => t ?? now + s.probeIntervalMin * 60_000;
+
+    if (st.weeklyCapHit && s.resumeOnWeeklyReset && (st.week.usedPct ?? 0) < s.weeklyCapPct) {
+      this.c.usage.setWeeklyCapHit(provider, false);
+      st = this.c.usage.state(provider);
+    }
+    if (st.weeklyCapHit) return { reason: `weekly cap of ${s.weeklyCapPct}% reached — change the limits to continue`, until: now + 3600_000 };
+    if (st.week.usedPct !== null && st.week.usedPct >= s.weeklyCapPct) {
+      this.c.usage.setWeeklyCapHit(provider, true);
+      this.c.notifier.send('limits', 'Weekly cap reached', `${provider} is at ${fmtPct(st.week.usedPct)} of the week. Autopilot stops until you change the limits.`);
+      return { reason: `weekly cap of ${s.weeklyCapPct}% reached — change the limits to continue`, until: now + 3600_000 };
+    }
+    if (st.rateLimitedUntil) return { reason: `${provider} usage limit hit, resets ${new Date(st.rateLimitedUntil).toLocaleTimeString()}`, until: st.rateLimitedUntil };
+    if (this.c.db.getMeta<number | null>(`limitHitUnknown:${provider}`, null)) {
+      // Limit was hit and the provider didn't say when it resets: probe every few minutes.
+      void this.probe(provider);
+      return { reason: `${provider} usage limit hit, checking every ${s.probeIntervalMin} min`, until: now + s.probeIntervalMin * 60_000 };
+    }
+    const used = st.window.usedPct ?? 0;
+    if (used >= s.windowBudgetPct) {
+      return { reason: `5-hour budget used (${fmtPct(used)} of ${s.windowBudgetPct}%)`, until: soon(st.window.resetsAt) };
+    }
+    // Would this task overshoot the budget? In a fresh window run anyway, or nothing big would ever run.
+    if (used > 5 && used + needPct > s.windowBudgetPct) {
+      return { reason: `next task (~${fmtPct(needPct)}) would exceed the 5-hour budget`, until: soon(st.window.resetsAt) };
+    }
+    return null;
+  }
+
+  /** Cheapest possible run, only to learn whether the limit has reset. */
+  async probe(provider: ProviderId) {
+    const s = this.c.settings();
+    const last = this.lastProbe.get(provider) ?? 0;
+    if (Date.now() - last < s.probeIntervalMin * 60_000 * 0.9 || this.busy) return;
+    this.lastProbe.set(provider, Date.now());
+    const rung = s.ladders[provider][0];
+    const cwd = dataDir();
+    if (!existsSync(cwd)) return;
+    const r = await this.c.runner.run({
+      kind: 'probe',
+      projectId: null,
+      taskId: null,
+      choice: { provider, model: rung.model, effort: 'low', appendNote: '', complexity: 0, preset: 'low' },
+      prompt: 'Reply with just: ok',
+      append: '',
+      cwd,
+      estimate: null,
+      features: null,
+    });
+    if (r.result.ok && !r.result.rateLimited) {
+      this.c.db.setMeta(`limitHitUnknown:${provider}`, null);
+      this.c.usage.clearRateLimited(provider);
+      this.c.notifier.send('limits', 'Usage limit reset', `${provider} is available again.`);
+      this.wake(1000);
+    }
+  }
+
+  private async runExclusive(fn: () => Promise<string>, resumed?: TaskRow) {
+    this.busy = true;
+    this.abort = new AbortController();
+    if (resumed) this.c.notifier.send('info', 'Resuming task', resumed.title);
+    try {
+      const outcome = await fn();
+      const waiting = this.tasks.pending();
+      if (outcome === 'rate-limited' && waiting?.provider) {
+        const st = this.c.usage.state(waiting.provider as ProviderId);
+        if (!st.rateLimitedUntil) this.c.db.setMeta(`limitHitUnknown:${st.provider}`, Date.now());
+        this.c.notifier.send('limits', 'Usage limit hit', 'Autopilot will continue this task after the limit resets.');
+      }
+    } catch (e) {
+      this.c.notifier.send('errors', 'Autopilot error', (e as Error).message);
+      console.error('[autopilot]', e);
+    } finally {
+      this.busy = false;
+      this.abort = null;
+      this.set({ current: null });
+    }
+    if (this.pauseAfter) {
+      this.pauseAfter = false;
+      this.set({ enabled: false, mode: 'off', reason: 'paused after finishing the task', nextWakeAt: null });
+      return;
+    }
+    this.wake(2000);
+  }
+
+  private boardFile(p: Project): string | null {
+    try {
+      const f = p.kanbanPath ? resolveBoardFile(p.kanbanPath, this.c.guard) : null;
+      return f && existsSync(f) ? f : null;
+    } catch {
+      return null;
+    }
+  }
+}
