@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Db, DEFAULT_SETTINGS } from '../src/db.ts';
 import { UsageTracker, WINDOW_MS, WEEK_MS } from '../src/usage/limits.ts';
-import { Estimator, features, ridge, priorUnits } from '../src/usage/estimator.ts';
+import { Estimator, features, ridge, priorUnits, weight, mainModel } from '../src/usage/estimator.ts';
 import { choose, complexity, parseTag, pickRung, presetOf, tagOverride, PRESET_DIAL } from '../src/usage/presets.ts';
 import { inActiveHours, nextActiveStart } from '../src/autopilot/hours.ts';
 import type { RateInfo } from '../src/claude/types.ts';
@@ -179,12 +179,12 @@ test('ridge recovers a linear relation', () => {
   assert.ok(Math.abs(w[0] - 2) < 1e-3 && Math.abs(w[1] - 3) < 1e-3, w.join(','));
 });
 
-const insertRun = (db: Db, f: object, cost: number, model = 'sonnet', effort = 'medium') =>
+const insertRun = (db: Db, f: object, cost: number, model = 'sonnet', effort = 'medium', models: Record<string, number> | null = null) =>
   db.sql
     .prepare(
-      `INSERT INTO runs (kind, model, effort, preset, prompt, features, status, started_at, cost_units) VALUES ('prompt',?,?,'balanced','x',?, 'done', 0, ?)`,
+      `INSERT INTO runs (kind, model, effort, preset, prompt, features, status, started_at, cost_units, models) VALUES ('prompt',?,?,'balanced','x',?, 'done', 0, ?, ?)`,
     )
-    .run(model, effort, JSON.stringify(f), cost);
+    .run(model, effort, JSON.stringify(f), cost, models ? JSON.stringify(models) : null);
 
 test('estimator uses priors first and learns from the very first run', () => {
   const db = tmpDb();
@@ -247,4 +247,38 @@ test('active hours wrap past midnight', () => {
   assert.equal(inActiveHours(ah, at(12)), false);
   assert.equal(inActiveHours({ ...ah, enabled: false }, at(12)), true);
   assert.equal(new Date(nextActiveStart(ah, at(12))).getHours(), 23);
+});
+
+const pick = (model: string, effort: 'low' | 'medium' | 'high' = 'high', prompt = 'Fix the failing login test') =>
+  features(prompt, { model, effort, appendNote: '', complexity: complexity(prompt), preset: 'balanced' }, 'prompt');
+
+test('each model is priced by what it costs: Haiku < Sonnet < Opus < Fable', () => {
+  const mid = (m: string) => priorUnits(pick(m)).mid;
+  assert.ok(mid('haiku') < mid('sonnet') && mid('sonnet') < mid('opus') && mid('opus') < mid('fable'));
+  assert.equal(weight('fable') / weight('opus'), 2.5); // $10 vs $4 per MTok
+  assert.equal(weight('claude-opus-5'), weight('claude-opus-5-5') * 1.25); // $5 vs $4
+  assert.equal(weight('claude-sonnet-4-6'), weight('claude-sonnet-5') * 1.5); // $3 vs $2
+  // Haiku has no effort setting.
+  assert.equal(priorUnits(pick('haiku', 'low')).mid, priorUnits(pick('haiku', 'high')).mid);
+});
+
+test('a run on one model moves the estimate for every model, in proportion to price', () => {
+  const db = tmpDb();
+  const est = new Estimator(db, new UsageTracker(db));
+  const before = { sonnet: est.estimate(pick('sonnet'), 'sonnet').units.mid, fable: est.estimate(pick('fable'), 'fable').units.mid };
+  for (let i = 0; i < 5; i++) insertRun(db, pick('sonnet'), before.sonnet * 3, 'sonnet', 'high');
+  est.invalidate();
+  const fable = est.estimate(pick('fable'), 'fable').units.mid;
+  assert.ok(fable > before.fable * 1.5, `fable ${before.fable} → ${fable}`);
+});
+
+test('subagents on other models count toward the run but not toward which model it ran as', () => {
+  assert.equal(mainModel('opus', { 'claude-opus-5-5': 1.2, 'claude-haiku-4-5': 0.3 }), 'claude-opus-5-5');
+  assert.equal(mainModel('opus', null), 'opus');
+  // An alias is priced as whatever it last ran as.
+  const db = tmpDb();
+  const est = new Estimator(db, new UsageTracker(db));
+  assert.equal(est.resolve('opus'), 'opus');
+  insertRun(db, pick('opus'), 0.5, 'opus', 'high', { 'claude-opus-5': 0.45, 'claude-haiku-4-5': 0.05 });
+  assert.equal(est.resolve('opus'), 'claude-opus-5');
 });

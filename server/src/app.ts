@@ -256,7 +256,7 @@ export function createApp(opts: { db?: Db } = {}) {
     const b = await c.req.json<{ prompt: string; projectId?: number | null; dial: number; manual?: ManualOverride }>();
     const project = b.projectId ? db.getProject(b.projectId) : undefined;
     const choice = choose(settings(), clamp(b.dial, 0, 1), b.prompt ?? '', b.manual);
-    const estimate = estimator.estimate(features(b.prompt ?? '', choice, 'prompt', project?.id ?? null));
+    const estimate = estimator.estimate(features(b.prompt ?? '', choice, 'prompt', project?.id ?? null), choice.model);
     return c.json({ choice, estimate });
   });
 
@@ -272,7 +272,7 @@ export function createApp(opts: { db?: Db } = {}) {
     }
     const choice = choose(settings(), clamp(b.dial, 0, 1), b.prompt, b.manual);
     const f = features(b.prompt, choice, 'prompt', project?.id ?? null);
-    const estimate = estimator.estimate(f);
+    const estimate = estimator.estimate(f, choice.model);
     let cwd = project?.dir;
     if (!cwd) {
       cwd = join(dataDir(), 'scratch');

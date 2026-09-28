@@ -48,6 +48,8 @@ export interface RunResult {
   tokens: Tokens;
   /** Cost-equivalent units (USD at list price) — comparable across models. */
   costUnits: number;
+  /** Cost units per model id (the main model plus any subagents or helpers on other models). */
+  models: Record<string, number>;
   rate: RateInfo | null;
   denials: string[];
   rateLimited: boolean;

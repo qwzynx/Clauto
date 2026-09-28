@@ -141,6 +141,7 @@ export class Runner {
         sessionId: null,
         tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, thinking: 0 },
         costUnits: 0,
+        models: {},
         rate: null,
         denials: [],
         rateLimited: false,
@@ -164,7 +165,7 @@ export class Runner {
     this.db.sql
       .prepare(
         `UPDATE runs SET status = ?, ended_at = ?, session_id = COALESCE(?, session_id), result_text = ?, structured = ?, tokens = ?,
-         cost_units = ?, actual_window = ?, actual_week = ?, denials = ?, error = ?, log = ? WHERE id = ?`,
+         cost_units = ?, models = ?, actual_window = ?, actual_week = ?, denials = ?, error = ?, log = ? WHERE id = ?`,
       )
       .run(
         status,
@@ -174,6 +175,7 @@ export class Runner {
         result.structured ? JSON.stringify(result.structured) : null,
         JSON.stringify(result.tokens),
         result.costUnits,
+        Object.keys(result.models).length ? JSON.stringify(result.models) : null,
         actual.window,
         actual.week,
         JSON.stringify(result.denials),

@@ -65,6 +65,8 @@ const MIGRATIONS: string[] = [
      WHERE key = 'settings' AND json_type(value, '$.ladders.claude') = 'array';
    UPDATE meta SET value = json_remove(value, '$.ladders', '$.defaultProvider') WHERE key = 'settings';
    UPDATE projects SET config = json_remove(config, '$.provider');`,
+  // What a run spent on each model (JSON { model id: USD }), so estimates know which model an alias ran as.
+  `ALTER TABLE runs ADD COLUMN models TEXT;`,
 ];
 
 export const DEFAULT_SETTINGS: Settings = {

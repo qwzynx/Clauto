@@ -39,6 +39,7 @@ test('parses the real Claude stream: text, session, usage, cost and 5h/7d limits
   assert.equal(r.text, 'ok');
   assert.equal(r.sessionId, '043f828e-6a24-4723-b5d4-ac303d2bd26a');
   assert.ok(r.costUnits > 0.019 && r.costUnits < 0.02);
+  assert.deepEqual(Object.keys(r.models), ['claude-haiku-4-5-20251001']);
   assert.equal(r.tokens.cacheWrite, 9117);
   assert.deepEqual(r.rate && { w: r.rate.windowPct, k: r.rate.weekPct }, { w: 6, k: 5 });
   assert.equal(r.rate!.windowResetsAt, 1790557800 * 1000);

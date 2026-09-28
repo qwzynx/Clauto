@@ -41,6 +41,7 @@ export async function runClaude(opts: RunOptions): Promise<RunResult> {
     sessionId: null,
     tokens: emptyTokens(),
     costUnits: 0,
+    models: {},
     rate: null,
     denials: [],
     rateLimited: false,
@@ -83,6 +84,10 @@ export async function runClaude(opts: RunOptions): Promise<RunResult> {
           res.text = typeof d.result === 'string' ? d.result : '';
           res.structured = d.structured_output ?? null;
           res.costUnits = Number(d.total_cost_usd ?? 0);
+          for (const [id, m] of Object.entries<any>(d.modelUsage ?? {})) {
+            const cost = Number(m?.costUSD ?? 0);
+            if (cost > 0) res.models[id] = cost;
+          }
           const u = d.usage ?? {};
           res.tokens = {
             input: u.input_tokens ?? 0,

@@ -202,7 +202,7 @@ export class Autopilot {
 
       const { prompt, tag } = taskPrompt(card, this.c.settings().ladder, file);
       const choice = this.choiceFor(p, prompt, tag);
-      const est = this.c.estimator.estimate(features(prompt, choice, 'task', p.id));
+      const est = this.c.estimator.estimate(features(prompt, choice, 'task', p.id), choice.model);
       const gate = this.gate(est.window?.hi ?? 0);
       if (gate) {
         reasons.push(`${p.name}: ${gate.reason}`);

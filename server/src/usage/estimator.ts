@@ -3,38 +3,79 @@ import type { Choice, Estimate, Range } from '../../../shared/types.ts';
 import type { UsageTracker } from './limits.ts';
 
 const EFFORT_IDX: Record<string, number> = { low: 0, medium: 1, high: 2, xhigh: 3, max: 4 };
-const EFFORT_MULT = [1, 1.5, 2.2, 3, 4];
-const BASE_UNITS = 0.02;
-const TASK_MULT = 20;
+/** Cost relative to `high`: each step up costs about 1.6× more on real Claude Code runs. */
+const EFFORT_MULT = [0.35, 0.6, 1, 1.6, 2.4];
+/** A fresh run on a 1×-priced model at high effort (a Sonnet 5 run is 2× this, about $0.20). */
+const BASE_UNITS = 0.1;
+/** A task (implement, test, commit) versus a single prompt. */
+const TASK_MULT = 5;
 /** How many past runs the fit looks at, and how fast old ones fade (half-life in runs). */
 const HISTORY = 400;
 const HALF_LIFE = 80;
-/** Log-space spread of the priors, and how many runs' worth of weight that belief carries. */
-const PRIOR_SIGMA = 1;
+/** Log-space spread of the priors (real runs of the same model and effort vary about this much), and how many runs' worth of weight that belief carries. */
+const PRIOR_SIGMA = 1.15;
 const PRIOR_WEIGHT = 2;
 /** The range shown is p10–p90. */
 const Z = 1.2816;
 
-export function tier(model: string): number {
+/**
+ * List price per model relative to Haiku 4.5 ($1/$5 per MTok; every model keeps the same
+ * input:output:cache ratios, so one number covers all token kinds). First match wins.
+ */
+const PRICES: [RegExp, number][] = [
+  [/haiku/, 1],
+  [/sonnet-[0-4](?!\d)/, 3],
+  [/sonnet/, 2],
+  [/opus-5-5/, 4],
+  [/opus/, 5],
+  [/fable|mythos/, 10],
+];
+/** What each alias runs as until a run shows otherwise. */
+const ALIASES: Record<string, string> = {
+  haiku: 'claude-haiku-4-5',
+  sonnet: 'claude-sonnet-5',
+  opus: 'claude-opus-5-5',
+  fable: 'claude-fable-5-1',
+};
+/** Opus- and Fable-class models think and explore more per run: about 2.5× the tokens of Sonnet on the same kind of prompt. */
+const VOLUME: [RegExp, number][] = [
+  [/opus|fable|mythos/, 2.5],
+];
+
+export function price(model: string): number {
   const m = model.toLowerCase();
-  if (/haiku/.test(m)) return 1;
-  if (/opus|fable/.test(m)) return 5;
-  if (/sonnet/.test(m)) return 3;
-  if (/flash/.test(m)) return 0.3;
-  if (/pro/.test(m)) return 2;
-  if (/gpt-oss/.test(m)) return 0.1;
-  return 3;
+  const id = ALIASES[m] ?? m;
+  return PRICES.find(([re]) => re.test(id))?.[1] ?? 2;
 }
 
-/** Model family, so "sonnet" and "claude-sonnet-4-5" share what was learned. */
+/** Expected cost of a run on this model relative to a 1×-priced one: price × how many tokens it tends to use. */
+export function weight(model: string): number {
+  const m = (ALIASES[model.toLowerCase()] ?? model).toLowerCase();
+  return price(m) * (VOLUME.find(([re]) => re.test(m))?.[1] ?? 1);
+}
+
+/** Model family, so "sonnet" and "claude-sonnet-5" share what was learned. */
 export function family(model: string): string {
   const m = model.toLowerCase();
-  return m.match(/haiku|sonnet|opus|fable/)?.[0] ?? m;
+  return m.match(/haiku|sonnet|opus|fable|mythos/)?.[0] ?? m;
+}
+
+/**
+ * The model a run mostly paid for: the costliest one of the requested family
+ * (subagents and helpers on other models are part of the run's cost, not its model).
+ */
+export function mainModel(requested: string, models: Record<string, number> | null): string {
+  const fam = family(requested);
+  const own = Object.entries(models ?? {})
+    .filter(([id]) => family(id) === fam)
+    .sort((a, b) => b[1] - a[1]);
+  return own[0]?.[0] ?? requested;
 }
 
 export interface Features {
   tokens: number;
   effort: number;
+  /** The model's `weight()`; recomputed from the run's actual model when fitting. */
   tier: number;
   complexity: number;
   task: number;
@@ -47,7 +88,7 @@ export function features(prompt: string, choice: Choice, kind: 'prompt' | 'task'
   return {
     tokens: Math.ceil(prompt.length / 4),
     effort: EFFORT_IDX[choice.effort] ?? 1,
-    tier: tier(choice.model),
+    tier: weight(choice.model),
     complexity: choice.complexity,
     task: kind === 'task' ? 1 : 0,
     model: family(choice.model),
@@ -55,14 +96,17 @@ export function features(prompt: string, choice: Choice, kind: 'prompt' | 'task'
   };
 }
 
+/** Calibrated on real Claude Code runs: cost grows with effort, model price, and prompt length^0.3. */
 export function priorUnits(f: Features): Range {
+  // Haiku 4.5 has no effort setting.
+  const effort = f.model === 'haiku' ? 1 : EFFORT_MULT[f.effort];
   const mid =
     BASE_UNITS *
     f.tier *
-    EFFORT_MULT[f.effort] *
+    effort *
     (f.task ? TASK_MULT : 1) *
-    Math.pow(1 + f.tokens / 1500, 0.35) *
-    (0.6 + f.complexity);
+    Math.pow((20 + f.tokens) / 120, 0.3) *
+    (0.5 + f.complexity);
   const k = Math.exp(Z * PRIOR_SIGMA);
   return { lo: mid / k, mid, hi: mid * k };
 }
@@ -113,6 +157,7 @@ interface Row {
   features: string;
   cost_units: number;
   model: string;
+  models: string | null;
   project_id: number | null;
 }
 
@@ -120,6 +165,8 @@ interface Row {
  * Predicts a run's cost in units as a p10–p90 range. It starts from priors and
  * learns a correction from every finished run: an overall offset, one per model
  * and per project, and slopes for effort, prompt size, complexity and kind.
+ * Runs are compared with the prior for the model they actually ran on, so what a
+ * Sonnet run teaches carries over to Opus and Fable in proportion to their price.
  * The ridge penalty pulls each part toward the prior, so a single run already
  * moves the estimate and each further run moves it less; recent runs count more.
  */
@@ -150,7 +197,7 @@ export class Estimator {
   private fit(): Model | null {
     const rows = this.db.sql
       .prepare(
-        `SELECT id, features, cost_units, model, project_id FROM runs
+        `SELECT id, features, cost_units, model, models, project_id FROM runs
          WHERE status = 'done' AND cost_units > 0 AND features IS NOT NULL AND kind != 'probe'
          ORDER BY id DESC LIMIT ${HISTORY}`,
       )
@@ -163,7 +210,8 @@ export class Estimator {
     if (count > 0) {
       const fs = rows.map((r) => {
         const f = JSON.parse(r.features) as Features;
-        return { ...f, model: family(r.model), projectId: r.project_id };
+        const ran = mainModel(r.model, r.models ? JSON.parse(r.models) : null);
+        return { ...f, tier: weight(ran), model: family(r.model), projectId: r.project_id };
       });
       const shape = {
         models: [...new Set(fs.map((f) => f.model))],
@@ -192,7 +240,17 @@ export class Estimator {
     return model;
   }
 
-  estimate(f: Features): Estimate {
+  /** The model an alias like "opus" last ran as, so a new version's price is picked up from its first run. */
+  resolve(model: string): string {
+    const r = this.db.sql
+      .prepare(`SELECT models FROM runs WHERE model = ? AND models IS NOT NULL ORDER BY id DESC LIMIT 1`)
+      .get(model) as { models: string } | undefined;
+    return r ? mainModel(model, JSON.parse(r.models)) : model;
+  }
+
+  /** `requested` is the model as chosen (an alias or an id); it sets the price the prior starts from. */
+  estimate(f: Features, requested?: string): Estimate {
+    if (requested) f = { ...f, tier: weight(this.resolve(requested)) };
     const model = this.fit();
     let units: Range;
     let basis: Estimate['basis'] = 'prior';
