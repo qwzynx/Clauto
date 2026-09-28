@@ -2,7 +2,7 @@ import type { AutopilotStatus, Choice, Project, ProviderId } from '../../../shar
 import type { Ctx, TaskRow } from './task.ts';
 import { TaskRunner, taskPrompt, fmtPct } from './task.ts';
 import { inActiveHours, nextActiveStart } from './hours.ts';
-import { choose } from '../usage/presets.ts';
+import { choose, complexity, tagOverride, type Tag } from '../usage/presets.ts';
 import { features } from '../usage/estimator.ts';
 import { resolveBoardFile, isDir } from '../paths.ts';
 import { dataDir } from '../db.ts';
@@ -189,8 +189,8 @@ export class Autopilot {
       const prev = this.tasks.latestForCard(p.id, card.id);
       if (prev && ['picked', 'running', 'verifying', 'committing'].includes(prev.state)) continue;
 
-      const prompt = taskPrompt(card);
-      const choice = this.choiceFor(p, prompt);
+      const { prompt, tag } = taskPrompt(card, this.c.settings().ladders[p.provider]);
+      const choice = this.choiceFor(p, prompt, tag);
       const est = this.c.estimator.estimate(choice.provider, features(prompt, choice, 'task'));
       const gate = this.gate(choice.provider, est.window?.hi ?? 0);
       if (gate) {
@@ -227,9 +227,13 @@ export class Autopilot {
     }
   }
 
-  choiceFor(p: Project, prompt: string): Choice {
+  /** A card's tag wins over the project's pinned model, which wins over the dial. */
+  choiceFor(p: Project, prompt: string, tag: Tag | null): Choice {
     const settings = this.c.settings();
-    return choose(settings, p.provider, p.dial, prompt, { model: p.model || undefined, effort: p.effort });
+    const manual = tag
+      ? tagOverride(settings.ladders[p.provider], tag, p.dial, complexity(prompt))
+      : { model: p.model || undefined, effort: p.effort };
+    return choose(settings, p.provider, p.dial, prompt, manual);
   }
 
   /**

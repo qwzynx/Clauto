@@ -1,4 +1,4 @@
-import type { Choice, ManualOverride, PresetId, ProviderId, Rung, Settings } from '../../../shared/types.ts';
+import type { Choice, Effort, ManualOverride, PresetId, ProviderId, Rung, Settings } from '../../../shared/types.ts';
 
 export const PRESET_DIAL: Record<PresetId, number> = { low: 0.15, balanced: 0.5, max: 0.9 };
 
@@ -36,6 +36,30 @@ export function pickRung(ladder: Rung[], dial: number, cx: number): Rung {
   const hi = Math.min(span, Math.ceil(base + 0.25 * span));
   const idx = Math.round(base + (cx - 0.5) * 0.5 * span);
   return ladder[Math.min(hi, Math.max(lo, idx))];
+}
+
+export interface Tag {
+  model: string;
+  effort?: Effort;
+}
+
+const TAG = /[ \t]*(?<!\S)#([\w-]+(?:\.[\w-]+)*)(?:[ \t]+(low|medium|high|xhigh|max))?(?![\w-])/gi;
+
+/** Finds a "#model [effort]" tag such as "#opus max" and removes it from the text. Only models on the ladder count, so "#123" stays. */
+export function parseTag(text: string, ladder: Rung[]): { tag: Tag | null; text: string } {
+  for (const m of text.matchAll(TAG)) {
+    const rung = ladder.find((r) => r.model.toLowerCase() === m[1].toLowerCase());
+    if (!rung) continue;
+    const effort = m[2]?.toLowerCase() as Effort | undefined;
+    const rest = (text.slice(0, m.index) + text.slice(m.index + m[0].length)).trim();
+    return { tag: { model: rung.model, ...(effort && { effort }) }, text: rest };
+  }
+  return { tag: null, text };
+}
+
+/** A tag names the model; without an effort, the dial and complexity pick among that model's rungs. */
+export function tagOverride(ladder: Rung[], tag: Tag, dial: number, cx: number): ManualOverride {
+  return { model: tag.model, effort: tag.effort ?? pickRung(ladder.filter((r) => r.model === tag.model), dial, cx).effort };
 }
 
 export function choose(settings: Settings, provider: ProviderId, dial: number, prompt: string, manual: ManualOverride = {}): Choice {

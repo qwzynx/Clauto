@@ -5,13 +5,14 @@ import type { BoardWatcher } from '../kanban/watcher.ts';
 import type { UsageTracker } from '../usage/limits.ts';
 import type { Estimator } from '../usage/estimator.ts';
 import { features } from '../usage/estimator.ts';
+import { parseTag, type Tag } from '../usage/presets.ts';
 import type { Runner } from '../runner.ts';
 import type { Hub } from '../hub.ts';
 import type { Notifier } from '../notify.ts';
 import type { PathGuard } from '../paths.ts';
 import { resolveBoardFile } from '../paths.ts';
 import { killTree } from '../platform.ts';
-import type { BoardEvent, CardView, Choice, Estimate, Project, Settings } from '../../../shared/types.ts';
+import type { BoardEvent, CardView, Choice, Estimate, Project, Rung, Settings } from '../../../shared/types.ts';
 import * as g from './git.ts';
 
 export interface Ctx {
@@ -111,8 +112,10 @@ function tail(text: string, n = 3000) {
   return text.length > n ? '…' + text.slice(-n) : text;
 }
 
-export function taskPrompt(card: CardView): string {
-  return card.body.trim() ? `${card.title}\n\n${card.body}` : card.title;
+/** The card as a prompt, with any "#model [effort]" tag taken out. */
+export function taskPrompt(card: CardView, ladder: Rung[]): { prompt: string; tag: Tag | null } {
+  const { tag, text } = parseTag(card.body.trim() ? `${card.title}\n\n${card.body}` : card.title, ladder);
+  return { prompt: text, tag };
 }
 
 export function taskInstructions(p: Project, choice: Choice): string {
@@ -240,7 +243,7 @@ export class TaskRunner {
 
     this.move(p, file, task, 'Doing', `picked up · ${choice.model}/${choice.effort} · est ${fmtRange(est)}`, null);
     this.step(task, 'running', 'AI is working');
-    return this.work(this.get(task.id), p, file, choice, signal, { prompt: taskPrompt(card), fresh: true, est });
+    return this.work(this.get(task.id), p, file, choice, signal, { prompt: taskPrompt(card, this.c.settings().ladders[p.provider]).prompt, fresh: true, est });
   }
 
   /** Continue a task left unfinished by a crash, restart or rate limit. Never re-runs completed work. */

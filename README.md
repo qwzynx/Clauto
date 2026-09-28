@@ -80,7 +80,7 @@ In **Projects → Add project**, set:
 
 - **Project folder**: the git repo the AI works in.
 - **Kanban board**: the Obsidian Kanban `.md` file, or the folder it's in. Clauto reads and writes only this file in your vault. Use *Create board / Add missing lanes* to get the standard lanes: Icebox, Backlog, This week, Doing, Blocked, Testing, Done.
-- **Test command**, **base branch**, **provider**, the **dial** (or a pinned model and effort), **allowed permissions**, and optional extra instructions.
+- **Test command**, **base branch**, **provider**, the **dial** (or a pinned model and effort; a card can override either with a tag like `#opus max` or `#sonnet`), **allowed permissions**, and optional extra instructions.
 
 Projects are an ordered list, and autopilot goes through them by priority (drag to reorder).
 

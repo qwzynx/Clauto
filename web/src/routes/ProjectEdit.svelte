@@ -185,7 +185,7 @@
           <UsageDial bind:value={form.dial} size={190} caption={pinModel ? 'pinned' : 'auto'} sub="per card" />
         </div>
         <div>
-          <Toggle bind:checked={pinModel} label="Pin a model and effort" hint="Otherwise the dial picks per card, based on how big the task looks." />
+          <Toggle bind:checked={pinModel} label="Pin a model and effort" hint="Otherwise the dial picks per card, based on how big the task looks. A card can always choose its own with a tag like #opus max." />
           {#if pinModel}
             <div class="mt-2 grid gap-3 sm:grid-cols-2">
               <select class="input h-9 text-sm" bind:value={form.model} aria-label="Model">

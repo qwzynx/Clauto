@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Db, DEFAULT_SETTINGS } from '../src/db.ts';
 import { UsageTracker, WINDOW_MS, WEEK_MS } from '../src/usage/limits.ts';
 import { Estimator, features, ridge, priorUnits } from '../src/usage/estimator.ts';
-import { choose, complexity, pickRung, presetOf, PRESET_DIAL } from '../src/usage/presets.ts';
+import { choose, complexity, parseTag, pickRung, presetOf, tagOverride, PRESET_DIAL } from '../src/usage/presets.ts';
 import { inActiveHours, nextActiveStart } from '../src/autopilot/hours.ts';
 import type { RateInfo } from '../src/providers/types.ts';
 
@@ -104,6 +104,25 @@ test('complexity separates trivial and large prompts', () => {
   );
   assert.ok(small < 0.3, `small=${small}`);
   assert.ok(big > 0.6, `big=${big}`);
+});
+
+test('a "#model [effort]" tag is found and stripped; unknown tags are left alone', () => {
+  const ladder = DEFAULT_SETTINGS.ladders.claude;
+  assert.deepEqual(parseTag('Fix the login bug #opus max', ladder), { tag: { model: 'opus', effort: 'max' }, text: 'Fix the login bug' });
+  assert.deepEqual(parseTag('#Sonnet refactor auth', ladder), { tag: { model: 'sonnet' }, text: 'refactor auth' });
+  assert.deepEqual(parseTag('Title\n\nSee #123, then #haiku.', ladder).tag, { model: 'haiku' });
+  assert.equal(parseTag('Close #123 and email#opus', ladder).tag, null);
+  assert.equal(parseTag('Try #opus maximum', ladder).tag?.effort, undefined);
+  assert.equal(parseTag('Speed up #gemini-3.1-pro-high', DEFAULT_SETTINGS.ladders.antigravity).tag?.model, 'gemini-3.1-pro-high');
+});
+
+test('a tag without effort picks among that model\'s rungs', () => {
+  const ladder = DEFAULT_SETTINGS.ladders.claude;
+  assert.deepEqual(tagOverride(ladder, { model: 'opus', effort: 'low' }, 0.9, 1), { model: 'opus', effort: 'low' });
+  assert.equal(tagOverride(ladder, { model: 'opus' }, 0, 0).effort, 'medium');
+  assert.equal(tagOverride(ladder, { model: 'opus' }, 1, 1).effort, 'max');
+  const c = choose(DEFAULT_SETTINGS, 'claude', 0.1, 'hi', tagOverride(ladder, { model: 'opus', effort: 'max' }, 0.1, 0));
+  assert.equal(`${c.model}/${c.effort}`, 'opus/max');
 });
 
 test('dial picks cheaper rungs at Low and stronger at Max; manual overrides win', () => {
