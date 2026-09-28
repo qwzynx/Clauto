@@ -10,7 +10,10 @@
   import Icon from '../components/Icon.svelte';
 
   let s = $state<Settings>(structuredClone($state.snapshot(app.state!.settings)));
-  let system = $state<{ serviceInstalled: boolean; dataDir: string; addresses: { address: string; tailnet: boolean }[]; port: number; trusted: boolean } | null>(null);
+  let system = $state<{
+    serviceInstalled: boolean;
+    service: { kind: 'systemd' | 'launchd' | 'startup'; bootSupported: boolean; description: string; installCommand: string };
+    dataDir: string; addresses: { address: string; tailnet: boolean }[]; port: number; trusted: boolean } | null>(null);
   let pin = $state('');
   let calib = $state<Record<ProviderId, { window: string; week: string }>>({ claude: { window: '', week: '' }, antigravity: { window: '', week: '' } });
   let saving = $state(false);
@@ -214,13 +217,15 @@
   <section class="card p-5">
     <h2 class="font-semibold">Running 24/7</h2>
     <div class="mt-2 divide-y divide-line">
-      <Toggle bind:checked={s.startOnBoot} label="Start on boot" hint="Starts before you log in (systemd lingering). Without it, Clauto starts when you log in." disabled={!system?.serviceInstalled} />
+      {#if !system || system.service.bootSupported}
+        <Toggle bind:checked={s.startOnBoot} label="Start on boot" hint="Starts before you log in (systemd lingering). Without it, Clauto starts when you log in." disabled={!system?.serviceInstalled} />
+      {/if}
     </div>
     {#if system && !system.serviceInstalled}
       <p class="mt-3 text-[13px] text-ink-2">Install once so Clauto keeps running with no window open, and shows up in your app launcher:</p>
-      <code class="mt-2 block rounded-lg bg-surface-2 px-3 py-2 font-mono text-[13px]">./install.sh</code>
+      <code class="mt-2 block rounded-lg bg-surface-2 px-3 py-2 font-mono text-[13px]">{system.service.installCommand}</code>
     {:else if system}
-      <p class="mt-3 flex items-center gap-2 text-[13px] text-ink-2"><span class="text-good"><Icon name="check" size={15} /></span> Running as a systemd user service. It restarts itself if it crashes.</p>
+      <p class="mt-3 flex items-center gap-2 text-[13px] text-ink-2"><span class="text-good"><Icon name="check" size={15} /></span> {system.service.description}</p>
     {/if}
   </section>
 </div>

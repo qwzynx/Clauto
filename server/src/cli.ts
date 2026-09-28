@@ -37,13 +37,15 @@ Setup
   install [--boot] [--no-boot] [--no-service] [--no-open] [--port 4711]
                         link the \`clauto\` command, add it to your app launcher,
                         install the background service and set a PIN
+                        (--boot: start before login; Linux only)
   set-pin [pin]         set the PIN for LAN devices
   update                git pull, reinstall dependencies, rebuild and restart
   uninstall [--purge]   remove the service, command and launcher entry (--purge: also your data)
 
 Advanced
   serve [--port 4711] [--host ::]   run the server in the foreground
-  install-service [--boot] | uninstall-service`;
+  install-service [--boot] | uninstall-service
+  supervise [--port 4711]           keep the server running, restarting it if it exits (the Windows service)`;
 
 async function main() {
   const [cmd = 'help', ...args] = process.argv.slice(2);
@@ -104,6 +106,9 @@ async function main() {
       console.log('PIN set. Devices that used the old PIN will need the new one.');
       break;
     }
+    case 'supervise':
+      await launcher.supervise(port);
+      break;
     case 'install-service':
       for (const line of installService(port, args.includes('--boot'))) console.log(line);
       console.log(`\nOpen ${addresses(port)[0]}`);

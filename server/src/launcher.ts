@@ -1,19 +1,31 @@
 // Convenience commands: install, open, start/stop/restart, logs, update, uninstall.
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync, readFileSync, unlinkSync, lstatSync, readlinkSync, symlinkSync, openSync, rmSync } from 'node:fs';
+import crossSpawn from 'cross-spawn';
+import {
+  existsSync, mkdirSync, writeFileSync, readFileSync, unlinkSync, lstatSync, readlinkSync, symlinkSync, openSync, closeSync, rmSync,
+  chmodSync, statSync, renameSync, readSync, watchFile,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname, delimiter } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { Db, dataDir } from './db.ts';
 import { Auth } from './auth.ts';
-import { installService, uninstallService, serviceInstalled, installedPort, repoRoot, setStartOnBoot, sh, UNIT } from './service.ts';
+import {
+  installService, uninstallService, serviceInstalled, serviceSupported, serviceKind, installedPort, repoRoot, cliPath, setStartOnBoot,
+  startService, stopService, restartService, killPidFile, writeHiddenLauncher, pidFile, logFile, UNIT,
+} from './service.ts';
+import { isMac, isWin, which } from './platform.ts';
 
 export const DEFAULT_PORT = 4711;
 
-const binLink = () => join(homedir(), '.local/bin/clauto');
+const binDir = () => join(homedir(), '.local/bin');
+const binLink = () => join(binDir(), isWin ? 'clauto.cmd' : 'clauto');
 const desktopFile = () => join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local/share'), 'applications/clauto.desktop');
-const pidFile = () => join(dataDir(), 'clauto.pid');
-const logFile = () => join(dataDir(), 'clauto.log');
+const macApp = () => join(homedir(), 'Applications/Clauto.app');
+const startMenuDir = () => join(process.env.APPDATA ?? join(homedir(), 'AppData/Roaming'), 'Microsoft/Windows/Start Menu/Programs');
+const startMenuLink = () => join(startMenuDir(), 'Clauto.lnk');
+const openScript = () => join(dataDir(), 'open.vbs');
+const winIcon = () => join(dataDir(), 'clauto.ico');
 const say = (msg: string) => console.log(msg);
 const tty = process.stdout.isTTY;
 const ok = (msg: string) => console.log(`  ${tty ? '\x1b[32m✓\x1b[0m' : '✓'} ${msg}`);
@@ -41,10 +53,7 @@ async function waitUntilUp(port: number, ms = 15000): Promise<boolean> {
   return false;
 }
 
-function has(cmd: string): string | null {
-  const r = spawnSync('sh', ['-c', `command -v ${cmd}`], { encoding: 'utf8' });
-  return r.status === 0 ? r.stdout.trim() : null;
-}
+const has = (cmd: string) => which(cmd);
 
 function webBuilt(): boolean {
   return existsSync(join(repoRoot(), 'web/dist/index.html'));
@@ -52,7 +61,7 @@ function webBuilt(): boolean {
 
 function buildWeb() {
   say('Building the web UI…');
-  const r = spawnSync('npm', ['run', 'build', '--silent'], { cwd: repoRoot(), stdio: 'inherit' });
+  const r = crossSpawn.sync('npm', ['run', 'build', '--silent'], { cwd: repoRoot(), stdio: 'inherit' });
   if (r.status !== 0) throw new Error('web build failed (run `npm install` first?)');
 }
 
@@ -63,13 +72,14 @@ export async function start(port: number): Promise<void> {
   if (await isRunning(port)) return say(`Clauto is already running on port ${port}.`);
   if (!webBuilt()) buildWeb();
   if (serviceInstalled()) {
-    sh('systemctl', ['--user', 'start', UNIT]);
+    startService();
   } else {
     const out = openSync(logFile(), 'a');
-    const child = spawn(process.execPath, [join(repoRoot(), 'server/src/cli.ts'), 'serve', '--port', String(port)], {
+    const child = spawn(process.execPath, [cliPath(), 'serve', '--port', String(port)], {
       cwd: repoRoot(),
       detached: true,
       stdio: ['ignore', out, out],
+      windowsHide: true,
     });
     writeFileSync(pidFile(), String(child.pid));
     child.unref();
@@ -80,28 +90,16 @@ export async function start(port: number): Promise<void> {
 
 export async function stop(): Promise<void> {
   if (serviceInstalled()) {
-    sh('systemctl', ['--user', 'stop', UNIT]);
-    return say('Stopped clauto.service.');
+    stopService();
+    return say('Stopped Clauto.');
   }
   if (!existsSync(pidFile())) return say('Clauto is not running in the background.');
-  const pid = Number(readFileSync(pidFile(), 'utf8'));
-  try {
-    // The detached server leads its own process group; signal all of it so claude/agy children stop too.
-    try {
-      process.kill(-pid, 'SIGTERM');
-    } catch {
-      process.kill(pid, 'SIGTERM');
-    }
-    say('Stopped Clauto.');
-  } catch {
-    say('Clauto was not running.');
-  }
-  unlinkSync(pidFile());
+  say(killPidFile() ? 'Stopped Clauto.' : 'Clauto was not running.');
 }
 
 export async function restart(port: number): Promise<void> {
   if (serviceInstalled()) {
-    sh('systemctl', ['--user', 'restart', UNIT]);
+    restartService();
     if (await waitUntilUp(port)) say(`Restarted: http://localhost:${port}`);
     return;
   }
@@ -111,22 +109,76 @@ export async function restart(port: number): Promise<void> {
 }
 
 export function logs(follow: boolean) {
-  if (serviceInstalled()) {
+  if (serviceInstalled() && serviceKind() === 'systemd') {
     spawnSync('journalctl', ['--user', '-u', UNIT, '-n', '200', '--no-hostname', '-o', 'cat', ...(follow ? ['-f'] : [])], { stdio: 'inherit' });
   } else if (existsSync(logFile())) {
-    spawnSync('tail', ['-n', '200', ...(follow ? ['-f'] : []), logFile()], { stdio: 'inherit' });
+    tail(logFile(), 200, follow);
   } else say('No logs yet.');
+}
+
+/** `tail -n [-f]` without needing tail (Windows). */
+function tail(file: string, lines: number, follow: boolean) {
+  const text = readFileSync(file, 'utf8');
+  process.stdout.write(text.split('\n').slice(-lines - 1).join('\n'));
+  if (!follow) return;
+  let pos = statSync(file).size;
+  watchFile(file, { interval: 500 }, (cur) => {
+    if (cur.size < pos) pos = 0; // rotated
+    if (cur.size === pos) return;
+    const fd = openSync(file, 'r');
+    const buf = Buffer.alloc(cur.size - pos);
+    readSync(fd, buf, 0, buf.length, pos);
+    closeSync(fd);
+    pos = cur.size;
+    process.stdout.write(buf);
+  });
+}
+
+/**
+ * Windows service: keep `serve` running, restarting it 5 s after it exits.
+ * Started hidden from the Startup folder; `clauto stop` kills this process tree.
+ */
+export async function supervise(port: number): Promise<void> {
+  if (await isRunning(port)) return; // already up (another supervisor, or a foreground serve)
+  writeFileSync(pidFile(), String(process.pid));
+  for (;;) {
+    try {
+      // keep the log from growing forever
+      if (statSync(logFile()).size > 10 * 1024 * 1024) renameSync(logFile(), logFile() + '.old');
+    } catch {
+      // no log yet
+    }
+    const out = openSync(logFile(), 'a');
+    const child = spawn(process.execPath, [cliPath(), 'serve', '--port', String(port)], { cwd: repoRoot(), stdio: ['ignore', out, out], windowsHide: true });
+    await new Promise((r) => child.on('exit', r));
+    closeSync(out);
+    await new Promise((r) => setTimeout(r, 5000));
+  }
 }
 
 // --- open ----------------------------------------------------------------
 
-/** Start if needed, then open the dashboard as an app window (Chrome/Chromium) or in the default browser. */
+/** Start if needed, then open the dashboard as an app window (Chrome, Edge, Brave, Chromium) or in the default browser. */
 export async function open(port: number): Promise<void> {
   await start(port);
-  const url = `http://localhost:${port}`;
+  const [cmd, args] = browserCommand(`http://localhost:${port}`);
+  spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+}
+
+export function browserCommand(url: string): [string, string[]] {
+  if (isMac) {
+    const apps = ['Google Chrome', 'Microsoft Edge', 'Brave Browser', 'Chromium'].flatMap((n) => ['/Applications', join(homedir(), 'Applications')].map((d) => join(d, `${n}.app`)));
+    const app = apps.find((a) => existsSync(a));
+    return app ? ['open', ['-na', app, '--args', `--app=${url}`]] : ['open', [url]];
+  }
+  if (isWin) {
+    const roots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter((r): r is string => !!r);
+    const rels = ['Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe', 'BraveSoftware/Brave-Browser/Application/brave.exe', 'Chromium/Application/chrome.exe'];
+    const exe = rels.flatMap((rel) => roots.map((r) => join(r, rel))).find((p) => existsSync(p));
+    return exe ? [exe, [`--app=${url}`]] : ['rundll32', ['url.dll,FileProtocolHandler', url]];
+  }
   const chrome = ['google-chrome-stable', 'google-chrome', 'chromium', 'chromium-browser', 'brave', 'microsoft-edge-stable'].map(has).find(Boolean);
-  const [cmd, args] = chrome ? [chrome, [`--app=${url}`, '--class=clauto']] : ['xdg-open', [url]];
-  spawn(cmd, args, { detached: true, stdio: 'ignore' }).unref();
+  return chrome ? [chrome, [`--app=${url}`, '--class=clauto']] : ['xdg-open', [url]];
 }
 
 // --- install / uninstall ---------------------------------------------------
@@ -147,7 +199,105 @@ StartupWMClass=clauto
 `;
 }
 
+// --- app launcher entry: .desktop on Linux, Clauto.app on macOS, Start menu shortcut on Windows ---
+
+/** A minimal .app bundle whose executable runs `clauto open`. */
+function writeMacApp() {
+  const contents = join(macApp(), 'Contents');
+  mkdirSync(join(contents, 'MacOS'), { recursive: true });
+  mkdirSync(join(contents, 'Resources'), { recursive: true });
+  writeFileSync(
+    join(contents, 'Info.plist'),
+    `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Clauto</string>
+  <key>CFBundleDisplayName</key><string>Clauto</string>
+  <key>CFBundleIdentifier</key><string>com.clauto.app</string>
+  <key>CFBundleExecutable</key><string>clauto</string>
+  <key>CFBundleIconFile</key><string>clauto</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>LSUIElement</key><true/>
+</dict>
+</plist>
+`,
+  );
+  const exe = join(contents, 'MacOS/clauto');
+  // Finder gives apps a bare PATH, so point at this node directly.
+  writeFileSync(exe, `#!/bin/sh\nexec "${process.execPath}" "${cliPath()}" open\n`);
+  chmodSync(exe, 0o755);
+  writeFileSync(join(contents, 'Resources/clauto.icns'), pngToIcns(readFileSync(join(repoRoot(), 'web/public/icon-512.png'))));
+}
+
+/** Start menu shortcut to a hidden `clauto open`, with the Clauto icon. */
+function writeStartMenuShortcut() {
+  writeHiddenLauncher(openScript(), ['open']);
+  writeFileSync(winIcon(), pngToIco(readFileSync(join(repoRoot(), 'web/public/icon-192.png')), 192));
+  const ps = `$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:CLAUTO_LNK)
+$s.TargetPath = Join-Path $env:SystemRoot 'System32\\wscript.exe'
+$s.Arguments = '//B //Nologo "' + $env:CLAUTO_VBS + '"'
+$s.IconLocation = $env:CLAUTO_ICO
+$s.WorkingDirectory = $env:CLAUTO_ROOT
+$s.Description = 'Usage-aware prompting and kanban autopilot'
+$s.Save()`;
+  mkdirSync(startMenuDir(), { recursive: true });
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+    env: { ...process.env, CLAUTO_LNK: startMenuLink(), CLAUTO_VBS: openScript(), CLAUTO_ICO: winIcon(), CLAUTO_ROOT: repoRoot() },
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+}
+
+function addLauncherEntry(): string {
+  if (isMac) {
+    writeMacApp();
+    return `added Clauto to ~/Applications (Spotlight and Launchpad)`;
+  }
+  if (isWin) {
+    writeStartMenuShortcut();
+    return 'added Clauto to the Start menu';
+  }
+  mkdirSync(dirname(desktopFile()), { recursive: true });
+  writeFileSync(desktopFile(), desktopEntry());
+  if (has('update-desktop-database')) spawnSync('update-desktop-database', [dirname(desktopFile())], { stdio: 'ignore' });
+  return 'added Clauto to your app launcher';
+}
+
+/** An .ico holding one PNG image (supported since Windows Vista). */
+export function pngToIco(png: Buffer, size: number): Buffer {
+  const h = Buffer.alloc(22);
+  h.writeUInt16LE(1, 2); // type: icon
+  h.writeUInt16LE(1, 4); // one image
+  h.writeUInt8(size >= 256 ? 0 : size, 6);
+  h.writeUInt8(size >= 256 ? 0 : size, 7);
+  h.writeUInt16LE(1, 10); // planes
+  h.writeUInt16LE(32, 12); // bits per pixel
+  h.writeUInt32LE(png.length, 14);
+  h.writeUInt32LE(22, 18); // image offset
+  return Buffer.concat([h, png]);
+}
+
+/** An .icns holding one 512×512 PNG ('ic09'). */
+export function pngToIcns(png: Buffer): Buffer {
+  const h = Buffer.alloc(16);
+  h.write('icns', 0, 'ascii');
+  h.writeUInt32BE(16 + png.length, 4);
+  h.write('ic09', 8, 'ascii');
+  h.writeUInt32BE(8 + png.length, 12);
+  return Buffer.concat([h, png]);
+}
+
+// --- the `clauto` command -------------------------------------------------
+
 function linkBin(): string {
+  if (isWin) {
+    // Windows: a .cmd shim in ~/.local/bin (the same folder Claude Code's installer uses)
+    mkdirSync(binDir(), { recursive: true });
+    writeFileSync(binLink(), `@"${join(repoRoot(), 'bin/clauto.cmd')}" %*\r\n`);
+    return `added the clauto command: ${binLink()}`;
+  }
   const target = join(repoRoot(), 'bin/clauto');
   const link = binLink();
   mkdirSync(dirname(link), { recursive: true });
@@ -192,17 +342,36 @@ export async function install(o: InstallOptions): Promise<void> {
   ok('web UI built');
 
   ok(linkBin());
-  const onPath = (process.env.PATH ?? '').split(delimiter).includes(dirname(binLink()));
-  if (!onPath) warn(`${dirname(binLink())} is not on your PATH; add it to your shell profile to use \`clauto\` anywhere`);
+  const onPath = (process.env.PATH ?? '').split(delimiter).some((d) => d.replace(/[\\/]+$/, '').toLowerCase() === binDir().toLowerCase());
+  if (!onPath) {
+    if (isWin) {
+      try {
+        addToUserPath(binDir());
+        ok(`added ${binDir()} to your PATH (open a new terminal to use \`clauto\`)`);
+      } catch {
+        warn(`${binDir()} is not on your PATH; add it to use \`clauto\` anywhere`);
+      }
+    } else {
+      const rc = (process.env.SHELL ?? '').endsWith('zsh') ? '~/.zshrc' : (process.env.SHELL ?? '').endsWith('fish') ? null : '~/.bashrc';
+      warn(`${binDir()} is not on your PATH. To use \`clauto\` anywhere, run:`);
+      say(rc ? `      echo 'export PATH="$HOME/.local/bin:$PATH"' >> ${rc}` : '      fish_add_path ~/.local/bin');
+    }
+  }
 
-  mkdirSync(dirname(desktopFile()), { recursive: true });
-  writeFileSync(desktopFile(), desktopEntry());
-  if (has('update-desktop-database')) spawnSync('update-desktop-database', [dirname(desktopFile())], { stdio: 'ignore' });
-  ok('added Clauto to your app launcher');
+  try {
+    ok(addLauncherEntry());
+  } catch (e) {
+    warn(`could not add Clauto to your app launcher: ${(e as Error).message}`);
+  }
 
-  if (o.service) {
+  if (o.service && !serviceSupported()) {
+    warn('systemd user services are not available here, so Clauto runs on demand: `clauto open` or `clauto start`');
+    o.service = false;
+  } else if (o.service) {
     let boot = o.boot;
-    if (boot === null) boot = /^y/i.test(await ask('  ? Start Clauto on boot, even before you log in? [y/N] '));
+    // Only systemd can start before login; launchd and Windows start Clauto at login.
+    if (serviceKind() !== 'systemd') boot = false;
+    else if (boot === null) boot = /^y/i.test(await ask('  ? Start Clauto on boot, even before you log in? [y/N] '));
     for (const line of installService(o.port, false)) ok(line);
     if (boot) {
       try {
@@ -239,11 +408,15 @@ export async function install(o: InstallOptions): Promise<void> {
 export async function uninstall(purge: boolean): Promise<void> {
   if (serviceInstalled()) for (const line of uninstallService()) ok(line);
   else await stop();
-  for (const f of [binLink(), desktopFile()]) {
+  for (const f of [binLink(), desktopFile(), startMenuLink(), openScript(), winIcon()]) {
     if (existsSync(f) || isLink(f)) {
       unlinkSync(f);
       ok(`removed ${f}`);
     }
+  }
+  if (isMac && existsSync(macApp())) {
+    rmSync(macApp(), { recursive: true, force: true });
+    ok(`removed ${macApp()}`);
   }
   if (purge) {
     rmSync(dataDir(), { recursive: true, force: true });
@@ -267,7 +440,8 @@ export async function update(port: number): Promise<void> {
   const root = repoRoot();
   const run = (cmd: string, args: string[]) => {
     say(`$ ${cmd} ${args.join(' ')}`);
-    const r = spawnSync(cmd, args, { cwd: root, stdio: 'inherit' });
+    // cross-spawn: npm is npm.cmd on Windows
+    const r = crossSpawn.sync(cmd, args, { cwd: root, stdio: 'inherit' });
     if (r.status !== 0) throw new Error(`${cmd} ${args.join(' ')} failed`);
   };
   const before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
@@ -278,4 +452,18 @@ export async function update(port: number): Promise<void> {
   run('npm', ['run', 'build']);
   if (await isRunning(port)) await restart(port);
   say('Updated.');
+}
+
+/** Add a folder to the Windows user PATH (registry), keeping %VARS% in existing entries unexpanded. */
+function addToUserPath(dir: string) {
+  const ps = `$k = Get-Item 'HKCU:\\Environment'
+$p = $k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+if (($p -split ';') -notcontains $env:CLAUTO_DIR) {
+  $n = if ($p) { $p.TrimEnd(';') + ';' + $env:CLAUTO_DIR } else { $env:CLAUTO_DIR }
+  Set-ItemProperty -Path 'HKCU:\\Environment' -Name Path -Value $n -Type ExpandString
+  # tell running programs (Explorer, new terminals) that the environment changed
+  [Environment]::SetEnvironmentVariable('CLAUTO_PATH_REFRESH', '1', 'User')
+  [Environment]::SetEnvironmentVariable('CLAUTO_PATH_REFRESH', $null, 'User')
+}`;
+  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { env: { ...process.env, CLAUTO_DIR: dir }, stdio: 'ignore', windowsHide: true });
 }

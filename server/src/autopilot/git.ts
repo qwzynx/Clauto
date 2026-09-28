@@ -4,7 +4,7 @@ import { canonical } from '../paths.ts';
 
 export function git(cwd: string, args: string[], opts: { raw?: boolean } = {}): Promise<{ code: number; out: string; err: string }> {
   return new Promise((resolve) => {
-    execFile('git', args, { cwd, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+    execFile('git', args, { cwd, timeout: 60_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
       const code = error ? (typeof (error as any).code === 'number' ? (error as any).code : 1) : 0;
       const out = stdout.toString();
       resolve({ code, out: opts.raw ? out : out.trim(), err: stderr.toString().trim() });

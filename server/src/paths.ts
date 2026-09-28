@@ -23,8 +23,8 @@ export class PathGuard {
   }
 
   allows(path: string): boolean {
-    const target = canonical(path);
-    return this.roots.some((root) => target === root || target.startsWith(root.endsWith(sep) ? root : root + sep));
+    const target = fold(canonical(path));
+    return this.roots.map(fold).some((root) => target === root || target.startsWith(root.endsWith(sep) ? root : root + sep));
   }
 
   assert(path: string): string {
@@ -32,6 +32,9 @@ export class PathGuard {
     return path;
   }
 }
+
+// Windows paths are case-insensitive (C:\ vs c:\).
+const fold = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
 
 /** Resolve symlinks where possible so a link can't point the guard outside a root. */
 export function canonical(p: string): string {

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { isMac, isWin } from './platform.ts';
 import type { Hub } from './hub.ts';
 import type { Settings } from '../../shared/types.ts';
 
@@ -19,9 +20,29 @@ export class Notifier {
     this.hub.send({ type: 'toast', level, title, body });
     const enabled = kind === 'info' ? false : s[kind];
     if (!s.desktop || !enabled || process.env.CLAUTO_NO_DESKTOP) return;
-    const urgency = kind === 'blocked' || kind === 'errors' ? 'critical' : 'normal';
-    execFile('notify-send', ['-a', 'Clauto', '-u', urgency, '-i', 'dialog-information', title, body], () => {
-      // notify-send missing or no session bus: the in-app toast still went out
-    });
+    desktopNotify(title, body, kind === 'blocked' || kind === 'errors');
+  }
+}
+
+// Windows toast through PowerShell. Title and body come in through the environment, never the script text.
+const TOAST_PS = `
+$null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+$x = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+$t = $x.GetElementsByTagName('text')
+$null = $t.Item(0).AppendChild($x.CreateTextNode($env:CLAUTO_TITLE))
+$null = $t.Item(1).AppendChild($x.CreateTextNode($env:CLAUTO_BODY))
+$app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show([Windows.UI.Notifications.ToastNotification]::new($x))
+`;
+
+function desktopNotify(title: string, body: string, urgent: boolean) {
+  // A missing notifier or no desktop session is fine: the in-app toast already went out.
+  const ignore = () => {};
+  if (isMac) {
+    execFile('osascript', ['-e', 'on run argv', '-e', 'display notification (item 2 of argv) with title (item 1 of argv)', '-e', 'end run', title, body], ignore);
+  } else if (isWin) {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', TOAST_PS], { env: { ...process.env, CLAUTO_TITLE: title, CLAUTO_BODY: body }, windowsHide: true }, ignore);
+  } else {
+    execFile('notify-send', ['-a', 'Clauto', '-u', urgent ? 'critical' : 'normal', '-i', 'dialog-information', title, body], ignore);
   }
 }

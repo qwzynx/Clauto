@@ -1,4 +1,10 @@
 #!/bin/sh
 # Clauto CLI wrapper: runs the TypeScript sources directly with Node's type stripping.
-here=$(dirname "$(readlink -f "$0")")
+# Follows the ~/.local/bin symlink back to the repo (portable: no `readlink -f` on older macOS).
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+here=$(cd "$(dirname "$self")" && pwd)
 exec node "$here/../server/src/cli.ts" "$@"

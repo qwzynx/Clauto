@@ -3,7 +3,7 @@ import { getCookie, setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { networkInterfaces } from 'node:os';
+import { homedir, networkInterfaces } from 'node:os';
 import { join, resolve, dirname, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Db, DEFAULT_PROJECT, dataDir } from './db.ts';
@@ -23,7 +23,7 @@ import { isRepo } from './autopilot/git.ts';
 import { providers } from './providers/index.ts';
 import { syncAgyRules, agyRulesFor, agySettingsFile } from './providers/agy-rules.ts';
 import { computeStats } from './stats.ts';
-import { setStartOnBoot, serviceInstalled } from './service.ts';
+import { setStartOnBoot, serviceInstalled, serviceInfo } from './service.ts';
 import type {
   AppState,
   BoardEvent,
@@ -186,6 +186,7 @@ export function createApp(opts: { db?: Db } = {}) {
     );
     return c.json({
       serviceInstalled: serviceInstalled(),
+      service: serviceInfo(),
       dataDir: dataDir(),
       addresses,
       port: Number(new URL(c.req.url).port || 80),
@@ -437,7 +438,7 @@ function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {
   const cfg: ProjectConfig = { ...DEFAULT_PROJECT, ...pick(input) };
   cfg.name = String(cfg.name || '').trim() || 'Untitled project';
   for (const k of ['dir', 'kanbanPath'] as const) {
-    const v = String(cfg[k] || '').trim().replace(/^~(?=\/|$)/, process.env.HOME ?? '~');
+    const v = String(cfg[k] || '').trim().replace(/^~(?=[\\/]|$)/, homedir());
     if (v && !isAbsolute(v)) throw new Error(`${k === 'dir' ? 'Project folder' : 'Kanban path'} must be an absolute path`);
     cfg[k] = v ? resolve(v) : '';
   }

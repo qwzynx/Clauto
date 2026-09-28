@@ -10,6 +10,7 @@ import type { Hub } from '../hub.ts';
 import type { Notifier } from '../notify.ts';
 import type { PathGuard } from '../paths.ts';
 import { resolveBoardFile } from '../paths.ts';
+import { killTree } from '../platform.ts';
 import type { BoardEvent, CardView, Choice, Estimate, Project, Settings } from '../../../shared/types.ts';
 import * as g from './git.ts';
 
@@ -114,13 +115,14 @@ export function taskInstructions(p: Project, choice: Choice): string {
 export function runTests(dir: string, cmd: string, signal?: AbortSignal): Promise<{ ok: boolean; skipped: boolean; output: string }> {
   if (!cmd.trim()) return Promise.resolve({ ok: true, skipped: true, output: '' });
   return new Promise((resolve) => {
-    const child = spawn('sh', ['-c', cmd], { cwd: dir, env: { ...process.env, CI: '1', CLAUTO: '1' } });
+    // shell: /bin/sh on Linux and macOS, cmd.exe on Windows
+    const child = spawn(cmd, { shell: true, cwd: dir, env: { ...process.env, CI: '1', CLAUTO: '1' }, windowsHide: true });
     let out = '';
     const add = (d: Buffer) => (out = (out + d.toString()).slice(-20_000));
     child.stdout.on('data', add);
     child.stderr.on('data', add);
-    const timer = setTimeout(() => child.kill('SIGKILL'), 20 * 60_000);
-    const abort = () => child.kill('SIGTERM');
+    const timer = setTimeout(() => killTree(child, 'SIGKILL'), 20 * 60_000);
+    const abort = () => killTree(child);
     signal?.addEventListener('abort', abort, { once: true });
     child.on('error', (e) => (out += `\n${e.message}`));
     child.on('close', (code) => {

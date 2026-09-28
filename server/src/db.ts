@@ -4,8 +4,15 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Project, ProjectConfig, Settings } from '../../shared/types.ts';
 
+/** ~/.local/share/clauto on Linux, ~/Library/Application Support/Clauto on macOS, %LOCALAPPDATA%\Clauto on Windows. */
+export function defaultDataDir(): string {
+  if (process.platform === 'darwin') return join(homedir(), 'Library/Application Support/Clauto');
+  if (process.platform === 'win32') return join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData/Local'), 'Clauto');
+  return join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local/share'), 'clauto');
+}
+
 export function dataDir(): string {
-  const dir = process.env.CLAUTO_DATA_DIR ?? join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local/share'), 'clauto');
+  const dir = process.env.CLAUTO_DATA_DIR ?? defaultDataDir();
   mkdirSync(dir, { recursive: true });
   return dir;
 }

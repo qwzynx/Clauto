@@ -5,30 +5,48 @@ Usage-aware prompting and an Obsidian Kanban autopilot for **Claude Code** and *
 1. **Prompt mode.** Type a prompt and see what it will cost before you send it, as a range (`~2–4% of 5h window`). A dial with Low / Balanced / Max picks the model and effort, or you choose them yourself. Your prompt is sent exactly as written. The only addition is a short "work economically" note on Low, appended after it. After each run, Clauto compares actual usage with the estimate and uses the difference to improve future estimates.
 2. **Autopilot.** Clauto takes the top card of *This week* on each project's board and moves it **This week → Doing → Testing**, or to **Blocked** with the reason written on the card. It stays within a budget per 5-hour window and a weekly cap.
 
-Everything runs locally: one Node process, one SQLite file, and the `claude` / `agy` CLIs you already use.
+Everything runs locally: one Node process, one SQLite file, and the `claude` / `agy` CLIs you already use. It works on Linux, macOS and Windows.
 
 ## Requirements
 
 - Node ≥ 24.12 (the TypeScript server runs directly with Node's type stripping, with no build step)
 - `claude` (Claude Code) and/or `agy` (Antigravity CLI) on your `PATH`, already logged in
-- git, and `notify-send` for desktop notifications
+- git
 
 ## Install
+
+**Linux and macOS**
 
 ```sh
 git clone https://github.com/qwzynx/Clauto.git && cd Clauto
 ./install.sh
 ```
 
+**Windows** (PowerShell or Command Prompt)
+
+```bat
+git clone https://github.com/qwzynx/Clauto.git && cd Clauto
+install.cmd
+```
+
+No Node yet? `brew install node` on macOS, `winget install OpenJS.NodeJS.LTS` on Windows. The installer tells you what's missing.
+
 That's it. The installer:
 - checks Node, installs dependencies and builds the UI
-- links a `clauto` command into `~/.local/bin`
-- adds **Clauto** to your app launcher
-- installs a systemd user service, so Clauto runs 24/7, restarts if it crashes and starts at login
-- asks whether to also start on boot (before login), and for a PIN for phones on your LAN
+- adds a `clauto` command in `~/.local/bin` (on Windows it also puts that folder on your `PATH`)
+- adds **Clauto** to your app launcher: the app menu on Linux, `~/Applications` (Spotlight, Launchpad) on macOS, the Start menu on Windows
+- sets up a background service, so Clauto runs 24/7, restarts if it crashes and starts when you log in:
+
+  | OS | Service |
+  | --- | --- |
+  | Linux | systemd user service; optionally also starts on boot, before login |
+  | macOS | launchd agent (`~/Library/LaunchAgents/com.clauto.server.plist`) |
+  | Windows | hidden launcher in your Startup folder that keeps the server running |
+
+- asks for a PIN for phones on your LAN (and on Linux, whether to start on boot)
 - opens the app
 
-Flags: `--boot` / `--no-boot` skip the question, `--no-service` starts Clauto only on demand, and `--port 4711` picks the port.
+Flags: `--boot` / `--no-boot` skip the start-on-boot question (Linux), `--no-service` starts Clauto only on demand, and `--port 4711` picks the port. Pass them to `install.cmd` the same way on Windows.
 
 ## Everyday use
 
@@ -42,7 +60,7 @@ Flags: `--boot` / `--no-boot` skip the question, `--no-service` starts Clauto on
 | `clauto update` | `git pull`, reinstall, rebuild and restart |
 | `clauto uninstall [--purge]` | remove the service, command and launcher entry (`--purge` also deletes your data) |
 
-In Chromium/Chrome, `clauto open` opens Clauto as its own app window. Closing that window doesn't stop anything, because the background service does the work.
+With Chrome, Edge, Brave or Chromium installed, `clauto open` opens Clauto as its own app window; otherwise it opens in your default browser. Closing that window doesn't stop anything, because the background service does the work.
 
 ### Phone access
 
@@ -73,7 +91,7 @@ Projects are an ordered list, and autopilot goes through them by priority (drag 
   - A branch `clauto/<id>-<slug>` is created from the base branch.
   - The card moves to Doing.
   - The AI runs headless with the project's allowlist.
-  - The test command runs. If it fails, the AI gets one fix attempt in the same session.
+  - The test command runs (through `sh`, or `cmd.exe` on Windows). If it fails, the AI gets one fix attempt in the same session.
   - Changes are committed on the branch and the base branch is checked out again.
   - The card moves to **Testing** (or **Done** if *auto-Done* is on and tests pass).
 - **Blocked:** a card goes to Blocked when the AI asks a question, fails twice, or needs a permission you haven't allowed. Clauto writes why on the card and commits any partial work to the task branch. Answer on the card and drag it back to This week to retry it as a new round.
@@ -108,12 +126,20 @@ Estimates start from built-in priors. After 10 runs they switch to a regression 
 
 ## Data
 
-All state is in `~/.local/share/clauto/clauto.db`: settings, projects, runs, tasks, board history and usage snapshots. Nothing leaves the machine except what the CLIs themselves send.
+All state is in one SQLite file, `clauto.db`: settings, projects, runs, tasks, board history and usage snapshots. Nothing leaves the machine except what the CLIs themselves send.
+
+| OS | Data folder |
+| --- | --- |
+| Linux | `~/.local/share/clauto` |
+| macOS | `~/Library/Application Support/Clauto` |
+| Windows | `%LOCALAPPDATA%\Clauto` |
+
+Desktop notifications use `notify-send` on Linux, Notification Center on macOS and toast notifications on Windows. On macOS and Windows the server log is `clauto.log` in the data folder (`clauto logs` shows it on every OS).
 
 ## Development
 
 ```sh
-npm run dev       # API on :4711 (data in .clauto-dev/) + Vite UI on :5173
+npm run dev       # API on :4711 (data in .clauto-dev/) + Vite UI on :5173 (Linux/macOS)
 npm test          # server unit + end-to-end tests (fake CLI, temp git repos and boards)
 npm run check     # tsc + svelte-check
 ```

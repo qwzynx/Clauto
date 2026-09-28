@@ -4,14 +4,16 @@
   "type": "module",
   "scripts": {
     "dev": "CLAUTO_DATA_DIR=../.clauto-dev node --watch src/cli.ts serve --port 4711",
-    "test": "node --test --test-concurrency=1 'test/**/*.test.ts'",
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.ts\"",
     "check": "tsc -p ."
   },
   "dependencies": {
     "@hono/node-server": "^2.1.1",
+    "cross-spawn": "^7.0.6",
     "hono": "^4.13.9"
   },
   "devDependencies": {
+    "@types/cross-spawn": "^6.0.6",
     "@types/node": "^26.0.0",
     "typescript": "^5.9.0"
   }
