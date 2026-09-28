@@ -35,8 +35,8 @@
 
 <div class="flex flex-wrap items-end gap-3">
   <div class="mr-auto">
-    <h1 class="text-xl font-semibold tracking-tight">Board history</h1>
-    <p class="mt-0.5 text-sm text-ink-2">Every card move, by you or by Clauto.</p>
+    <h1 class="page-title">Board history</h1>
+    <p class="mt-1 text-sm text-ink-2">Every card move, by you or by Clauto.</p>
   </div>
 </div>
 
@@ -61,12 +61,12 @@
   {:else if !groups.length}
     <p class="card p-8 text-center text-sm text-ink-3">No card moves match.</p>
   {/if}
-  {#each groups as g}
-    <section>
-      <div class="label mb-2">{g.day}</div>
-      <div class="card divide-y divide-line">
+  {#each groups as g, gi}
+    <section class="rise" style="--i: {Math.min(gi, 8)}">
+      <div class="label mb-2 px-1">{g.day}</div>
+      <div class="card divide-y divide-line overflow-hidden">
         {#each g.items as e (e.id)}
-          <div class="p-4"><EventRow event={e} /></div>
+          <div class="p-4 transition-colors hover:bg-surface-2/50"><EventRow event={e} /></div>
         {/each}
       </div>
     </section>

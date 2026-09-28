@@ -34,13 +34,13 @@
   const dayLabel = (s: string) => new Date(s + 'T12:00').toLocaleDateString([], { weekday: 'narrow' });
 </script>
 
-<section class="card p-4 sm:p-5">
+<section class="card h-full p-4 sm:p-5">
   <header class="flex items-baseline justify-between">
-    <h3 class="text-[15px] font-semibold">Cards moved by Clauto</h3>
+    <h3 class="card-title">Cards moved by Clauto</h3>
     <span class="text-xs text-ink-3">last 14 days</span>
   </header>
   <div class="mt-2 flex gap-4 text-xs text-ink-2">
-    {#each KEYS as k}<span class="flex items-center gap-1.5"><span class="h-2 w-2 rounded-sm" style="background: {k.color}"></span>{k.label}</span>{/each}
+    {#each KEYS as k}<span class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-[4px]" style="background: {k.color}"></span>{k.label}</span>{/each}
   </div>
   {#if !any}
     <p class="flex h-[220px] items-center justify-center text-sm text-ink-3">No cards moved yet.</p>
@@ -64,6 +64,8 @@
               rx={j === ss.length - 1 ? Math.min(4, barW / 2) : 0}
               fill={s.color}
               opacity={hover === null || hover === i ? 1 : 0.45}
+              class="bar"
+              style="animation-delay: {i * 40}ms"
             />
           {/each}
           <text x={cx} y={height - 8} text-anchor="middle" style="font-size: 10.5px; fill: var(--ink-3)">{dayLabel(d.day)}</text>
@@ -80,3 +82,12 @@
     </div>
   {/if}
 </section>
+
+<style>
+  .bar {
+    transform-box: fill-box;
+    transform-origin: bottom;
+    animation: grow-up 0.7s var(--ease-out) backwards;
+    transition: opacity 0.2s;
+  }
+</style>

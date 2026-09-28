@@ -13,12 +13,12 @@
     aria-checked={checked}
     aria-label={label}
     {disabled}
-    class="relative mt-0.5 h-6 w-10 shrink-0 rounded-full transition-colors {checked ? 'bg-accent' : 'bg-surface-3'}"
+    class="relative mt-0.5 h-6 w-10 shrink-0 rounded-full shadow-inner transition-colors duration-300 {checked ? 'bg-accent' : 'bg-surface-3'}"
     onclick={() => {
       checked = !checked;
       onchange?.(checked);
     }}
   >
-    <span class="absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-surface shadow transition-transform {checked ? 'translate-x-4' : ''}"></span>
+    <span class="absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-surface shadow-md transition-transform duration-300 ease-[var(--ease-spring)] {checked ? 'translate-x-4' : ''}"></span>
   </button>
 </label>

@@ -3,6 +3,7 @@
   import { linear } from './scale.ts';
   import { pct, dateTime } from '../lib/format.ts';
   import Icon from '../components/Icon.svelte';
+  import Segmented from '../components/Segmented.svelte';
 
   let { points, settings }: { points: Stats['usageSeries']; settings: Settings } = $props();
 
@@ -27,6 +28,7 @@
     for (let i = 1; i < pts.length; i++) d += ` H ${x(pts[i].t)} V ${y(pts[i][kind]!)}`;
     return d + ` H ${x(t1)}`;
   });
+  const area = $derived(path ? `${path} V ${y(0)} H ${x(shown[0].t)} Z` : '');
   const last = $derived(shown.at(-1));
 
   // As many ticks as fit (~64px apart), on round hours or days.
@@ -59,15 +61,11 @@
   const valueAt = (t: number) => [...shown].reverse().find((p) => p.t <= t)?.[kind] ?? null;
 </script>
 
-<section class="card p-4 sm:p-5">
+<section class="card h-full p-4 sm:p-5">
   <header class="flex flex-wrap items-center gap-2">
-    <h3 class="mr-auto text-[15px] font-semibold">Usage over time</h3>
-    <div class="inline-flex rounded-full border border-line bg-surface-2 p-0.5 text-xs">
-      {#each [['window', '5-hour window'], ['week', 'Week']] as [k, l]}
-        <button class="h-7 rounded-full px-3 font-medium {kind === k ? 'bg-surface text-ink shadow-sm' : 'text-ink-3'}" onclick={() => (kind = k as 'window' | 'week')}>{l}</button>
-      {/each}
-    </div>
-    <button class="btn btn-ghost h-8 px-2" onclick={() => (table = !table)} aria-pressed={table} title="Table view"><Icon name="table" size={16} /></button>
+    <h3 class="card-title mr-auto">Usage over time</h3>
+    <Segmented label="Usage period" options={[['window', '5-hour'], ['week', 'Week']] as const} bind:value={kind} />
+    <button class="btn btn-ghost h-8 w-8 rounded-full px-0 {table ? 'bg-surface-2' : ''}" onclick={() => (table = !table)} aria-pressed={table} title="Table view"><Icon name="table" size={16} /></button>
   </header>
 
   {#if !shown.length}
@@ -96,7 +94,16 @@
         <!-- limit line -->
         <line x1={m.left} x2={width - m.right} y1={y(limit)} y2={y(limit)} stroke="var(--ink-2)" stroke-dasharray="4 4" stroke-width="1" />
         <text x={width - m.right + 6} y={y(limit)} dominant-baseline="middle" style="font-size: 10.5px; fill: var(--ink-2)">{kind === 'window' ? 'budget' : 'cap'} {limit}%</text>
-        <path d={path} fill="none" stroke="var(--series-1)" stroke-width="2" stroke-linejoin="round" />
+        <defs>
+          <linearGradient id="usage-area" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" style="stop-color: var(--series-1); stop-opacity: 0.28" />
+            <stop offset="100%" style="stop-color: var(--series-1); stop-opacity: 0" />
+          </linearGradient>
+        </defs>
+        {#key kind}
+          <path d={area} fill="url(#usage-area)" style="animation: fade-in 0.8s 0.3s var(--ease-out) both" />
+          <path d={path} fill="none" stroke="var(--series-1)" stroke-width="2.25" stroke-linejoin="round" pathLength="1" stroke-dasharray="1" style="animation: draw 1.1s var(--ease-out) both" />
+        {/key}
         {#if last}
           <text x={width - m.right + 6} y={y(last[kind]!) + (Math.abs(y(last[kind]!) - y(limit)) < 12 ? 12 : 0)} dominant-baseline="middle" style="font-size: 11px; font-weight: 600; fill: var(--ink)">{pct(last[kind])}</text>
         {/if}

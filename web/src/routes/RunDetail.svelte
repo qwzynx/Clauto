@@ -23,7 +23,7 @@
 {#if error}
   <p class="mt-4 text-critical">{error}</p>
 {:else if run}
-  <h1 class="mt-2 text-xl font-semibold tracking-tight">Run #{run.id}</h1>
+  <h1 class="mt-2 page-title">Run #{run.id}</h1>
   <div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
     {#each [['Model', run.model], ['Effort', run.effort], ['Used', `${pct(run.actualWindow, 2)} of 5h`], ['Estimated', run.estimate?.window ? range(run.estimate.window.lo, run.estimate.window.hi) : '–']] as [k, v]}
       <div class="card p-3"><div class="label">{k}</div><div class="tabular mt-1 text-sm font-medium">{v}</div></div>

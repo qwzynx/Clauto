@@ -27,6 +27,11 @@
   const current = $derived(ap.current && ap.current.taskId ? ap.current : null);
   const currentProject = $derived(current ? appState.projects.find((p) => p.id === current.projectId) : null);
 
+  const orb = $derived(
+    { off: 'var(--neutral)', idle: 'var(--good)', waiting: 'var(--warning)', working: 'var(--good)', pausing: 'var(--serious)' }[ap.mode],
+  );
+  const live = $derived(ap.mode === 'working' || ap.mode === 'pausing');
+
   const headline = $derived(
     {
       off: 'Off',
@@ -38,27 +43,41 @@
   );
 </script>
 
-<section class="card relative flex flex-col overflow-hidden p-5">
-  {#if ap.mode === 'working' || ap.mode === 'pausing'}
-    <div class="absolute inset-x-0 top-0 h-0.5 overflow-hidden bg-surface-3">
-      <div class="h-full w-1/3 animate-[slide_1.6s_ease-in-out_infinite] bg-good"></div>
+<section class="card relative flex h-full flex-col overflow-hidden p-5">
+  {#if live}
+    <div class="absolute inset-x-0 top-0 h-[3px] overflow-hidden bg-surface-3">
+      <div class="h-full w-1/3 animate-[slide_1.6s_ease-in-out_infinite] rounded-full bg-good"></div>
     </div>
   {/if}
   <header class="flex items-center justify-between">
-    <h2 class="flex items-center gap-2 text-[15px] font-semibold"><Icon name="board" size={17} /> Autopilot</h2>
-    <a href="#/projects" class="text-xs text-ink-3 hover:text-ink">{enabledProjects.length} project{enabledProjects.length === 1 ? '' : 's'} →</a>
+    <h2 class="card-title"><span class="badge-icon" style="--tint: var(--series-2)"><Icon name="board" size={16} /></span> Autopilot</h2>
+    <a href="#/projects" class="group flex items-center gap-1 rounded-full border border-line bg-surface-2/60 px-2.5 py-1 text-xs text-ink-2 transition-colors hover:text-ink">
+      {enabledProjects.length} project{enabledProjects.length === 1 ? '' : 's'}
+      <span class="transition-transform group-hover:translate-x-0.5"><Icon name="chevron" size={12} /></span>
+    </a>
   </header>
 
-  <div class="mt-4 flex items-baseline gap-3">
-    <span class="text-[26px] font-semibold tracking-tight">{headline}</span>
-    {#if ap.nextWakeAt && (ap.mode === 'waiting' || ap.mode === 'idle')}
-      <span class="tabular text-sm text-ink-3">next check in {countdown(ap.nextWakeAt, app.now)}</span>
-    {/if}
+  <div class="mt-5 flex items-center gap-4">
+    <span class="relative flex h-12 w-12 shrink-0 items-center justify-center" aria-hidden="true">
+      {#if ap.mode !== 'off'}
+        <span class="absolute inset-0 rounded-full" style="background: {orb}; animation: breathe {live ? '1.6s' : '3.2s'} ease-in-out infinite"></span>
+      {/if}
+      <span class="absolute inset-1.5 rounded-full opacity-25" style="background: {orb}"></span>
+      <span class="relative h-4 w-4 rounded-full shadow-[0_0_12px_currentColor]" style="background: {orb}; color: {orb}"></span>
+    </span>
+    <div class="min-w-0">
+      <div class="flex flex-wrap items-baseline gap-x-3">
+        <span class="text-[28px] leading-tight font-semibold tracking-tight">{headline}</span>
+        {#if ap.nextWakeAt && (ap.mode === 'waiting' || ap.mode === 'idle')}
+          <span class="tabular text-sm text-ink-3">next check in {countdown(ap.nextWakeAt, app.now)}</span>
+        {/if}
+      </div>
+      <p class="min-h-5 text-[13px] text-ink-2">{ap.reason}</p>
+    </div>
   </div>
-  <p class="mt-1 min-h-5 text-[13px] text-ink-2">{ap.reason}</p>
 
   {#if current}
-    <div class="mt-3 rounded-xl border border-line bg-surface-2 p-3">
+    <div class="mt-4 rounded-2xl border border-line bg-surface-2 p-3.5">
       <div class="label">{currentProject?.name ?? 'Task'} · {current.step}</div>
       <div class="mt-1 truncate text-sm font-medium" title={current.title}>{current.title}</div>
       <div class="tabular mt-0.5 text-xs text-ink-3">running for {elapsed(current.startedAt, app.now)}</div>
@@ -69,7 +88,7 @@
     <ul class="mt-3 space-y-2">
       {#each enabledProjects.slice(0, 3) as p}
         {@const b = appState.boards.find((x) => x.projectId === p.id)}
-        <li class="rounded-xl border border-line px-3 py-2.5">
+        <li class="rounded-2xl border border-line bg-surface-2/40 px-3.5 py-2.5 transition-colors hover:border-line-strong">
           <div class="flex items-center gap-2 text-[13px]">
             <a href="#/projects/{p.id}" class="truncate font-medium hover:underline">{p.name}</a>
             {#if b?.error}<span class="ml-auto text-xs text-critical">{b.error}</span>{/if}

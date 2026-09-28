@@ -107,7 +107,7 @@
 
 <a href="#/projects" class="inline-flex items-center gap-1 text-sm text-ink-2 hover:text-ink"><Icon name="chevron" size={14} class="rotate-180" /> Projects</a>
 <div class="mt-2 flex flex-wrap items-center gap-3">
-  <h1 class="mr-auto text-xl font-semibold tracking-tight">{id === null ? 'New project' : form.name || 'Project'}</h1>
+  <h1 class="mr-auto page-title">{id === null ? 'New project' : form.name || 'Project'}</h1>
   {#if project}
     <button type="button" class="btn" onclick={() => (reviewing = true)}>
       <Icon name="branch" size={16} /> Review &amp; push

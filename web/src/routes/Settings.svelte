@@ -83,7 +83,7 @@
 
 <div class="flex flex-wrap items-end gap-3">
   <div class="mr-auto">
-    <h1 class="text-xl font-semibold tracking-tight">Settings</h1>
+    <h1 class="page-title">Settings</h1>
     <p class="mt-0.5 text-sm text-ink-2">Stored locally in {system?.dataDir ?? '~/.local/share/clauto'}.</p>
   </div>
 </div>

@@ -1,5 +1,8 @@
 <script lang="ts">
   import type { PresetId } from '../../../shared/types.ts';
+  import { Tween } from 'svelte/motion';
+  import { cubicOut } from 'svelte/easing';
+  import Segmented from './Segmented.svelte';
 
   let {
     value = $bindable(0.5),
@@ -36,10 +39,16 @@
   );
 
   const preset = $derived(value < 0.34 ? 'low' : value < 0.67 ? 'balanced' : 'max');
-  const knob = $derived(pt(value));
 
   let svg: SVGSVGElement;
   let dragging = $state(false);
+  // What's drawn: glides along the arc to preset clicks and key presses, follows a drag exactly.
+  const shown = new Tween(value, { duration: 450, easing: cubicOut });
+  $effect(() => {
+    shown.set(value, { duration: dragging ? 0 : 450 });
+  });
+  const knob = $derived(pt(shown.current));
+
   let box: DOMRect | null = null;
   let pending: { x: number; y: number } | null = null;
   let frame = 0;
@@ -129,18 +138,24 @@
     onpointercancel={up}
     onkeydown={key}
   >
+    <defs>
+      <linearGradient id="dial-fill" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0%" style="stop-color: var(--ink-3)" />
+        <stop offset="100%" style="stop-color: var(--ink)" />
+      </linearGradient>
+    </defs>
     <!-- track -->
     <path d={track} fill="none" stroke="var(--surface-3)" stroke-width={stroke} stroke-linecap="round" />
     <!-- fill: same path, revealed by a dash; pathLength makes the dash the value itself -->
     <path
       d={track}
       fill="none"
-      stroke="var(--ink)"
+      stroke="url(#dial-fill)"
       stroke-width={stroke}
       stroke-linecap="round"
       pathLength="1"
-      stroke-dasharray="{value} 2"
-      visibility={value > 0.005 ? 'visible' : 'hidden'}
+      stroke-dasharray="{shown.current} 2"
+      visibility={shown.current > 0.005 ? 'visible' : 'hidden'}
     />
     <!-- detents -->
     {#each detents as p (p.id)}
@@ -164,15 +179,8 @@
     <text x={cx} y={cy - r * 0.34 + 18} text-anchor="middle" pointer-events="none" style="font-size: 11.5px; fill: var(--ink-3)">{sub}</text>
   </svg>
 
-  <div class="mt-1 inline-flex rounded-full border border-line bg-surface-2 p-0.5" role="group" aria-label="Usage presets">
-    {#each PRESETS as p}
-      <button
-        type="button"
-        class="h-7 rounded-full px-3 text-xs font-medium transition-colors {preset === p.id ? 'bg-surface text-ink shadow-sm' : 'text-ink-3 hover:text-ink'}"
-        aria-pressed={preset === p.id}
-        onclick={() => (value = p.at)}>{p.label}</button
-      >
-    {/each}
+  <div class="mt-1">
+    <Segmented label="Usage presets" options={PRESETS.map((p) => [p.id, p.label] as const)} value={preset} onchange={(id) => (value = PRESETS.find((p) => p.id === id)!.at)} />
   </div>
 </div>
 

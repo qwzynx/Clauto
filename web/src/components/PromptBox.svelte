@@ -113,11 +113,11 @@
   }
 </script>
 
-<section class="card p-4 sm:p-5">
+<section class="card h-full p-4 sm:p-5">
   <div class="flex flex-col gap-5 lg:flex-row">
     <div class="flex min-w-0 flex-1 flex-col">
       <div class="flex flex-wrap items-center gap-2">
-        <h2 class="mr-auto text-[15px] font-semibold">Prompt</h2>
+        <h2 class="card-title mr-auto"><span class="badge-icon" style="--tint: var(--series-1)"><Icon name="sparkle" size={16} /></span> Prompt</h2>
         {#if followUp}
           <span class="chip" aria-pressed="true">Follow-up to run #{followUp} <button onclick={() => (followUp = null)} aria-label="Cancel follow-up"><Icon name="close" size={13} /></button></span>
         {/if}
@@ -129,15 +129,15 @@
         oninput={autosize}
         onkeydown={onKey}
         placeholder="Ask Claude anything. It's sent exactly as you write it."
-        class="mt-3 min-h-24 w-full resize-none rounded-xl border border-line bg-surface-2/60 p-3.5 text-[15px] leading-relaxed outline-none placeholder:text-ink-3 focus:border-line-strong focus:bg-surface"
+        class="mt-4 min-h-24 w-full resize-none rounded-2xl border border-line bg-surface-2/60 p-4 text-[15px] leading-relaxed transition-[border-color,background-color,box-shadow] duration-200 outline-none placeholder:text-ink-3 hover:border-line-strong focus:border-series-1/60 focus:bg-surface focus:shadow-[0_0_0_4px_color-mix(in_srgb,var(--series-1)_14%,transparent)]"
         rows="4"
       ></textarea>
       <div class="mt-3">
         <EstimateBar estimate={done ? (done.estimate ?? est?.estimate ?? null) : (est?.estimate ?? null)} {usage} actual={done ? done.actualWindow : null} />
       </div>
       <div class="mt-4 flex flex-wrap items-center gap-2">
-        <button class="btn btn-primary" onclick={send} disabled={!prompt.trim() || sending || running}>
-          <Icon name="send" size={16} /> Send <kbd class="ml-1 hidden rounded bg-white/15 px-1 font-mono text-[10px] sm:inline">⌘↵</kbd>
+        <button class="btn btn-primary group h-10 rounded-full px-5" onclick={send} disabled={!prompt.trim() || sending || running}>
+          <span class="transition-transform duration-300 ease-[var(--ease-spring)] group-hover:translate-x-0.5"><Icon name="send" size={16} /></span> Send <kbd class="ml-1 hidden rounded bg-white/15 px-1 font-mono text-[10px] sm:inline">⌘↵</kbd>
         </button>
         {#if running && runId !== null}
           <button class="btn btn-danger" onclick={() => api.post(`/runs/${runId}/stop`)}><Icon name="stop" size={14} /> Stop</button>
@@ -178,7 +178,7 @@
   </div>
 
   {#if runId !== null}
-    <div class="mt-5 overflow-hidden rounded-xl border border-line">
+    <div class="rise mt-5 overflow-hidden rounded-2xl border border-line">
       <div class="flex items-center gap-2 border-b border-line bg-surface-2 px-3 py-2 text-xs">
         <span class="h-2 w-2 rounded-full {running ? 'animate-pulse bg-good' : done?.status === 'done' ? 'bg-good' : 'bg-critical'}"></span>
         <span class="font-medium">Run #{runId}</span>

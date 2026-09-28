@@ -50,15 +50,15 @@
 
 <div class="flex flex-wrap items-end gap-3">
   <div class="mr-auto">
-    <h1 class="text-xl font-semibold tracking-tight">Projects</h1>
-    <p class="mt-0.5 text-sm text-ink-2">Autopilot works through them top to bottom. Drag to change priority.</p>
+    <h1 class="page-title">Projects</h1>
+    <p class="mt-1 text-sm text-ink-2">Autopilot works through them top to bottom. Drag to change priority.</p>
   </div>
   <a href="#/projects/new" class="btn btn-primary"><Icon name="plus" size={16} /> Add project</a>
 </div>
 
 {#if !list.length}
-  <div class="card mt-5 p-10 text-center">
-    <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-surface-2"><Icon name="folder" size={22} /></div>
+  <div class="card rise mt-5 p-10 text-center">
+    <div class="badge-icon mx-auto h-14 w-14 rounded-2xl" style="--tint: var(--series-1)"><Icon name="folder" size={22} /></div>
     <h2 class="mt-3 font-semibold">No projects yet</h2>
     <p class="mx-auto mt-1 max-w-sm text-sm text-ink-2">A project is a git repository plus the Obsidian Kanban board Clauto should work from.</p>
     <a href="#/projects/new" class="btn btn-primary mt-4">Add your first project</a>
@@ -67,7 +67,8 @@
   <ol class="mt-5 space-y-2" ondragover={(e) => e.preventDefault()}>
     {#each list as p, i (p.id)}
       <li
-        class="card flex items-center gap-3 p-3 transition-all sm:p-4 {dragIndex === i ? 'opacity-40' : ''} {overIndex === i && dragIndex !== i ? 'ring-2 ring-ink/20' : ''}"
+        class="card card-hover rise flex items-center gap-3 p-3 sm:p-4 {dragIndex === i ? 'opacity-40' : ''} {overIndex === i && dragIndex !== i ? 'ring-2 ring-ink/20' : ''}"
+        style="--i: {i}"
         draggable="true"
         ondragstart={(e) => {
           dragIndex = i;
@@ -77,7 +78,7 @@
         ondragend={drop}
       >
         <span class="hidden cursor-grab text-ink-3 sm:block" title="Drag to reorder"><Icon name="grip" /></span>
-        <span class="tabular w-6 text-center text-lg font-semibold text-ink-3">{i + 1}</span>
+        <span class="tabular flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-surface-2 text-base font-semibold text-ink-2">{i + 1}</span>
         <div class="min-w-0 flex-1">
           <a href="#/projects/{p.id}" class="flex items-center gap-2 font-medium hover:underline">
             <span class="truncate" class:line-through={!p.enabled}>{p.name}</span>

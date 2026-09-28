@@ -20,14 +20,15 @@
   }
 </script>
 
-<section class="card flex flex-col p-5">
+<section class="card flex h-full flex-col p-5">
   <header class="flex items-center justify-between gap-2">
-    <h2 class="flex items-center gap-2 text-[15px] font-semibold">
-      <span class="h-2.5 w-2.5 rounded-full" style="background: {color}"></span>
-      Claude
+    <h2 class="card-title">
+      <span class="badge-icon" style="--tint: {color}"><Icon name="bolt" size={16} /></span>
+      Claude usage
     </h2>
-    <div class="flex items-center gap-2">
+    <div class="flex items-center gap-1 rounded-full border border-line bg-surface-2/60 py-0.5 pr-0.5 pl-2.5">
       {#if usage.source === 'server'}
+        <span class="relative mr-0.5 flex h-1.5 w-1.5"><span class="absolute inset-0 animate-ping rounded-full bg-good opacity-60"></span><span class="relative h-1.5 w-1.5 rounded-full bg-good"></span></span>
         <span class="text-xs text-ink-3" title="Percentages reported by Claude, updated after every run">live · {ago(usage.updatedAt, app.now)}</span>
       {:else if usage.source === 'local'}
         <a href="#/settings" class="text-xs text-ink-3 underline decoration-dotted underline-offset-2" title="Claude hasn't reported its limits yet, so Clauto counts usage itself">
@@ -36,24 +37,24 @@
       {:else}
         <span class="text-xs text-ink-3">no runs yet</span>
       {/if}
-      <button type="button" class="text-ink-3 hover:text-ink disabled:opacity-50" onclick={refresh} disabled={refreshing} aria-label="Update usage" title="Update usage (sends the cheapest possible prompt)">
+      <button type="button" class="flex h-6 w-6 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-surface-3 hover:text-ink disabled:opacity-50" onclick={refresh} disabled={refreshing} aria-label="Update usage" title="Update usage (sends the cheapest possible prompt)">
         <span class="block" class:animate-spin={refreshing}><Icon name="refresh" size={15} /></span>
       </button>
     </div>
   </header>
 
-  <div class="mt-4 flex justify-around gap-2">
+  <div class="my-auto flex justify-around gap-2 pt-5 pb-1">
     <Ring value={usage.window.usedPct} marker={settings.windowBudgetPct} markerLabel="Autopilot budget per 5h window" {color} label="5-hour window" sub={windowSub} />
     <Ring value={usage.week.usedPct} marker={settings.weeklyCapPct} markerLabel="Weekly cap" {color} label="This week" sub={weekSub} />
   </div>
 
   {#if usage.rateLimitedUntil}
-    <p class="mt-4 flex items-center gap-2 rounded-lg bg-surface-2 px-3 py-2 text-[13px]">
+    <p class="mt-4 flex items-center gap-2 rounded-xl border border-line bg-surface-2 px-3 py-2 text-[13px]">
       <span class="text-critical"><Icon name="block" size={16} /></span>
       Limit reached · resets in <span class="tabular font-medium">{countdown(usage.rateLimitedUntil, app.now)}</span>
     </p>
   {:else if usage.weeklyCapHit}
-    <p class="mt-4 flex items-center gap-2 rounded-lg bg-surface-2 px-3 py-2 text-[13px]">
+    <p class="mt-4 flex items-center gap-2 rounded-xl border border-line bg-surface-2 px-3 py-2 text-[13px]">
       <span class="text-serious"><Icon name="alert" size={16} /></span>
       {#if settings.resumeOnWeeklyReset && usage.week.resetsAt}
         Weekly cap reached · autopilot resumes in <span class="tabular font-medium">{countdown(usage.week.resetsAt, app.now)}</span>

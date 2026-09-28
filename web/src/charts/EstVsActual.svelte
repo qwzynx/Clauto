@@ -16,9 +16,9 @@
   let hover = $state<number | null>(null);
 </script>
 
-<section class="card p-4 sm:p-5">
+<section class="card h-full p-4 sm:p-5">
   <header class="flex items-baseline justify-between gap-2">
-    <h3 class="text-[15px] font-semibold">Estimated vs actual</h3>
+    <h3 class="card-title">Estimated vs actual</h3>
     {#if accuracy !== null}<span class="tabular text-xs text-ink-3">{Math.round(accuracy * 100)}% within range</span>{/if}
   </header>
   {#if points.length === 0}
@@ -36,7 +36,7 @@
         <line x1={x(0)} y1={y(0)} x2={x(top)} y2={y(top)} stroke="var(--ink-3)" stroke-dasharray="3 4" />
         {#each points as p, i}
           {#if hover === i}<line x1={x(p.lo)} x2={x(p.hi)} y1={y(p.actual)} y2={y(p.actual)} stroke="var(--series-1)" stroke-width="2" stroke-linecap="round" opacity="0.5" />{/if}
-          <circle cx={x(p.est)} cy={y(p.actual)} r={hover === i ? 6 : 4.5} fill="var(--series-1)" stroke="var(--surface)" stroke-width="2" />
+          <circle cx={x(p.est)} cy={y(p.actual)} r={hover === i ? 6 : 4.5} fill="var(--series-1)" stroke="var(--surface)" stroke-width="2" class="dot" style="animation-delay: {Math.min(i, 30) * 25}ms" />
           <!-- larger invisible hit target -->
           <circle cx={x(p.est)} cy={y(p.actual)} r="11" fill="transparent" role="presentation" onpointerenter={() => (hover = i)} onpointerleave={() => (hover = null)} />
         {/each}
@@ -52,3 +52,12 @@
     </div>
   {/if}
 </section>
+
+<style>
+  .dot {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: pop 0.45s var(--ease-spring) backwards;
+    transition: r 0.2s var(--ease-spring);
+  }
+</style>
