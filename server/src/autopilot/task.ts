@@ -46,6 +46,7 @@ export interface TaskRow {
   tests_passed: number | null;
   usage_pct: number;
   estimate: string | null;
+  commit_plan: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -59,6 +60,20 @@ export const RESULT_SCHEMA = {
     status: { type: 'string', enum: ['done', 'needs_input'] },
     summary: { type: 'string', description: 'One sentence: what changed.' },
     question: { type: 'string', description: 'Only for needs_input: what you need from the user.' },
+    commits: {
+      type: 'array',
+      description:
+        'Only for done: how to split everything you changed for this card into commits, in order. Usually one commit; use more only for independent changes (e.g. a refactor and the feature built on it).',
+      maxItems: 4,
+      items: {
+        type: 'object',
+        properties: {
+          message: { type: 'string', description: 'Imperative subject line under 72 characters, optionally a blank line and a short body. No co-author or attribution lines.' },
+          files: { type: 'array', items: { type: 'string' }, description: 'Paths relative to the repository root.' },
+        },
+        required: ['message', 'files'],
+      },
+    },
   },
   required: ['status', 'summary'],
 };
@@ -102,7 +117,8 @@ export function taskPrompt(card: CardView): string {
 export function taskInstructions(p: Project, choice: Choice): string {
   return [
     'You are running unattended for Clauto on a task from this project\'s kanban board. No human can answer questions during this run.',
-    'Work only inside this repository. Do not commit, create branches or push: Clauto commits your changes on a task branch after you finish.',
+    'Work only inside this repository. Do not commit, create branches or push: Clauto commits your changes on a task branch after you finish, as the commits you propose in "commits".',
+    'Never add yourself as an author, co-author or contributor anywhere (commit messages, files, changelogs).',
     p.testCommand.trim() ? `After you finish, Clauto runs \`${p.testCommand.trim()}\`. Make sure it passes.` : '',
     'If you cannot finish without information or a decision from the user, stop and return status "needs_input" with a clear question. Otherwise return status "done" with a one-sentence summary of what changed.',
     p.extraInstructions.trim(),
@@ -212,7 +228,8 @@ export class TaskRunner {
         return this.block(p, file, task, `Working tree has uncommitted changes (${list}). Commit or stash them, then move the card back to This week.`, false);
       }
       const base = await g.resolveBase(p.dir, p.baseBranch);
-      const branch = `clauto/${card.id}-${g.slug(card.title)}`;
+      // A retried card continues on its earlier branch (with any WIP), even if its title changed.
+      const branch = prev?.branch && (await g.branchExists(p.dir, prev.branch)) ? prev.branch : `clauto/${card.id}-${g.slug(card.title)}`;
       await g.checkoutTaskBranch(p.dir, base, branch);
       this.update(task.id, { branch, base });
       task = this.get(task.id);
@@ -337,7 +354,9 @@ export class TaskRunner {
           return this.block(p, file, this.get(task.id), `Needed permissions outside the allowlist: ${list}. Allow them in the project's settings, then move the card back to This week.`);
         }
         summary = String(structured?.summary || firstLine(r.text) || 'completed');
-        this.step(task, 'verifying', p.testCommand ? 'running tests' : 'finishing', { summary });
+        // A later run (e.g. the test fix) proposes commits for the whole card, so its plan replaces the earlier one.
+        const plan = parsePlan(structured?.commits);
+        this.step(task, 'verifying', p.testCommand ? 'running tests' : 'finishing', plan ? { summary, commit_plan: JSON.stringify(plan) } : { summary });
       }
       skipRun = false;
 
@@ -362,11 +381,14 @@ export class TaskRunner {
   private async finish(p: Project, file: string, task: TaskRow, testsPassed: boolean): Promise<Outcome> {
     this.step(task, 'committing', 'committing');
     const own = g.ownPaths(p.dir, [file]);
-    let sha: string | null = null;
+    let shas: string[] = [];
     let pushNote = '';
     try {
-      sha = await g.commitAll(p.dir, `clauto: ${task.title}\n\n${task.summary ?? ''}\n\nCard: ${task.card_id}`, own);
-      if (sha && p.allowPush && task.branch) {
+      // Earlier blocked rounds left WIP commits; fold them into this round's commits.
+      if (task.branch && task.base) await g.unwindWip(p.dir, task.base);
+      const fallback = `${g.subjectFrom(task.title)}\n\n${task.summary ?? ''}`;
+      shas = await g.commitPlan(p.dir, parsePlan(task.commit_plan) ?? [], fallback, `Card: ${task.card_id}`, own);
+      if (shas.length && p.allowPush && task.branch) {
         try {
           await g.pushBranch(p.dir, task.branch);
           pushNote = ' · pushed';
@@ -375,12 +397,18 @@ export class TaskRunner {
         }
       }
       if (task.base) await g.checkout(p.dir, task.base);
+      // A branch without any work would only clutter the review list.
+      if (task.branch && task.base && (await g.aheadCount(p.dir, task.base, task.branch)) === 0) {
+        const deleted = await g.deleteBranch(p.dir, task.branch).then(() => true, () => false);
+        if (deleted) this.update(task.id, { branch: null });
+      }
     } catch (e) {
       return this.block(p, file, task, `Git error while committing: ${oneLine((e as Error).message)}`);
     }
     const fresh = this.get(task.id);
     const to = p.autoDone && testsPassed ? 'Done' : 'Testing';
-    const change = sha ? `${task.branch}@${sha}` : 'no file changes';
+    const sha = shas.at(-1);
+    const change = sha ? `${task.branch}@${sha}${shas.length > 1 ? ` (${shas.length} commits)` : ''}` : 'no file changes';
     const tests = !p.testCommand ? '' : testsPassed ? ' · tests pass' : '';
     this.move(p, file, fresh, to, `${fresh.summary ?? 'done'} · ${fmtPct(fresh.usage_pct)} (est ${fmtRange(parseEst(fresh))}) · ${change}${tests}${pushNote}`, fresh.usage_pct);
     this.step(fresh, to === 'Done' ? 'done' : 'testing', to);
@@ -393,7 +421,7 @@ export class TaskRunner {
     if (touchGit && task.branch) {
       try {
         const own = g.ownPaths(p.dir, [file]);
-        if ((await g.dirtyFiles(p.dir, own)).length) await g.commitAll(p.dir, `clauto(wip): ${task.title}\n\nBlocked: ${reason}`, own);
+        if ((await g.dirtyFiles(p.dir, own)).length) await g.commitAll(p.dir, g.wipMessage(task.title, reason), own);
         if (task.base) await g.checkout(p.dir, task.base);
       } catch {
         // leave the repo as is; the reason below still reaches the user
@@ -409,6 +437,23 @@ export class TaskRunner {
     this.c.notifier.send('blocked', `Blocked: ${task.title}`, `${p.name} · ${reason}`);
     return 'blocked';
   }
+}
+
+/** The AI's proposed commits, if it gave a usable list. */
+export function parsePlan(raw: unknown): g.PlannedCommit[] | null {
+  let v = raw;
+  if (typeof v === 'string') {
+    try {
+      v = JSON.parse(v);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(v)) return null;
+  const plan = v
+    .filter((c) => c && typeof c.message === 'string' && c.message.trim() && Array.isArray(c.files))
+    .map((c) => ({ message: String(c.message), files: c.files.map(String) }));
+  return plan.length ? plan : null;
 }
 
 function parseEst(t: TaskRow): Estimate | null {

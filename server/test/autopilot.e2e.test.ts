@@ -342,4 +342,28 @@ test('a card the user moves back to This week is logged and runs as a new round'
   const rounds = f.db.sql.prepare('SELECT round, state FROM tasks ORDER BY id').all() as { round: number; state: string }[];
   assert.deepEqual(rounds.map((r) => `${r.round}:${r.state}`), ['1:blocked', '2:testing']);
   assert.match(fakeCalls(f.log)[1].prompt, /Choose a DB\n\n[\s\S]*⛔ Needs input[\s\S]*Use SQLite\./);
+  // The blocked round's WIP commit is folded into the finished card's single commit.
+  const branch = sh(f.repo, 'branch', '--format=%(refname:short)').split('\n').find((b) => b.startsWith('clauto/'))!;
+  assert.equal(sh(f.repo, 'rev-list', '--count', `main..${branch}`), '1');
+  assert.equal(sh(f.repo, 'diff', '--name-only', `main...${branch}`), 'partial.txt\nwork.txt');
+  assert.doesNotMatch(sh(f.repo, 'log', '--format=%B', `main..${branch}`), /wip/);
+});
+
+test('the AI splits its work into the commits it proposes, without attribution lines', async () => {
+  const f = fixture(['[split] Two parts']);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
+  stop(f);
+  const branch = sh(f.repo, 'branch', '--format=%(refname:short)').split('\n').find((b) => b.startsWith('clauto/'))!;
+  assert.deepEqual(sh(f.repo, 'log', '--reverse', '--format=%s', `main..${branch}`).split('\n'), ['Add a', 'Add b and the work log']);
+  assert.equal(sh(f.repo, 'show', '--format=', '--name-only', `${branch}~1`), 'a.txt');
+  // Files no commit claimed (work.txt) go into the last one instead of an extra commit.
+  assert.equal(sh(f.repo, 'show', '--format=', '--name-only', branch), 'b.txt\nwork.txt');
+  const bodies = sh(f.repo, 'log', '--format=%B', `main..${branch}`);
+  assert.doesNotMatch(bodies, /co-authored-by|generated with|anthropic/i);
+  assert.match(bodies, /Card: [0-9a-f]{6}/);
+  assert.match(readFileSync(f.boardFile, 'utf8'), /@[0-9a-f]+ \(2 commits\)/);
+  // Claude itself is told not to add attribution either.
+  const args: string[] = fakeCalls(f.log)[0].args;
+  assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]), { includeCoAuthoredBy: false, attribution: { commit: '', pr: '' } });
 });

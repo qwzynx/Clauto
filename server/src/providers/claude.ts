@@ -29,6 +29,8 @@ export const claude: Provider = {
   async run(opts: RunOptions): Promise<RunResult> {
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--model', opts.model, '--effort', opts.effort];
     args.push('--permission-mode', 'dontAsk');
+    // Commits and PRs are the user's: Claude never adds itself as co-author (both the old and the new setting).
+    args.push('--settings', JSON.stringify({ includeCoAuthoredBy: false, attribution: { commit: '', pr: '' } }));
     if (opts.allowedTools?.length) args.push('--allowedTools', ...opts.allowedTools);
     if (opts.disallowedTools?.length) args.push('--disallowedTools', ...opts.disallowedTools);
     if (opts.append) args.push('--append-system-prompt', opts.append);

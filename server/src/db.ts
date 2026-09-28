@@ -44,6 +44,8 @@ const MIGRATIONS: string[] = [
      id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, provider TEXT NOT NULL,
      window_pct REAL, window_resets INTEGER, week_pct REAL, week_resets INTEGER, source TEXT NOT NULL);
    CREATE INDEX usage_snapshots_ts ON usage_snapshots(provider, ts);`,
+  // How the AI proposed to split its changes into commits (JSON).
+  `ALTER TABLE tasks ADD COLUMN commit_plan TEXT;`,
 ];
 
 export const DEFAULT_SETTINGS: Settings = {

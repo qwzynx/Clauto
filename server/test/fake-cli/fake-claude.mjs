@@ -9,6 +9,8 @@
 //   [slow]         -> sleeps FAKE_SLOW_MS (default 4000) before finishing
 //   [error]        -> exits with an error result
 //   [ratelimit]    -> rejected rate limit event
+//   [split]        -> writes a.txt and b.txt and proposes two commits (one with a co-author line to strip)
+//   [needs-input] also leaves partial work in partial.txt
 // Every invocation is appended to $FAKE_LOG as JSON (argv + prompt).
 import { appendFileSync, writeFileSync, existsSync, unlinkSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -55,7 +57,10 @@ if (has('[error]')) {
 out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Write', input: { file_path: 'work.txt' } }] }, session_id: session });
 
 let structured = { status: 'done', summary: 'made the change' };
-if (has('[needs-input]')) structured = { status: 'needs_input', summary: 'unclear', question: 'Which database should I use?' };
+if (has('[needs-input]')) {
+  structured = { status: 'needs_input', summary: 'unclear', question: 'Which database should I use?' };
+  appendFileSync('partial.txt', 'started\n');
+}
 else if (has('[fail-twice]')) writeFileSync('FAIL', 'x');
 else if (has('[fail-tests]')) {
   if (prompt.includes('failed')) {
@@ -63,6 +68,14 @@ else if (has('[fail-tests]')) {
   } else writeFileSync('FAIL', 'x');
 }
 if (structured.status === 'done') appendFileSync('work.txt', `${original.split('\n')[0]}\n`);
+if (has('[split]')) {
+  writeFileSync('a.txt', 'a\n');
+  writeFileSync('b.txt', 'b\n');
+  structured.commits = [
+    { message: 'Add a', files: ['./a.txt'] },
+    { message: 'Add b and the work log\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n🤖 Generated with [Claude Code](https://claude.com/claude-code)', files: ['b.txt'] },
+  ];
+}
 
 out({ type: 'assistant', message: { content: [{ type: 'text', text: structured.summary }] }, session_id: session });
 const reset = Math.floor(Date.now() / 1000) + 3 * 3600;

@@ -74,8 +74,108 @@ export async function commitAll(dir: string, message: string, exclude: string[])
   for (const f of exclude) await git(dir, ['reset', '-q', '--', f]);
   const staged = await git(dir, ['diff', '--cached', '--quiet']);
   if (staged.code === 0) return null;
-  await ok(dir, ['commit', '-q', '-m', message]);
+  await ok(dir, ['commit', '-q', '-m', cleanMessage(message)]);
   return ok(dir, ['rev-parse', '--short', 'HEAD']);
+}
+
+export interface PlannedCommit {
+  message: string;
+  files: string[];
+}
+
+export const MAX_PLANNED_COMMITS = 4;
+
+/**
+ * Commit the working tree as the AI proposed: one commit per group of files, in order.
+ * Whatever no group claimed goes into the last commit, so a plan never adds a stray
+ * extra commit. Without a plan everything becomes one commit with `fallback`.
+ * Returns the short shas, oldest first.
+ */
+export async function commitPlan(dir: string, plan: PlannedCommit[], fallback: string, trailer: string, exclude: string[]): Promise<string[]> {
+  // Start from an empty index; only what each commit claims is staged.
+  await ok(dir, ['reset', '-q']);
+  const groups = plan.slice(0, MAX_PLANNED_COMMITS);
+  const shas: string[] = [];
+  const withTrailer = (m: string) => `${cleanMessage(m)}\n\n${trailer}`;
+  for (let i = 0; i < groups.length; i++) {
+    const dirty = await dirtyFiles(dir, exclude);
+    if (!dirty.length) break;
+    if (i === groups.length - 1) {
+      const sha = await commitAll(dir, withTrailer(groups[i].message), exclude);
+      if (sha) shas.push(sha);
+      break;
+    }
+    const wanted = groups[i].files.map(normPath).filter(Boolean);
+    const files = dirty.filter((d) => wanted.some((w) => d === w || d.startsWith(w.endsWith('/') ? w : `${w}/`)));
+    if (!files.length) continue;
+    for (let j = 0; j < files.length; j += 100) await ok(dir, ['--literal-pathspecs', 'add', '-A', '--', ...files.slice(j, j + 100)]);
+    await ok(dir, ['commit', '-q', '-m', withTrailer(groups[i].message)]);
+    shas.push(await ok(dir, ['rev-parse', '--short', 'HEAD']));
+  }
+  const rest = await commitAll(dir, withTrailer(fallback), exclude);
+  if (rest) shas.push(rest);
+  return shas;
+}
+
+function normPath(p: string): string {
+  return String(p ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+const AI_NAME = /claude|anthropic|gemini|antigravity/i;
+const isAttribution = (line: string) =>
+  /^\s*co-authored-by:/i.test(line) || (AI_NAME.test(line) && /^\s*(🤖|generated\b|signed-off-by:)/i.test(line));
+
+/**
+ * Commits are the user's own work: drop any co-author or "generated with" lines
+ * an AI may have written, and keep the subject to one short line.
+ */
+export function cleanMessage(message: string): string {
+  const lines = message
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .filter((l) => !isAttribution(l));
+  const text = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  const [subject, ...body] = text.split('\n');
+  const short = subject.length > 72 ? subject.slice(0, 72).replace(/\s+\S*$/, '') || subject.slice(0, 72) : subject;
+  return [short, ...body].join('\n').trim() || 'Update';
+}
+
+/** Card title as a commit subject. */
+export function subjectFrom(title: string): string {
+  return title.replace(/%%.*?%%/g, '').replace(/\s+/g, ' ').trim() || 'Update';
+}
+
+const WIP_PREFIX = 'clauto(wip):';
+
+export function wipMessage(title: string, reason: string): string {
+  return `${WIP_PREFIX} ${subjectFrom(title)}\n\nBlocked: ${reason}`;
+}
+
+/**
+ * Undo the work-in-progress commits a blocked round left at the tip of the branch
+ * (keeping their changes in the working tree), so the finished card lands as clean
+ * commits. Commits already on a remote are never rewritten.
+ */
+export async function unwindWip(dir: string, base: string): Promise<number> {
+  let n = 0;
+  for (;;) {
+    const subject = (await git(dir, ['log', '-1', '--format=%s'])).out;
+    if (!subject.startsWith(WIP_PREFIX)) return n;
+    if ((await git(dir, ['merge-base', '--is-ancestor', 'HEAD', base])).code === 0) return n;
+    if ((await git(dir, ['branch', '-r', '--contains', 'HEAD'])).out) return n;
+    await ok(dir, ['reset', '-q', 'HEAD~1']);
+    n++;
+  }
+}
+
+export async function aheadCount(dir: string, base: string, ref: string): Promise<number> {
+  return Number((await git(dir, ['rev-list', '--count', `${base}..${ref}`])).out) || 0;
+}
+
+export async function deleteBranch(dir: string, branch: string): Promise<void> {
+  if (!branch.startsWith('clauto/')) throw new Error(`refusing to delete non-clauto branch ${branch}`);
+  // -d, not -D: git refuses if the branch has work that isn't merged.
+  await ok(dir, ['branch', '-q', '-d', branch]);
 }
 
 export async function diffStat(dir: string, base: string): Promise<string> {

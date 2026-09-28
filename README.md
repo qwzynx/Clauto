@@ -92,12 +92,13 @@ Projects are an ordered list, and autopilot goes through them by priority (drag 
   - The card moves to Doing.
   - The AI runs headless with the project's allowlist.
   - The test command runs (through `sh`, or `cmd.exe` on Windows). If it fails, the AI gets one fix attempt in the same session.
-  - Changes are committed on the branch and the base branch is checked out again.
+  - Changes are committed on the branch, split the way the AI proposes (usually one commit, more only for independent changes). Anything it didn't assign goes into the last commit, so there are no stray extra commits. Then the base branch is checked out again.
   - The card moves to **Testing** (or **Done** if *auto-Done* is on and tests pass).
-- **Blocked:** a card goes to Blocked when the AI asks a question, fails twice, or needs a permission you haven't allowed. Clauto writes why on the card and commits any partial work to the task branch. Answer on the card and drag it back to This week to retry it as a new round.
+- **Blocked:** a card goes to Blocked when the AI asks a question, fails twice, or needs a permission you haven't allowed. Clauto writes why on the card and commits any partial work to the task branch. Answer on the card and drag it back to This week to retry it as a new round. The retry continues on the same branch, and the partial-work commit is folded into the final commits.
 - **Card notes:** every move adds one line to the card, e.g. `↳ 2026-09-27 14:02 · made the change · 3% (est 2–7%) · clauto/1b8f1a-cache-avatars@fa8792b · tests pass`.
 - **Git safety:**
   - Clauto never pushes unless you turn on *Allow pushing* for the project. Even then it only pushes `clauto/*` branches, never with force.
+  - Commits are yours: Clauto removes any `Co-Authored-By` or "Generated with" lines, and Claude runs have attribution turned off.
   - A dirty working tree puts the project on hold, with one notification, instead of blocking cards.
   - A board file that lives inside the repo is never committed as the AI's work.
 - **Controls:**
