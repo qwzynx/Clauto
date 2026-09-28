@@ -1,0 +1,243 @@
+import type { BranchChange, ChangesView, Project, ShipJob } from '../../../shared/types.ts';
+import type { Autopilot } from './loop.ts';
+import type { Ctx, TaskRow } from './task.ts';
+import { runTests, stamp } from './task.ts';
+import { isDir } from '../paths.ts';
+import * as g from './git.ts';
+
+/**
+ * The review-and-push flow for a project, which works like a pull request: list the
+ * finished clauto/* branches, then merge the chosen ones into the base branch (as a
+ * linear history, without merge commits), run the tests and push the base branch.
+ */
+export class Shipper {
+  private c: Ctx;
+  private autopilot: Autopilot;
+  private jobs = new Map<number, ShipJob>();
+
+  constructor(ctx: Ctx, autopilot: Autopilot) {
+    this.c = ctx;
+    this.autopilot = autopilot;
+  }
+
+  job(projectId: number): ShipJob | null {
+    return this.jobs.get(projectId) ?? null;
+  }
+
+  /** Finished task branches not merged yet. Read from the DB, so it's cheap enough for every state push. */
+  readyCount(projectId: number): number {
+    const r = this.c.db.sql
+      .prepare(
+        `SELECT COUNT(*) AS n FROM tasks t WHERE t.project_id = ? AND t.branch IS NOT NULL AND t.state IN ('testing', 'done')
+         AND t.round = (SELECT MAX(round) FROM tasks WHERE project_id = t.project_id AND card_id = t.card_id)`,
+      )
+      .get(projectId) as { n: number };
+    return r.n;
+  }
+
+  async changes(p: Project): Promise<ChangesView> {
+    const job = this.job(p.id);
+    const empty = (blocker: string): ChangesView => ({ base: p.baseBranch, remote: null, unpushed: [], branches: [], blocker, job });
+    if (!isDir(p.dir)) return empty('Project folder does not exist.');
+    if (!(await g.isRepo(p.dir))) return empty('Project folder is not a git repository.');
+
+    const base = await g.resolveBase(p.dir, p.baseBranch);
+    const remote = await g.pushRemote(p.dir);
+    let unpushed: ChangesView['unpushed'] = [];
+    if (remote) {
+      const tracking = `refs/remotes/${remote}/${base}`;
+      unpushed = await g.commits(p.dir, (await g.refExists(p.dir, tracking)) ? `${tracking}..${base}` : base, 50);
+    }
+
+    const tasks = this.tasksByBranch(p.id);
+    const file = this.boardFile(p);
+    const branches: (BranchChange & { order: number })[] = [];
+    for (const branch of await g.taskBranches(p.dir)) {
+      if ((await g.aheadCount(p.dir, base, branch)) === 0) continue;
+      const task = tasks.get(branch);
+      const commits = await g.commits(p.dir, `${base}..${branch}`);
+      const files = await g.changedFiles(p.dir, base, branch);
+      let lane: string | null = null;
+      if (task && file) {
+        try {
+          lane = this.c.store.card(file, task.card_id)?.lane ?? null;
+        } catch {
+          lane = null;
+        }
+      }
+      const wip = commits.some((c) => c.subject.startsWith('clauto(wip):'));
+      branches.push({
+        branch,
+        cardId: task?.card_id ?? null,
+        title: task?.title ?? branch,
+        lane,
+        taskState: task?.state ?? null,
+        summary: task?.summary ?? null,
+        testsPassed: task?.tests_passed === 1 ? true : task?.tests_passed === 0 ? false : null,
+        commits,
+        files,
+        added: files.reduce((n, f) => n + (f.added ?? 0), 0),
+        removed: files.reduce((n, f) => n + (f.removed ?? 0), 0),
+        wip,
+        ready: !!task && ['testing', 'done'].includes(task.state) && !wip && lane?.toLowerCase() !== 'blocked',
+        order: task?.created_at ?? Number.MAX_SAFE_INTEGER,
+      });
+    }
+    branches.sort((a, b) => a.order - b.order);
+    return { base, remote, unpushed, branches: branches.map(({ order: _o, ...b }) => b), blocker: await this.blocker(p), job };
+  }
+
+  /** Why the project can't be merged right now, or null. */
+  private async blocker(p: Project): Promise<string | null> {
+    if (this.job(p.id)?.state === 'running') return 'A merge is already running.';
+    if (this.autopilot.busyIn(p.id)) return 'Autopilot is working in this project. Pause it or wait for the card to finish.';
+    const prompt = this.c.db.sql.prepare("SELECT 1 FROM runs WHERE kind = 'prompt' AND project_id = ? AND status = 'running'").get(p.id);
+    if (prompt && this.c.runner.activeCount > 0) return 'A prompt is running in this project.';
+    const file = this.boardFile(p);
+    const dirty = await g.dirtyFiles(p.dir, g.ownPaths(p.dir, [file]));
+    if (dirty.length) {
+      const list = dirty.slice(0, 3).join(', ') + (dirty.length > 3 ? ` +${dirty.length - 3} more` : '');
+      return `Uncommitted changes in the repo (${list}). Commit or stash them first.`;
+    }
+    return null;
+  }
+
+  /** Validate, then merge and push in the background. Progress arrives as 'ship' events. */
+  async start(p: Project, selected: string[]): Promise<ShipJob> {
+    // Hold first, then check: autopilot can't pick up a card in between.
+    this.autopilot.hold(p.id);
+    try {
+      const view = await this.changes(p);
+      if (view.blocker) throw new Error(view.blocker);
+      const branches = view.branches.filter((b) => selected.includes(b.branch));
+      if (!branches.length && !(view.remote && view.unpushed.length)) throw new Error('Nothing to merge or push.');
+      const job: ShipJob = { projectId: p.id, state: 'running', step: 'starting', startedAt: Date.now(), merged: [], conflicts: [], pushed: false, error: null };
+      this.jobs.set(p.id, job);
+      this.emit(job);
+      void this.run(p, view, branches, job).finally(() => this.autopilot.release(p.id));
+      return job;
+    } catch (e) {
+      this.autopilot.release(p.id);
+      throw e;
+    }
+  }
+
+  private async run(p: Project, view: ChangesView, branches: BranchChange[], job: ShipJob) {
+    const dir = p.dir;
+    const { base, remote } = view;
+    const step = (s: string) => {
+      job.step = s;
+      this.emit(job);
+    };
+    const original = await g.currentBranch(dir).catch(() => base);
+    try {
+      if (original !== base) await g.checkout(dir, base);
+
+      if (remote) {
+        step(`fetching ${remote}/${base}`);
+        const f = await g.git(dir, ['fetch', '-q', remote, base]);
+        if (f.code !== 0 && !/couldn't find remote ref/i.test(f.err)) throw new Error(`Could not fetch from ${remote}: ${f.err || f.out}`);
+        const tracking = `refs/remotes/${remote}/${base}`;
+        if ((await g.refExists(dir, tracking)) && !(await g.isAncestor(dir, tracking, base))) {
+          if (!(await g.isAncestor(dir, base, tracking))) {
+            throw new Error(`${base} and ${remote}/${base} have diverged. Pull and sort that out in the repo first.`);
+          }
+          step(`updating ${base} from ${remote}`);
+          await g.gitOk(dir, ['merge', '-q', '--ff-only', tracking]);
+        }
+      }
+
+      const start = await g.revParse(dir, base);
+      for (const b of branches) {
+        step(`merging ${b.title}`);
+        if (!(await g.isAncestor(dir, base, b.branch))) {
+          // Replay the branch on top of the current base so the history stays linear.
+          const r = await g.git(dir, ['rebase', '-q', base, b.branch]);
+          if (r.code !== 0) {
+            await g.git(dir, ['rebase', '--abort']);
+            await g.checkout(dir, base);
+            job.conflicts.push({ branch: b.branch, reason: `conflicts with changes already on ${base}` });
+            continue;
+          }
+          await g.checkout(dir, base);
+        }
+        await g.gitOk(dir, ['merge', '-q', '--ff-only', b.branch]);
+        job.merged.push(b.branch);
+      }
+
+      if (job.merged.length && p.testCommand.trim()) {
+        step('running tests on the merged result');
+        const test = await runTests(dir, p.testCommand);
+        if (!test.ok) {
+          await g.gitOk(dir, ['reset', '-q', '--hard', start]);
+          const last = test.output.trim().split('\n').slice(-3).join(' | ');
+          job.merged = [];
+          throw new Error(`Tests failed after merging, so nothing was pushed and ${base} is back where it was. ${last}`);
+        }
+      }
+
+      if (remote && (job.merged.length || view.unpushed.length)) {
+        step(`pushing ${base} to ${remote}`);
+        // Never with --force: if the remote moved on, the push fails and nothing is lost.
+        const r = await g.git(dir, ['push', '-q', remote, base]);
+        if (r.code === 0) job.pushed = true;
+        else job.error = `Merged into ${base}, but the push failed: ${(r.err || r.out).split('\n').slice(-2).join(' ')}`;
+      }
+
+      await this.finishCards(p, base, branches, job);
+      step('finished');
+      job.state = job.error ? 'error' : 'done';
+    } catch (e) {
+      job.state = 'error';
+      job.error = (e as Error).message;
+      if ((await g.currentBranch(dir).catch(() => base)) !== base) await g.checkout(dir, base).catch(() => {});
+    }
+    if (original !== base && (await g.branchExists(dir, original))) await g.checkout(dir, original).catch(() => {});
+    this.emit(job);
+    const what = `${job.merged.length} card${job.merged.length === 1 ? '' : 's'} merged${job.pushed ? ' and pushed' : ''}`;
+    if (job.state === 'done') this.c.notifier.send('info', `${p.name}: ${what}`, job.conflicts.length ? `${job.conflicts.length} skipped because of conflicts` : '');
+    else this.c.notifier.send('errors', `${p.name}: merge and push failed`, job.error ?? '');
+  }
+
+  /** Merged cards go to Done and their branches are deleted. */
+  private async finishCards(p: Project, base: string, branches: BranchChange[], job: ShipJob) {
+    const file = this.boardFile(p);
+    const tasks = this.tasksByBranch(p.id);
+    for (const name of job.merged) {
+      const b = branches.find((x) => x.branch === name)!;
+      const task = tasks.get(name);
+      if (task) this.c.db.sql.prepare("UPDATE tasks SET state = 'merged', updated_at = ? WHERE id = ?").run(Date.now(), task.id);
+      await g.deleteBranch(p.dir, name).catch(() => {});
+      if (!file || !b.cardId) continue;
+      const what = `merged into ${base}${job.pushed ? ' and pushed' : ''} · ${b.commits.length} commit${b.commits.length === 1 ? '' : 's'}`;
+      const note = `${stamp()} · ${what}`;
+      try {
+        const where = this.c.store.card(file, b.cardId);
+        if (!where) continue;
+        if (where.lane.toLowerCase() === 'done') {
+          this.c.store.note(file, b.cardId, note);
+          this.c.watcher.acknowledge(p.id, file);
+          continue;
+        }
+        const { from } = this.c.store.move(file, b.cardId, 'Done', note);
+        this.c.watcher.acknowledge(p.id, file);
+        this.autopilot.tasks.logEvent({ projectId: p.id, cardId: b.cardId, title: b.title, fromLane: from, toLane: 'Done', actor: 'user', note: what, usagePct: null });
+      } catch {
+        // the board may have moved on; the merge itself is done
+      }
+    }
+  }
+
+  private tasksByBranch(projectId: number): Map<string, TaskRow> {
+    const rows = this.c.db.sql.prepare('SELECT * FROM tasks WHERE project_id = ? AND branch IS NOT NULL ORDER BY round, id').all(projectId) as unknown as TaskRow[];
+    return new Map(rows.map((r) => [r.branch!, r]));
+  }
+
+  private boardFile(p: Project): string | null {
+    return this.autopilot.tasks.boardFile(p);
+  }
+
+  private emit(job: ShipJob) {
+    this.c.hub.send({ type: 'ship', job: { ...job, merged: [...job.merged], conflicts: [...job.conflicts] } });
+  }
+}

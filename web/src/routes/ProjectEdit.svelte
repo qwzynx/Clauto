@@ -10,6 +10,7 @@
   import ChipInput from '../components/ChipInput.svelte';
   import UsageDial from '../components/UsageDial.svelte';
   import LaneChip from '../components/LaneChip.svelte';
+  import ShipDialog from '../components/ShipDialog.svelte';
 
   let { id }: { id: number | null } = $props();
 
@@ -37,6 +38,9 @@
   let models = $state<Record<ProviderId, string[]>>({ claude: [], antigravity: [] });
   let agy = $state<{ file: string; rules: string[] } | null>(null);
   let confirmDelete = $state(false);
+  let reviewing = $state(false);
+  const project = $derived(id === null ? undefined : app.state?.projects.find((p) => p.id === id));
+  const ready = $derived(app.state?.boards.find((b) => b.projectId === id)?.ready ?? 0);
 
   onMount(async () => {
     api.get<{ defaultTools: string[] }>('/system').then((s) => (defaults = s.defaultTools)).catch(() => {});
@@ -115,7 +119,15 @@
 </script>
 
 <a href="#/projects" class="inline-flex items-center gap-1 text-sm text-ink-2 hover:text-ink"><Icon name="chevron" size={14} class="rotate-180" /> Projects</a>
-<h1 class="mt-2 text-xl font-semibold tracking-tight">{id === null ? 'New project' : form.name || 'Project'}</h1>
+<div class="mt-2 flex flex-wrap items-center gap-3">
+  <h1 class="mr-auto text-xl font-semibold tracking-tight">{id === null ? 'New project' : form.name || 'Project'}</h1>
+  {#if project}
+    <button type="button" class="btn" onclick={() => (reviewing = true)}>
+      <Icon name="branch" size={16} /> Review &amp; push
+      {#if ready}<span class="tabular rounded-full bg-ink px-1.5 text-[11px] leading-4 text-ink-inverse">{ready}</span>{/if}
+    </button>
+  {/if}
+</div>
 
 <form
   class="mt-5 grid gap-4 lg:grid-cols-3"
@@ -267,3 +279,5 @@
     {/if}
   </div>
 </form>
+
+{#if reviewing && project}<ShipDialog {project} onclose={() => (reviewing = false)} />{/if}

@@ -1,4 +1,4 @@
-import type { AppState, BoardEvent, PushEvent, RunSummary } from '../../../shared/types.ts';
+import type { AppState, BoardEvent, PushEvent, RunSummary, ShipJob } from '../../../shared/types.ts';
 
 export interface Toast {
   id: number;
@@ -21,6 +21,8 @@ export const app = $state({
   logs: {} as Record<number, LogLine[]>,
   finished: {} as Record<number, RunSummary>,
   lastBoardEvent: null as BoardEvent | null,
+  /** Latest merge-and-push job per project. */
+  ship: {} as Record<number, ShipJob>,
   now: Date.now(),
 });
 
@@ -65,6 +67,9 @@ export function connect() {
         break;
       case 'board':
         app.lastBoardEvent = e.event;
+        break;
+      case 'ship':
+        app.ship[e.job.projectId] = e.job;
         break;
       case 'toast':
         toast(e.level, e.title, e.body);

@@ -97,7 +97,7 @@ Projects are an ordered list, and autopilot goes through them by priority (drag 
 - **Blocked:** a card goes to Blocked when the AI asks a question, fails twice, or needs a permission you haven't allowed. Clauto writes why on the card and commits any partial work to the task branch. Answer on the card and drag it back to This week to retry it as a new round. The retry continues on the same branch, and the partial-work commit is folded into the final commits.
 - **Card notes:** every move adds one line to the card, e.g. `↳ 2026-09-27 14:02 · made the change · 3% (est 2–7%) · clauto/1b8f1a-cache-avatars@fa8792b · tests pass`.
 - **Git safety:**
-  - Clauto never pushes unless you turn on *Allow pushing* for the project. Even then it only pushes `clauto/*` branches, never with force.
+  - Autopilot never pushes unless you turn on *Allow pushing* for the project. Even then it only pushes `clauto/*` branches, never with force. The base branch is pushed only when you press **Merge & push** in *Review & push*.
   - Commits are yours: Clauto removes any `Co-Authored-By` or "Generated with" lines, and Claude runs have attribution turned off.
   - A dirty working tree puts the project on hold, with one notification, instead of blocking cards.
   - A board file that lives inside the repo is never committed as the AI's work.
@@ -112,6 +112,19 @@ Projects are an ordered list, and autopilot goes through them by priority (drag 
 - **Crash safety:**
   - Every step is written to SQLite before it happens.
   - After a crash or restart, an interrupted task resumes its saved CLI session (`--resume`). Finished work is never run again.
+
+## Review & push
+
+Every project has a **Review & push** button (on the Projects list and the project page). It shows a badge with the number of finished cards. It works like a pull request for everything autopilot finished:
+
+- The dialog lists each finished `clauto/*` branch with its card, lane, test result, commits and changed files. It also lists commits on the base branch that aren't pushed yet.
+- Cards in Testing or Done are ticked. Cards with partial work from a blocked round aren't ticked by default.
+- **Not yet** closes it. Everything stays on its branch, so you can keep working and come back later.
+- **Merge & push** replays the ticked branches onto the base branch one by one, without merge commits, then runs the test command on the result and pushes the base branch (never with force). Merged cards move to Done with a note, and their branches are deleted.
+  - A branch that conflicts with what's already on the base branch is skipped and kept, and its card stays where it is.
+  - If the tests fail, the base branch is reset to where it was and nothing is pushed.
+  - If the push fails (e.g. the remote moved on), the merge stays local and the dialog offers to push again.
+- Merging is refused while autopilot or a prompt is working in the project, or while the repo has uncommitted changes. Autopilot leaves the project alone while a merge runs.
 
 ## Where the usage numbers come from
 

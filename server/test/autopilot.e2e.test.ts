@@ -31,7 +31,7 @@ afterEach(() => {
   }
 });
 
-function fixture(cardsInThisWeek: string[], opts: { boardInRepo?: boolean } = {}) {
+function fixture(cardsInThisWeek: string[], opts: { boardInRepo?: boolean; remote?: boolean } = {}) {
   const base = join(root, `case${++n}`);
   const repo = join(base, 'repo');
   const vault = join(base, 'vault');
@@ -52,11 +52,17 @@ function fixture(cardsInThisWeek: string[], opts: { boardInRepo?: boolean } = {}
     sh(repo, 'add', '-A');
     sh(repo, 'commit', '-qm', 'board');
   }
+  const remote = join(base, 'remote.git');
+  if (opts.remote) {
+    sh(base, 'init', '-q', '--bare', '-b', 'main', remote);
+    sh(repo, 'remote', 'add', 'origin', remote);
+    sh(repo, 'push', '-q', '-u', 'origin', 'main');
+  }
   const log = join(base, 'fake.log');
   process.env.FAKE_LOG = log;
   const db = new Db(join(base, 'c.db'));
   const inst = createApp({ db });
-  const f = { base, repo, vault, boardFile, log, db, inst };
+  const f = { base, repo, vault, boardFile, remote, log, db, inst };
   live.push(f);
   return f;
 }
@@ -366,4 +372,74 @@ test('the AI splits its work into the commits it proposes, without attribution l
   // Claude itself is told not to add attribution either.
   const args: string[] = fakeCalls(f.log)[0].args;
   assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]), { includeCoAuthoredBy: false, attribution: { commit: '', pr: '' } });
+});
+
+const local = { incoming: { socket: { remoteAddress: '127.0.0.1' } } };
+const apiGet = async (f: ReturnType<typeof fixture>, path: string): Promise<any> => (await f.inst.app.request(`/api${path}`, {}, local)).json();
+const apiPost = async (f: ReturnType<typeof fixture>, path: string, body: unknown) =>
+  f.inst.app.request(`/api${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }, local);
+
+test('review and push: ready branches merge into main as linear history, get pushed, and their cards go to Done', async () => {
+  const f = fixture(['[own-file] One', '[own-file] Two'], { remote: true });
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 2, 20000, 'both cards in Testing');
+  f.inst.autopilot.pause();
+  const p = f.db.listProjects()[0];
+  assert.equal(f.inst.shipper.readyCount(p.id), 2);
+
+  const view = await apiGet(f, `/projects/${p.id}/changes`);
+  assert.equal(view.blocker, null);
+  assert.equal(view.remote, 'origin');
+  assert.deepEqual(view.unpushed, []);
+  assert.deepEqual(view.branches.map((b: any) => [b.title, b.ready, b.commits.length, b.files.length, b.lane]), [
+    ['[own-file] One', true, 1, 1, 'Testing'],
+    ['[own-file] Two', true, 1, 1, 'Testing'],
+  ]);
+
+  const res = await apiPost(f, `/projects/${p.id}/ship`, { branches: view.branches.map((b: any) => b.branch) });
+  assert.equal(res.status, 200);
+  await until(() => f.inst.shipper.job(p.id)?.state !== 'running', 15000, 'merge finished');
+  const job = f.inst.shipper.job(p.id)!;
+  assert.equal(job.error, null);
+  assert.equal(job.state, 'done');
+  assert.equal(job.pushed, true);
+
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(sh(f.repo, 'rev-list', '--count', 'main'), '3');
+  assert.equal(sh(f.repo, 'log', '--merges', '--oneline', 'main'), '');
+  assert.equal(sh(f.remote, 'rev-parse', 'main'), sh(f.repo, 'rev-parse', 'main'));
+  assert.equal(sh(f.repo, 'branch', '--list', 'clauto/*'), '');
+  assert.deepEqual(lanes(f.boardFile).Done.sort(), ['[own-file] One', '[own-file] Two']);
+  assert.match(readFileSync(f.boardFile, 'utf8'), /merged into main and pushed · 1 commit/);
+  assert.equal(f.inst.shipper.readyCount(p.id), 0);
+  assert.equal((await apiGet(f, `/projects/${p.id}/changes`)).branches.length, 0);
+});
+
+test('review and push: a conflicting branch is skipped and kept; a dirty tree blocks the merge', async () => {
+  const f = fixture(['Add feature A', 'Add feature B'], { remote: true });
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 2, 20000, 'both cards in Testing');
+  f.inst.autopilot.pause();
+  const p = f.db.listProjects()[0];
+  const view = await apiGet(f, `/projects/${p.id}/changes`);
+  const branches = view.branches.map((b: any) => b.branch);
+
+  writeFileSync(join(f.repo, 'scratch.txt'), 'x');
+  const refused = await apiPost(f, `/projects/${p.id}/ship`, { branches });
+  assert.equal(refused.status, 409);
+  assert.match(((await refused.json()) as { error: string }).error, /Uncommitted changes in the repo \(scratch\.txt\)/);
+  execFileSync('rm', [join(f.repo, 'scratch.txt')]);
+
+  assert.equal((await apiPost(f, `/projects/${p.id}/ship`, { branches })).status, 200);
+  await until(() => f.inst.shipper.job(p.id)?.state !== 'running', 15000, 'merge finished');
+  const job = f.inst.shipper.job(p.id)!;
+  // Both cards append to work.txt, so the second no longer applies on top of the first.
+  assert.deepEqual(job.merged, [branches[0]]);
+  assert.deepEqual(job.conflicts.map((c) => c.branch), [branches[1]]);
+  assert.equal(job.pushed, true);
+  assert.equal(sh(f.repo, 'status', '--porcelain'), '');
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(sh(f.repo, 'branch', '--list', 'clauto/*', '--format=%(refname:short)'), branches[1]);
+  assert.deepEqual(lanes(f.boardFile).Done, ['Add feature A']);
+  assert.deepEqual(lanes(f.boardFile).Testing, ['Add feature B']);
 });

@@ -10,6 +10,7 @@
 //   [error]        -> exits with an error result
 //   [ratelimit]    -> rejected rate limit event
 //   [split]        -> writes a.txt and b.txt and proposes two commits (one with a co-author line to strip)
+//   [own-file]     -> writes its work to <session>.txt instead of work.txt, so branches don't conflict
 //   [needs-input] also leaves partial work in partial.txt
 // Every invocation is appended to $FAKE_LOG as JSON (argv + prompt).
 import { appendFileSync, writeFileSync, existsSync, unlinkSync, readFileSync } from 'node:fs';
@@ -67,7 +68,7 @@ else if (has('[fail-tests]')) {
     if (existsSync('FAIL')) unlinkSync('FAIL');
   } else writeFileSync('FAIL', 'x');
 }
-if (structured.status === 'done') appendFileSync('work.txt', `${original.split('\n')[0]}\n`);
+if (structured.status === 'done') appendFileSync(has('[own-file]') ? `${session.slice(0, 8)}.txt` : 'work.txt', `${original.split('\n')[0]}\n`);
 if (has('[split]')) {
   writeFileSync('a.txt', 'a\n');
   writeFileSync('b.txt', 'b\n');

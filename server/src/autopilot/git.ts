@@ -178,6 +178,53 @@ export async function deleteBranch(dir: string, branch: string): Promise<void> {
   await ok(dir, ['branch', '-q', '-d', branch]);
 }
 
+export async function taskBranches(dir: string): Promise<string[]> {
+  return (await ok(dir, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/clauto/'])).split('\n').filter(Boolean);
+}
+
+/** Commits in `range`, oldest first; with `max`, only the newest `max` of them. */
+export async function commits(dir: string, range: string, max?: number): Promise<{ sha: string; subject: string }[]> {
+  const out = await ok(dir, ['log', '--reverse', '--format=%h%x09%s', ...(max ? [`--max-count=${max}`] : []), range]);
+  return out
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => {
+      const i = l.indexOf('\t');
+      return { sha: l.slice(0, i), subject: l.slice(i + 1) };
+    });
+}
+
+export async function changedFiles(dir: string, base: string, ref: string): Promise<{ path: string; added: number | null; removed: number | null }[]> {
+  const out = await ok(dir, ['diff', '--numstat', '-z', '--no-renames', `${base}...${ref}`], { raw: true });
+  return out
+    .split('\0')
+    .filter(Boolean)
+    .map((l) => {
+      const [a, r, ...rest] = l.split('\t');
+      return { path: rest.join('\t'), added: a === '-' ? null : Number(a), removed: r === '-' ? null : Number(r) };
+    });
+}
+
+/** The remote to push to: origin if there is one, else the only remote. */
+export async function pushRemote(dir: string): Promise<string | null> {
+  const remotes = (await git(dir, ['remote'])).out.split('\n').filter(Boolean);
+  return remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : null;
+}
+
+export async function refExists(dir: string, ref: string): Promise<boolean> {
+  return (await git(dir, ['rev-parse', '--verify', '--quiet', ref])).code === 0;
+}
+
+export async function isAncestor(dir: string, a: string, b: string): Promise<boolean> {
+  return (await git(dir, ['merge-base', '--is-ancestor', a, b])).code === 0;
+}
+
+export async function revParse(dir: string, ref: string): Promise<string> {
+  return ok(dir, ['rev-parse', ref]);
+}
+
+export { ok as gitOk };
+
 export async function diffStat(dir: string, base: string): Promise<string> {
   const r = await git(dir, ['diff', '--shortstat', `${base}...HEAD`]);
   return r.out;

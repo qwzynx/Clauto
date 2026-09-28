@@ -51,7 +51,8 @@ export interface TaskRow {
   updated_at: number;
 }
 
-export type TaskState = 'picked' | 'running' | 'verifying' | 'committing' | 'testing' | 'done' | 'blocked' | 'abandoned';
+/** 'merged': the task branch was merged into the base branch from the review dialog. */
+export type TaskState = 'picked' | 'running' | 'verifying' | 'committing' | 'testing' | 'done' | 'blocked' | 'abandoned' | 'merged';
 export const ACTIVE_STATES: TaskState[] = ['picked', 'running', 'verifying', 'committing'];
 
 export const RESULT_SCHEMA = {
@@ -101,7 +102,7 @@ export function fmtRange(e: Estimate | null): string {
   return `${f(lo)}–${f(hi)}%`;
 }
 
-function stamp(d = new Date()) {
+export function stamp(d = new Date()) {
   const p = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }

@@ -192,6 +192,8 @@ export interface BoardSummary {
   counts: Record<string, number>;
   next: string | null;
   error: string | null;
+  /** Finished task branches waiting to be merged and pushed. */
+  ready: number;
 }
 
 export interface AppState {
@@ -206,10 +208,59 @@ export interface AppState {
   version: string;
 }
 
+export interface CommitInfo {
+  sha: string;
+  subject: string;
+}
+
+/** One clauto/* task branch, as shown in the review-and-push dialog. */
+export interface BranchChange {
+  branch: string;
+  cardId: string | null;
+  title: string;
+  /** Board lane of the card, null when the card is gone. */
+  lane: string | null;
+  taskState: string | null;
+  summary: string | null;
+  testsPassed: boolean | null;
+  commits: CommitInfo[];
+  files: { path: string; added: number | null; removed: number | null }[];
+  added: number;
+  removed: number;
+  /** Contains a work-in-progress commit from a blocked round. */
+  wip: boolean;
+  /** Finished and tested: selected by default. */
+  ready: boolean;
+}
+
+export interface ChangesView {
+  base: string;
+  /** Remote to push to, null when the repo has none. */
+  remote: string | null;
+  /** Commits on the base branch that the remote doesn't have yet. */
+  unpushed: CommitInfo[];
+  branches: BranchChange[];
+  /** Why merging and pushing isn't possible right now, if it isn't. */
+  blocker: string | null;
+  job: ShipJob | null;
+}
+
+export interface ShipJob {
+  projectId: number;
+  state: 'running' | 'done' | 'error';
+  step: string;
+  startedAt: number;
+  merged: string[];
+  conflicts: { branch: string; reason: string }[];
+  pushed: boolean;
+  error: string | null;
+}
+
 /** Server → client push events over SSE. */
 export type PushEvent =
   | { type: 'state'; data: Partial<AppState> }
   | { type: 'run-log'; runId: number; line: string; kind: 'text' | 'tool' | 'info' | 'error' }
   | { type: 'run-done'; run: RunSummary }
   | { type: 'board'; event: BoardEvent }
+  | { type: 'ship'; job: ShipJob }
   | { type: 'toast'; level: 'info' | 'warn' | 'error'; title: string; body: string };

@@ -18,6 +18,7 @@ import { Runner, toSummary } from './runner.ts';
 import { Hub } from './hub.ts';
 import { Notifier } from './notify.ts';
 import { Autopilot } from './autopilot/loop.ts';
+import { Shipper } from './autopilot/ship.ts';
 import { allowedToolsFor, DEFAULT_CLAUDE_TOOLS } from './autopilot/task.ts';
 import { isRepo } from './autopilot/git.ts';
 import { providers } from './providers/index.ts';
@@ -67,6 +68,7 @@ export function createApp(opts: { db?: Db } = {}) {
 
   const ctx = { db, store, watcher, usage, estimator, runner, hub, notifier, guard, settings };
   const autopilot = new Autopilot(ctx);
+  const shipper = new Shipper(ctx, autopilot);
 
   // --- live state push (debounced) ---
   let pushTimer: NodeJS.Timeout | null = null;
@@ -79,7 +81,7 @@ export function createApp(opts: { db?: Db } = {}) {
   }
   autopilot.onChange = () => pushState();
   hub.subscribe((e) => {
-    if (e.type === 'run-done' || e.type === 'board') pushState();
+    if (e.type === 'run-done' || e.type === 'board' || (e.type === 'ship' && e.job.state !== 'running')) pushState();
   });
 
   function refreshProjects() {
@@ -100,13 +102,14 @@ export function createApp(opts: { db?: Db } = {}) {
     return db.listProjects().map((p) => {
       try {
         const file = resolveBoardFile(p.kanbanPath, guard);
-        if (!file || !existsSync(file)) return { projectId: p.id, counts: {}, next: null, error: 'board not found' };
+        const ready = shipper.readyCount(p.id);
+        if (!file || !existsSync(file)) return { projectId: p.id, counts: {}, next: null, error: 'board not found', ready };
         const view = store.view(file);
         const counts = Object.fromEntries(view.lanes.map((l) => [l.name, l.cards.length]));
         const week = view.lanes.find((l) => l.name.toLowerCase() === 'this week');
-        return { projectId: p.id, counts, next: week?.cards[0]?.title ?? null, error: null };
+        return { projectId: p.id, counts, next: week?.cards[0]?.title ?? null, error: null, ready };
       } catch (e) {
-        return { projectId: p.id, counts: {}, next: null, error: (e as Error).message };
+        return { projectId: p.id, counts: {}, next: null, error: (e as Error).message, ready: shipper.readyCount(p.id) };
       }
     });
   }
@@ -269,6 +272,9 @@ export function createApp(opts: { db?: Db } = {}) {
     if (project && autopilot.status.current?.projectId === project.id && autopilot.status.mode === 'working') {
       return c.json({ error: `Autopilot is working in ${project.name} right now. Pick another project or pause autopilot.` }, 409);
     }
+    if (project && shipper.job(project.id)?.state === 'running') {
+      return c.json({ error: `${project.name} is being merged and pushed right now. Try again in a moment.` }, 409);
+    }
     const choice = choose(settings(), project?.provider ?? settings().defaultProvider, clamp(b.dial, 0, 1), b.prompt, b.manual);
     const f = features(b.prompt, choice, 'prompt');
     const estimate = estimator.estimate(choice.provider, f);
@@ -380,6 +386,22 @@ export function createApp(opts: { db?: Db } = {}) {
     refreshProjects();
     return c.json(store.view(file));
   });
+  // review and push: works like a pull request for the project's finished task branches
+  app.get('/api/projects/:id/changes', async (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    return c.json(await shipper.changes(p));
+  });
+  app.post('/api/projects/:id/ship', async (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    const { branches } = await c.req.json<{ branches: string[] }>();
+    try {
+      return c.json(await shipper.start(p, Array.isArray(branches) ? branches.map(String) : []));
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, 409);
+    }
+  });
   app.get('/api/projects/:id/agy-rules', (c) => {
     const p = db.getProject(Number(c.req.param('id')));
     if (!p) return c.json({ error: 'not found' }, 404);
@@ -431,7 +453,7 @@ export function createApp(opts: { db?: Db } = {}) {
     watcher.close();
   }
 
-  return { app, boot, close, db, autopilot, hub, usage, runner, store, estimator };
+  return { app, boot, close, db, autopilot, shipper, hub, usage, runner, store, estimator };
 }
 
 function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {

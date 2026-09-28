@@ -4,11 +4,15 @@
   import { app, toast } from '../lib/store.svelte.ts';
   import { providerColor, providerName } from '../lib/format.ts';
   import Icon from '../components/Icon.svelte';
+  import ShipDialog from '../components/ShipDialog.svelte';
 
   let list = $state<Project[]>([]);
   $effect(() => {
     list = [...(app.state?.projects ?? [])];
   });
+
+  let reviewing = $state<Project | null>(null);
+  const ready = (id: number) => app.state?.boards.find((b) => b.projectId === id)?.ready ?? 0;
 
   let dragIndex = $state<number | null>(null);
   let overIndex = $state<number | null>(null);
@@ -92,9 +96,15 @@
           <button class="btn h-7 px-1.5" onclick={() => moveBy(i, -1)} disabled={i === 0} aria-label="Move up"><Icon name="down" size={14} class="rotate-180" /></button>
           <button class="btn h-7 px-1.5" onclick={() => moveBy(i, 1)} disabled={i === list.length - 1} aria-label="Move down"><Icon name="down" size={14} /></button>
         </div>
+        <button class="btn h-8 px-2.5 text-[13px]" onclick={() => (reviewing = p)} aria-label="Review and push {p.name}" title="Review and push finished cards">
+          <Icon name="branch" size={15} /><span class="hidden sm:inline">Review &amp; push</span>
+          {#if ready(p.id)}<span class="tabular rounded-full bg-ink px-1.5 text-[11px] leading-4 text-ink-inverse">{ready(p.id)}</span>{/if}
+        </button>
         <button class="chip hidden sm:inline-flex" aria-pressed={p.enabled} onclick={() => toggle(p)}>{p.enabled ? 'Enabled' : 'Paused'}</button>
         <a href="#/projects/{p.id}" class="btn btn-ghost px-2" aria-label="Edit {p.name}"><Icon name="chevron" /></a>
       </li>
     {/each}
   </ol>
 {/if}
+
+{#if reviewing}<ShipDialog project={reviewing} onclose={() => (reviewing = null)} />{/if}

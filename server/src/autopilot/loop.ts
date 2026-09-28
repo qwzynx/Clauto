@@ -26,6 +26,8 @@ export class Autopilot {
   private lastProbe = new Map<ProviderId, number>();
   /** Project problems already notified about, so each is announced once. */
   private warned = new Set<string>();
+  /** Projects whose finished work is being merged and pushed; autopilot leaves them alone meanwhile. */
+  private held = new Set<number>();
   onChange: (s: AutopilotStatus) => void = () => {};
 
   constructor(ctx: Ctx) {
@@ -73,6 +75,20 @@ export class Autopilot {
     this.abort?.abort();
   }
 
+  hold(projectId: number) {
+    this.held.add(projectId);
+  }
+
+  release(projectId: number) {
+    this.held.delete(projectId);
+    if (this.status.enabled) this.wake(500);
+  }
+
+  /** Is autopilot working in (or about to resume a task in) this project? */
+  busyIn(projectId: number): boolean {
+    return (this.busy && this.status.current?.projectId === projectId) || this.tasks.pending()?.project_id === projectId;
+  }
+
   wake(delay = 0) {
     this.clearTimer();
     this.timer = setTimeout(() => void this.tick(), delay);
@@ -108,6 +124,7 @@ export class Autopilot {
     // 1. An unfinished task always goes first, so nothing is ever started twice.
     const pending = this.tasks.pending();
     if (pending) {
+      if (this.held.has(pending.project_id)) return this.sleepUntil(Date.now() + 5000, 'waiting for a merge to finish');
       const gate = this.gate(pending.provider as ProviderId, 0);
       if (gate) return this.sleepUntil(gate.until, gate.reason);
       return this.runExclusive(() => this.tasks.resume(pending, this.abort!.signal), pending);
@@ -117,7 +134,7 @@ export class Autopilot {
     let earliest = Date.now() + IDLE_POLL_MS;
     const reasons: string[] = [];
     for (const p of this.c.db.listProjects()) {
-      if (!p.enabled) continue;
+      if (!p.enabled || this.held.has(p.id)) continue;
       const file = this.boardFile(p);
       if (!file) {
         reasons.push(`${p.name}: board not found`);
@@ -129,6 +146,8 @@ export class Autopilot {
       }
       // Repo problems belong to the project, not to a card: skip it instead of blocking cards one by one.
       const problem = await this.preflight(p, file);
+      // A merge may have started while the repo was being checked.
+      if (this.held.has(p.id)) continue;
       if (problem) {
         reasons.push(`${p.name}: ${problem}`);
         const key = `${p.id}:${problem}`;
