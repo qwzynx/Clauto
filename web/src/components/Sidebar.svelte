@@ -4,6 +4,7 @@
   import { route } from '../lib/router.svelte.ts';
   import { app } from '../lib/store.svelte.ts';
   import { pct } from '../lib/format.ts';
+  import { weekCapToday } from '../../../shared/limits.ts';
 
   let { open = $bindable(false) }: { open: boolean } = $props();
 
@@ -19,7 +20,7 @@
     app.state
       ? [
           { label: '5-hour window', value: app.state.usage.window.usedPct, limit: app.state.settings.windowBudgetPct },
-          { label: 'This week', value: app.state.usage.week.usedPct, limit: app.state.settings.weeklyCapPct },
+          { label: 'This week', value: app.state.usage.week.usedPct, limit: weekCapToday(app.state.settings, new Date(app.now)) },
         ]
       : [],
   );

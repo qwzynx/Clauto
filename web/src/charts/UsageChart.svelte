@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Settings, Stats } from '../../../shared/types.ts';
   import { linear } from './scale.ts';
+  import { weekCapToday } from '../../../shared/limits.ts';
   import { pct, dateTime } from '../lib/format.ts';
   import Icon from '../components/Icon.svelte';
   import Segmented from '../components/Segmented.svelte';
@@ -18,7 +19,7 @@
   const t0 = $derived(Math.min(t1 - 24 * 3600_000, ...shown.map((p) => p.t)));
   const x = $derived(linear(t0, t1, m.left, width - m.right));
   const y = $derived(linear(0, 100, height - m.bottom, m.top));
-  const limit = $derived(kind === 'window' ? settings.windowBudgetPct : settings.weeklyCapPct);
+  const limit = $derived(kind === 'window' ? settings.windowBudgetPct : weekCapToday(settings, new Date(t1)));
 
   // Step-after paths: usage changes only when a run reports it.
   const path = $derived.by(() => {
@@ -93,7 +94,7 @@
         {/each}
         <!-- limit line -->
         <line x1={m.left} x2={width - m.right} y1={y(limit)} y2={y(limit)} stroke="var(--ink-2)" stroke-dasharray="4 4" stroke-width="1" />
-        <text x={width - m.right + 6} y={y(limit)} dominant-baseline="middle" style="font-size: 10.5px; fill: var(--ink-2)">{kind === 'window' ? 'budget' : 'cap'} {limit}%</text>
+        <text x={width - m.right + 6} y={y(limit)} dominant-baseline="middle" style="font-size: 10.5px; fill: var(--ink-2)">{kind === 'window' ? 'budget' : settings.weeklyRamp ? 'today' : 'cap'} {limit}%</text>
         <defs>
           <linearGradient id="usage-area" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" style="stop-color: var(--series-1); stop-opacity: 0.28" />

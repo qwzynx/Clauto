@@ -20,7 +20,6 @@ process.env.FAKE_SLOW_MS = '2500';
 
 const { createApp } = await import('../src/app.ts');
 const { Db } = await import('../src/db.ts');
-
 const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
 let n = 0;
@@ -242,6 +241,21 @@ test('weekly cap stops all prompting until the limits change', async () => {
   assert.equal(res.status, 200);
   await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'card runs after raising the cap');
   stop(f);
+});
+
+test("the daily ramp waits for midnight once today's share is used, without tripping the weekly cap", async (t) => {
+  // On Sunday the whole cap applies, so there's no daily share to hit.
+  if (new Date().getDay() === 0) return t.skip('Sunday');
+  const f = fixture(['Ramped card']);
+  addProject(f);
+  f.db.saveSettings({ ...f.db.getSettings(), weeklyRamp: true });
+  f.inst.usage.applyRate({ status: 'allowed', windowPct: 10, windowResetsAt: Date.now() + 3600_000, weekPct: 79, weekResetsAt: Date.now() + 3 * 86400_000 });
+  start(f);
+  await until(() => f.inst.autopilot.status.mode === 'waiting', 5000, 'waiting');
+  assert.match(f.inst.autopilot.status.reason, /today's share of the weekly cap used/);
+  assert.equal(f.inst.usage.state().weeklyCapHit, false);
+  stop(f);
+  assert.equal(fakeCalls(f.log).length, 0);
 });
 
 test('weekly cap with auto-resume sleeps until the remembered weekly reset', async () => {

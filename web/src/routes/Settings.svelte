@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { Effort, Rung, Settings } from '../../../shared/types.ts';
+  import { weekCapToday } from '../../../shared/limits.ts';
   import { api } from '../lib/api.ts';
   import { app, toast } from '../lib/store.svelte.ts';
   import Toggle from '../components/Toggle.svelte';
@@ -153,10 +154,15 @@
 
   <section class="card p-5">
     <h2 class="font-semibold">Usage limits for autopilot</h2>
-    <p class="mt-1 text-[13px] text-ink-3">Autopilot runs cards while there's budget left in the current 5-hour window, and stops completely once the week reaches the cap.</p>
+    <p class="mt-1 text-[13px] text-ink-3">Autopilot runs cards while there's budget left in the current 5-hour window, and stops completely once the week reaches the cap. Spread over the week, the cap also opens up a day at a time.</p>
     <div class="mt-3 divide-y divide-line">
       <LimitSlider bind:value={s.windowBudgetPct} label="Budget per 5-hour window" hint="Autopilot waits for the next window once this much is used." current={current('window')} />
       <LimitSlider bind:value={s.weeklyCapPct} label="Weekly cap" hint="Reaching it stops autopilot until you change these limits." current={current('week')} />
+      <Toggle
+        bind:checked={s.weeklyRamp}
+        label="Spread the cap over the week"
+        hint="Monday allows 1/7 of it, Tuesday 2/7, … Sunday all of it. Once today's share is used, autopilot waits until midnight.{s.weeklyRamp ? ` Today: ${weekCapToday(s, new Date(app.now))}%.` : ''}"
+      />
       <Toggle bind:checked={s.resumeOnWeeklyReset} label="Resume automatically after the weekly reset" hint="Off: a reached cap waits for you." />
     </div>
   </section>

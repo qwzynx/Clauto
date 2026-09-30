@@ -7,7 +7,8 @@ import { Db, DEFAULT_SETTINGS } from '../src/db.ts';
 import { UsageTracker, WINDOW_MS, WEEK_MS } from '../src/usage/limits.ts';
 import { Estimator, features, ridge, priorUnits, weight, mainModel } from '../src/usage/estimator.ts';
 import { autoRung, choose, complexity, isAuto, parseTag, pickRung, presetOf, tagOverride, PRESET_DIAL } from '../src/usage/presets.ts';
-import { inActiveHours, nextActiveStart } from '../src/autopilot/hours.ts';
+import { inActiveHours, nextActiveStart, nextMidnight } from '../src/autopilot/hours.ts';
+import { weekCapToday } from '../../shared/limits.ts';
 import { parseUsage } from '../src/claude/usage-api.ts';
 import type { RateInfo } from '../src/claude/types.ts';
 
@@ -328,6 +329,16 @@ test('active hours wrap past midnight', () => {
   assert.equal(inActiveHours(ah, at(12)), false);
   assert.equal(inActiveHours({ ...ah, enabled: false }, at(12)), true);
   assert.equal(new Date(nextActiveStart(ah, at(12))).getHours(), 23);
+});
+
+test('the daily ramp opens the weekly cap a seventh at a time, Monday to Sunday', () => {
+  const day = (d: number) => new Date(2026, 8, 27 + d, 15); // 28 Sep 2026 is a Monday
+  const s = { weeklyCapPct: 70, weeklyRamp: true };
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7].map((d) => weekCapToday(s, day(d))), [10, 20, 30, 40, 50, 60, 70]);
+  assert.equal(weekCapToday({ ...s, weeklyRamp: false }, day(1)), 70);
+  assert.equal(weekCapToday({ weeklyCapPct: 3, weeklyRamp: true }, day(1)), 1);
+  const mid = new Date(nextMidnight(day(1)));
+  assert.deepEqual([mid.getDate(), mid.getHours(), mid.getMinutes()], [29, 0, 0]);
 });
 
 const pick = (model: string, effort: 'low' | 'medium' | 'high' = 'high', prompt = 'Fix the failing login test') =>

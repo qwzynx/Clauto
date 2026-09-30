@@ -15,6 +15,13 @@ export function inActiveHours(ah: Settings['activeHours'], at = new Date()): boo
   return s < e ? now >= s && now < e : now >= s || now < e;
 }
 
+/** The next local midnight. */
+export function nextMidnight(at = new Date()): number {
+  const d = new Date(at);
+  d.setHours(24, 0, 0, 0);
+  return d.getTime();
+}
+
 export function nextActiveStart(ah: Settings['activeHours'], at = new Date()): number {
   const s = minutes(ah.start);
   const d = new Date(at);

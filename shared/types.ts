@@ -56,6 +56,8 @@ export interface Settings {
   windowBudgetPct: number;
   /** Autopilot stops completely once weekly usage reaches this %. */
   weeklyCapPct: number;
+  /** Spread the weekly cap over the week: Monday allows 1/7 of it, Sunday all of it (see weekCapToday). */
+  weeklyRamp: boolean;
   /** Clear a reached weekly cap automatically when the weekly window resets. */
   resumeOnWeeklyReset: boolean;
   activeHours: { enabled: boolean; start: string; end: string };

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Settings, UsageState } from '../../../shared/types.ts';
+  import { weekCapToday } from '../../../shared/limits.ts';
   import Ring from './Ring.svelte';
   import Icon from './Icon.svelte';
   import { api } from '../lib/api.ts';
@@ -53,7 +54,7 @@
 
   <div class="my-auto flex justify-around gap-2 pt-5 pb-1">
     <Ring value={usage.window.usedPct} marker={settings.windowBudgetPct} markerLabel="Autopilot budget per 5h window" {color} label="5-hour window" sub={windowSub} />
-    <Ring value={usage.week.usedPct} marker={settings.weeklyCapPct} markerLabel="Weekly cap" {color} label="This week" sub={weekSub} />
+    <Ring value={usage.week.usedPct} marker={weekCapToday(settings, new Date(app.now))} markerLabel={settings.weeklyRamp ? "Today's share of the weekly cap" : 'Weekly cap'} {color} label="This week" sub={weekSub} />
   </div>
 
   {#if usage.rateLimitedUntil}

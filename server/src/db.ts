@@ -75,6 +75,7 @@ export const DEFAULT_SETTINGS: Settings = {
   apiWeekUsd: 40,
   windowBudgetPct: 60,
   weeklyCapPct: 80,
+  weeklyRamp: false,
   resumeOnWeeklyReset: false,
   activeHours: { enabled: false, start: '23:00', end: '07:00' },
   notifications: { desktop: true, blocked: true, testing: true, done: false, limits: true, errors: true },
