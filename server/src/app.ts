@@ -2,9 +2,9 @@ import { Hono, type Context } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { homedir, networkInterfaces } from 'node:os';
-import { join, resolve, dirname, isAbsolute } from 'node:path';
+import { join, resolve, dirname, isAbsolute, parse } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Db, DEFAULT_PROJECT, dataDir } from './db.ts';
 import { Auth, COOKIE, isTrustedAddress } from './auth.ts';
@@ -350,6 +350,40 @@ export function createApp(opts: { db?: Db } = {}) {
         : db.sql.prepare('SELECT e.*, p.config AS pconfig FROM board_events e LEFT JOIN projects p ON p.id = e.project_id ORDER BY e.id DESC LIMIT ?').all(limit)
     ) as Record<string, any>[];
     return c.json(rows.map(toEvent));
+  });
+
+  // folder browser for the path pickers in project settings
+  app.get('/api/fs', (c) => {
+    const raw = (c.req.query('path') ?? '').trim().replace(/^~(?=[\\/]|$)/, homedir());
+    let dir = raw && isAbsolute(raw) ? resolve(raw) : homedir();
+    while (!isDir(dir) && dirname(dir) !== dir) dir = dirname(dir);
+    const files = c.req.query('files') === '1';
+    const hidden = c.req.query('hidden') === '1';
+    let entries: { name: string; path: string; dir: boolean }[] = [];
+    let error: string | null = null;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+        .filter((e) => hidden || !e.name.startsWith('.'))
+        .map((e) => {
+          const full = join(dir, e.name);
+          return { name: e.name, path: full, dir: e.isDirectory() || (e.isSymbolicLink() && isDir(full)) };
+        })
+        .filter((e) => e.dir || (files && e.name.toLowerCase().endsWith('.md')))
+        .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+        .map(({ name, path, dir }) => ({ name, path, dir }));
+    } catch (e) {
+      error = (e as Error).message;
+    }
+    const parent = dirname(dir);
+    return c.json({
+      path: dir,
+      parent: parent === dir ? null : parent,
+      home: homedir(),
+      root: parse(dir).root,
+      isRepo: existsSync(join(dir, '.git')),
+      entries,
+      error,
+    });
   });
 
   // projects

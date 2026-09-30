@@ -10,6 +10,7 @@
   import UsageDial from '../components/UsageDial.svelte';
   import LaneChip from '../components/LaneChip.svelte';
   import ShipDialog from '../components/ShipDialog.svelte';
+  import FolderPicker from '../components/FolderPicker.svelte';
 
   let { id }: { id: number | null } = $props();
 
@@ -36,6 +37,7 @@
   let models = $state<string[]>([]);
   let confirmDelete = $state(false);
   let reviewing = $state(false);
+  let browsing = $state<'dir' | 'kanbanPath' | null>(null);
   const project = $derived(id === null ? undefined : app.state?.projects.find((p) => p.id === id));
   const ready = $derived(app.state?.boards.find((b) => b.projectId === id)?.ready ?? 0);
 
@@ -134,12 +136,18 @@
         <label class="block">
           <span class="text-sm font-medium">Project folder</span>
           <span class="block text-[13px] text-ink-3">Absolute path to the git repository. The AI works only here.</span>
-          <input class="input mono mt-1.5" bind:value={form.dir} placeholder="/home/you/code/my-app" required spellcheck="false" />
+          <div class="mt-1.5 flex gap-2">
+            <input class="input mono flex-1" bind:value={form.dir} placeholder="/home/you/code/my-app" required spellcheck="false" />
+            <button type="button" class="btn" onclick={() => (browsing = 'dir')}><Icon name="folder" size={16} /> Browse</button>
+          </div>
         </label>
         <label class="block">
           <span class="text-sm font-medium">Kanban board</span>
           <span class="block text-[13px] text-ink-3">The Obsidian Kanban .md file, or the folder it's in. Clauto reads and writes only this file in your vault.</span>
-          <input class="input mono mt-1.5" bind:value={form.kanbanPath} placeholder="/home/you/Vault/Projects/My app/Board.md" required spellcheck="false" />
+          <div class="mt-1.5 flex gap-2">
+            <input class="input mono flex-1" bind:value={form.kanbanPath} placeholder="/home/you/Vault/Projects/My app/Board.md" required spellcheck="false" />
+            <button type="button" class="btn" onclick={() => (browsing = 'kanbanPath')}><Icon name="folder" size={16} /> Browse</button>
+          </div>
         </label>
       </div>
       {#if check}
@@ -249,3 +257,15 @@
 </form>
 
 {#if reviewing && project}<ShipDialog {project} onclose={() => (reviewing = false)} />{/if}
+
+{#if browsing}
+  <FolderPicker
+    files={browsing === 'kanbanPath'}
+    title={browsing === 'dir' ? 'Choose the project folder' : 'Choose the board file or its folder'}
+    start={form[browsing]}
+    onpick={(p) => {
+      if (browsing) form[browsing] = p;
+    }}
+    onclose={() => (browsing = null)}
+  />
+{/if}
