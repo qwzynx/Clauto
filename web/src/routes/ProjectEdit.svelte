@@ -189,10 +189,16 @@
       <h2 class="font-semibold">How the AI works on cards</h2>
       <div class="mt-4 grid items-start gap-6 sm:grid-cols-[auto_1fr]">
         <div class="flex flex-col items-center" class:opacity-40={pinModel}>
-          <UsageDial bind:value={form.dial} size={190} caption={pinModel ? 'pinned' : 'auto'} sub="per card" />
+          <UsageDial
+            bind:value={form.dial}
+            size={190}
+            labels={{ balanced: 'Auto' }}
+            caption={pinModel ? 'pinned' : form.dial < 0.34 ? 'leaner' : form.dial < 0.67 ? 'auto' : 'stronger'}
+            sub="per card"
+          />
         </div>
         <div>
-          <Toggle bind:checked={pinModel} label="Pin a model and effort" hint="Otherwise the dial picks per card, based on how big the task looks. A card can always choose its own with a tag like #opus max." />
+          <Toggle bind:checked={pinModel} label="Pin a model and effort" hint="Otherwise, on Auto the autopilot sizes up each card and picks the model and effort it needs, anywhere from the cheapest to the strongest in Settings. Low and Max lean cheaper or stronger. A card can always choose its own with a tag like #opus max." />
           {#if pinModel}
             <div class="mt-2 grid gap-3 sm:grid-cols-2">
               <select class="input h-9 text-sm" bind:value={form.model} aria-label="Model">

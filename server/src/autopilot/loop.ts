@@ -3,7 +3,7 @@ import type { Ctx, Outcome, TaskRow } from './task.ts';
 import { TaskRunner, taskPrompt, fmtPct } from './task.ts';
 import { IdeaKeeper, IDEA_LANE } from './ideas.ts';
 import { inActiveHours, nextActiveStart } from './hours.ts';
-import { choose, complexity, tagOverride, type Tag } from '../usage/presets.ts';
+import { choose, complexity, isAuto, tagOverride, type Tag } from '../usage/presets.ts';
 import { features } from '../usage/estimator.ts';
 import { resolveBoardFile, isDir } from '../paths.ts';
 import { dataDir } from '../db.ts';
@@ -286,10 +286,11 @@ export class Autopilot {
   /** A card's tag wins over the project's pinned model, which wins over the dial. */
   choiceFor(p: Project, prompt: string, tag: Tag | null): Choice {
     const settings = this.c.settings();
+    const auto = isAuto(p.dial);
     const manual = tag
-      ? tagOverride(settings.ladder, tag, p.dial, complexity(prompt))
+      ? tagOverride(settings.ladder, tag, p.dial, complexity(prompt), auto)
       : { model: p.model || undefined, effort: p.effort };
-    return choose(settings, p.dial, prompt, manual);
+    return choose(settings, p.dial, prompt, manual, auto);
   }
 
   /**

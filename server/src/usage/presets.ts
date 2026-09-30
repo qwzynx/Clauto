@@ -38,6 +38,21 @@ export function pickRung(ladder: Rung[], dial: number, cx: number): Rung {
   return ladder[Math.min(hi, Math.max(lo, idx))];
 }
 
+/**
+ * Autopilot's Auto setting (the middle of a project's dial): the card's complexity picks
+ * from the whole ladder, so small cards get cheap runs and big ones get strong runs. Where
+ * the knob sits inside the Auto region only nudges the pick up or down.
+ */
+export function autoRung(ladder: Rung[], dial: number, cx: number): Rung {
+  const n = ladder.length;
+  if (n === 0) throw new Error('empty model ladder');
+  const idx = Math.round((cx + dial - PRESET_DIAL.balanced) * (n - 1));
+  return ladder[Math.min(n - 1, Math.max(0, idx))];
+}
+
+/** Whether a project's dial sits on Auto, where autopilot sizes each card up itself. */
+export const isAuto = (dial: number) => presetOf(dial) === 'balanced';
+
 export interface Tag {
   model: string;
   effort?: Effort;
@@ -58,13 +73,15 @@ export function parseTag(text: string, ladder: Rung[]): { tag: Tag | null; text:
 }
 
 /** A tag names the model; without an effort, the dial and complexity pick among that model's rungs. */
-export function tagOverride(ladder: Rung[], tag: Tag, dial: number, cx: number): ManualOverride {
-  return { model: tag.model, effort: tag.effort ?? pickRung(ladder.filter((r) => r.model === tag.model), dial, cx).effort };
+export function tagOverride(ladder: Rung[], tag: Tag, dial: number, cx: number, auto = false): ManualOverride {
+  const rungs = ladder.filter((r) => r.model === tag.model);
+  return { model: tag.model, effort: tag.effort ?? (auto ? autoRung : pickRung)(rungs, dial, cx).effort };
 }
 
-export function choose(settings: Settings, dial: number, prompt: string, manual: ManualOverride = {}): Choice {
+/** `auto` is for autopilot runs on a project whose dial sits on Auto (see autoRung). */
+export function choose(settings: Settings, dial: number, prompt: string, manual: ManualOverride = {}, auto = false): Choice {
   const cx = complexity(prompt);
-  const rung = pickRung(settings.ladder, dial, cx);
+  const rung = (auto ? autoRung : pickRung)(settings.ladder, dial, cx);
   const preset = presetOf(dial);
   return {
     model: manual.model || rung.model,

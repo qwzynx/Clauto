@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Db, DEFAULT_SETTINGS } from '../src/db.ts';
 import { UsageTracker, WINDOW_MS, WEEK_MS } from '../src/usage/limits.ts';
 import { Estimator, features, ridge, priorUnits, weight, mainModel } from '../src/usage/estimator.ts';
-import { choose, complexity, parseTag, pickRung, presetOf, tagOverride, PRESET_DIAL } from '../src/usage/presets.ts';
+import { autoRung, choose, complexity, isAuto, parseTag, pickRung, presetOf, tagOverride, PRESET_DIAL } from '../src/usage/presets.ts';
 import { inActiveHours, nextActiveStart } from '../src/autopilot/hours.ts';
 import { parseUsage } from '../src/claude/usage-api.ts';
 import type { RateInfo } from '../src/claude/types.ts';
@@ -226,6 +226,26 @@ test('dial picks cheaper rungs at Low and stronger at Max; manual overrides win'
   assert.equal(c.effort, 'high');
   assert.ok(c.appendNote.length > 0, 'Low adds the economy note');
   assert.equal(choose(DEFAULT_SETTINGS, 0.9, 'hi').appendNote, '');
+});
+
+test('Auto lets the card pick from the whole ladder', () => {
+  const ladder = DEFAULT_SETTINGS.ladder;
+  assert.ok(isAuto(PRESET_DIAL.balanced) && !isAuto(PRESET_DIAL.low) && !isAuto(PRESET_DIAL.max));
+  assert.deepEqual(autoRung(ladder, 0.5, 0), ladder[0]);
+  assert.deepEqual(autoRung(ladder, 0.5, 1), ladder[ladder.length - 1]);
+  // Beyond the ±25% band the plain dial would allow.
+  assert.equal(pickRung(ladder, 0.5, 1).effort !== 'max', true);
+  const small = choose(DEFAULT_SETTINGS, 0.5, 'Fix a typo in the README', {}, true);
+  const big = choose(
+    DEFAULT_SETTINGS,
+    0.5,
+    'Refactor the whole auth flow across server/src/auth.ts, server/src/app.ts and web/src/lib/api.ts, migrate sessions to the new store, and debug the race condition in token refresh.',
+    {},
+    true,
+  );
+  assert.equal(small.model, 'haiku');
+  assert.equal(big.model, 'opus');
+  assert.equal(tagOverride(ladder, { model: 'opus' }, 0.5, 1, true).effort, 'max');
 });
 
 test('ridge recovers a linear relation', () => {

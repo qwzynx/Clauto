@@ -9,13 +9,14 @@
     caption = '',
     sub = '',
     size = 220,
-  }: { value: number; caption?: string; sub?: string; size?: number } = $props();
+    labels = {},
+  }: { value: number; caption?: string; sub?: string; size?: number; labels?: Partial<Record<PresetId, string>> } = $props();
 
-  const PRESETS: { id: PresetId; label: string; at: number }[] = [
-    { id: 'low', label: 'Low', at: 0.15 },
-    { id: 'balanced', label: 'Balanced', at: 0.5 },
-    { id: 'max', label: 'Max', at: 0.9 },
-  ];
+  const PRESETS: { id: PresetId; label: string; at: number }[] = $derived([
+    { id: 'low', label: labels.low ?? 'Low', at: 0.15 },
+    { id: 'balanced', label: labels.balanced ?? 'Balanced', at: 0.5 },
+    { id: 'max', label: labels.max ?? 'Max', at: 0.9 },
+  ]);
 
   const w = $derived(size);
   const h = $derived(size * 0.62);
@@ -39,6 +40,7 @@
   );
 
   const preset = $derived(value < 0.34 ? 'low' : value < 0.67 ? 'balanced' : 'max');
+  const presetLabel = $derived(PRESETS.find((p) => p.id === preset)!.label);
 
   let svg: SVGSVGElement;
   let dragging = $state(false);
@@ -131,7 +133,7 @@
     aria-valuemin={0}
     aria-valuemax={100}
     aria-valuenow={Math.round(value * 100)}
-    aria-valuetext="{preset} ({Math.round(value * 100)}%)"
+    aria-valuetext="{presetLabel} ({Math.round(value * 100)}%)"
     onpointerdown={down}
     onpointermove={move}
     onpointerup={up}
