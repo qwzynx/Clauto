@@ -331,12 +331,14 @@ test('active hours wrap past midnight', () => {
   assert.equal(new Date(nextActiveStart(ah, at(12))).getHours(), 23);
 });
 
-test('the daily ramp opens the weekly cap a seventh at a time, Monday to Sunday', () => {
+test("planned by day, the weekly cap allows each day's share plus what earlier days left", () => {
   const day = (d: number) => new Date(2026, 8, 27 + d, 15); // 28 Sep 2026 is a Monday
-  const s = { weeklyCapPct: 70, weeklyRamp: true };
-  assert.deepEqual([1, 2, 3, 4, 5, 6, 7].map((d) => weekCapToday(s, day(d))), [10, 20, 30, 40, 50, 60, 70]);
-  assert.equal(weekCapToday({ ...s, weeklyRamp: false }, day(1)), 70);
-  assert.equal(weekCapToday({ weeklyCapPct: 3, weeklyRamp: true }, day(1)), 1);
+  const s = { weeklyCapPct: 80, weeklyRamp: true, weeklyDays: [10, 10, 15, 15, 15, 20, 15] };
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7].map((d) => weekCapToday(s, day(d))), [8, 16, 28, 40, 52, 68, 80]);
+  assert.equal(weekCapToday({ ...s, weeklyRamp: false }, day(1)), 80);
+  // A day with no share adds nothing; shares past 100% never lift the cap itself.
+  assert.equal(weekCapToday({ ...s, weeklyDays: [0, 0, 0, 0, 0, 50, 50] }, day(3)), 0);
+  assert.equal(weekCapToday({ ...s, weeklyDays: [60, 60, 0, 0, 0, 0, 0] }, day(2)), 80);
   const mid = new Date(nextMidnight(day(1)));
   assert.deepEqual([mid.getDate(), mid.getHours(), mid.getMinutes()], [29, 0, 0]);
 });

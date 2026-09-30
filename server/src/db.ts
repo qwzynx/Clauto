@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Project, ProjectConfig, Settings } from '../../shared/types.ts';
+import { EVEN_WEEK } from '../../shared/limits.ts';
 
 /** ~/.local/share/clauto on Linux, ~/Library/Application Support/Clauto on macOS, %LOCALAPPDATA%\Clauto on Windows. */
 export function defaultDataDir(): string {
@@ -76,6 +77,7 @@ export const DEFAULT_SETTINGS: Settings = {
   windowBudgetPct: 60,
   weeklyCapPct: 80,
   weeklyRamp: false,
+  weeklyDays: [...EVEN_WEEK],
   resumeOnWeeklyReset: false,
   activeHours: { enabled: false, start: '23:00', end: '07:00' },
   notifications: { desktop: true, blocked: true, testing: true, done: false, limits: true, errors: true },

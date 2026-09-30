@@ -226,6 +226,7 @@ export function createApp(opts: { db?: Db } = {}) {
     next.windowBudgetPct = clamp(next.windowBudgetPct, 1, 100);
     next.weeklyCapPct = clamp(next.weeklyCapPct, 1, 100);
     next.weeklyRamp = !!next.weeklyRamp;
+    next.weeklyDays = Array.isArray(next.weeklyDays) && next.weeklyDays.length === 7 ? next.weeklyDays.map((d) => clamp(Math.round(Number(d)), 0, 100)) : prev.weeklyDays;
     next.probeIntervalMin = clamp(next.probeIntervalMin, 10, 15);
     next.billing = next.billing === 'api' ? 'api' : 'subscription';
     next.apiWindowUsd = clamp(Number(next.apiWindowUsd) || prev.apiWindowUsd, 0.1, 100_000);
@@ -244,7 +245,9 @@ export function createApp(opts: { db?: Db } = {}) {
     }
     db.saveSettings(next);
     // Changing the limits is what lifts a reached weekly cap.
-    const limitsChanged = (['weeklyCapPct', 'weeklyRamp', 'windowBudgetPct', 'billing', 'apiWindowUsd', 'apiWeekUsd'] as const).some((k) => next[k] !== prev[k]);
+    const limitsChanged = (['weeklyCapPct', 'weeklyRamp', 'weeklyDays', 'windowBudgetPct', 'billing', 'apiWindowUsd', 'apiWeekUsd'] as const).some(
+      (k) => JSON.stringify(next[k]) !== JSON.stringify(prev[k]),
+    );
     if (limitsChanged) usage.setWeeklyCapHit(false);
     // A limit hit on one kind of billing says nothing about the other.
     if (next.billing !== prev.billing) {

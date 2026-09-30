@@ -3,7 +3,7 @@ import type { Ctx, Outcome, TaskRow } from './task.ts';
 import { TaskRunner, taskPrompt, fmtPct } from './task.ts';
 import { IdeaKeeper, IDEA_LANE } from './ideas.ts';
 import { inActiveHours, nextActiveStart, nextMidnight } from './hours.ts';
-import { weekCapToday } from '../../../shared/limits.ts';
+import { WEEKDAYS, weekCapToday, weekdayIndex } from '../../../shared/limits.ts';
 import { choose, complexity, isAuto, tagOverride, type Tag } from '../usage/presets.ts';
 import { features } from '../usage/estimator.ts';
 import { resolveBoardFile, isDir } from '../paths.ts';
@@ -323,11 +323,11 @@ export class Autopilot {
       this.c.notifier.send('limits', 'Weekly cap reached', `Claude is at ${fmtPct(st.week.usedPct)} of the week. Autopilot stops until ${until}.`);
       return capped();
     }
-    // With the daily ramp, today's share of the cap is a pause that lifts on its own at midnight.
+    // Planned by day, using up today's share of the cap is a pause that lifts on its own at midnight.
     const today = weekCapToday(s);
     if (today < s.weeklyCapPct && st.week.usedPct !== null && st.week.usedPct >= today) {
-      const day = new Date(now).toLocaleDateString([], { weekday: 'long' });
-      return { reason: `today's share of the weekly cap used (${fmtPct(st.week.usedPct)} of ${today}% on ${day}) — continues tomorrow`, until: nextMidnight() };
+      const day = WEEKDAYS[weekdayIndex(new Date(now))];
+      return { reason: `today's share of the weekly cap used (${fmtPct(st.week.usedPct)} of the ${today}% planned through ${day}) — continues tomorrow`, until: nextMidnight() };
     }
     const down = this.down();
     if (down) {

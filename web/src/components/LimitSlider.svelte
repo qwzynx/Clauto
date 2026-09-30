@@ -6,39 +6,41 @@
     label,
     hint = '',
     current = null,
-  }: { value: number; label: string; hint?: string; current?: number | null } = $props();
+    min = 1,
+    compact = false,
+  }: { value: number; label: string; hint?: string; current?: number | null; min?: number; compact?: boolean } = $props();
 
   let track: HTMLDivElement;
   let dragging = $state(false);
 
   function set(e: PointerEvent) {
     const box = track.getBoundingClientRect();
-    value = Math.round(Math.min(100, Math.max(1, ((e.clientX - box.left) / box.width) * 100)));
+    value = Math.round(Math.min(100, Math.max(min, ((e.clientX - box.left) / box.width) * 100)));
   }
   function key(e: KeyboardEvent) {
     const step = e.shiftKey ? 10 : 1;
     if (e.key === 'ArrowRight' || e.key === 'ArrowUp') value = Math.min(100, value + step);
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') value = Math.max(1, value - step);
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') value = Math.max(min, value - step);
     else return;
     e.preventDefault();
   }
 </script>
 
-<div class="py-2">
+<div class={compact ? 'py-1' : 'py-2'}>
   <div class="flex items-baseline justify-between gap-4">
     <div>
       <div class="text-sm font-medium">{label}</div>
       {#if hint}<div class="mt-0.5 text-[13px] text-ink-3">{hint}</div>{/if}
     </div>
-    <div class="tabular text-2xl font-semibold tracking-tight">{value}%</div>
+    <div class="tabular font-semibold tracking-tight {compact ? 'text-base' : 'text-2xl'}">{value}%</div>
   </div>
   <div
     bind:this={track}
-    class="relative mt-4 h-9 touch-none select-none {dragging ? 'cursor-grabbing' : 'cursor-pointer'}"
+    class="relative h-9 touch-none select-none {compact ? 'mt-1' : 'mt-4'} {dragging ? 'cursor-grabbing' : 'cursor-pointer'}"
     role="slider"
     tabindex="0"
     aria-label={label}
-    aria-valuemin={1}
+    aria-valuemin={min}
     aria-valuemax={100}
     aria-valuenow={value}
     onpointerdown={(e) => {

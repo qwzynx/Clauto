@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { Effort, Rung, Settings } from '../../../shared/types.ts';
-  import { weekCapToday } from '../../../shared/limits.ts';
+  import { EVEN_WEEK, WEEKDAYS, weekCapToday } from '../../../shared/limits.ts';
   import { api } from '../lib/api.ts';
+  import { pct } from '../lib/format.ts';
   import { app, toast } from '../lib/store.svelte.ts';
   import Toggle from '../components/Toggle.svelte';
   import LimitSlider from '../components/LimitSlider.svelte';
@@ -95,6 +96,7 @@
   }
   const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
   const u = $derived(app.state!.usage);
+  const dayTotal = $derived(s.weeklyDays.reduce((a, b) => a + b, 0));
   const current = (kind: 'window' | 'week') => (u.source === 'none' ? null : u[kind].usedPct);
 </script>
 
@@ -154,15 +156,29 @@
 
   <section class="card p-5">
     <h2 class="font-semibold">Usage limits for autopilot</h2>
-    <p class="mt-1 text-[13px] text-ink-3">Autopilot runs cards while there's budget left in the current 5-hour window, and stops completely once the week reaches the cap. Spread over the week, the cap also opens up a day at a time.</p>
+    <p class="mt-1 text-[13px] text-ink-3">Autopilot runs cards while there's budget left in the current 5-hour window, and stops completely once the week reaches the cap.</p>
     <div class="mt-3 divide-y divide-line">
       <LimitSlider bind:value={s.windowBudgetPct} label="Budget per 5-hour window" hint="Autopilot waits for the next window once this much is used." current={current('window')} />
       <LimitSlider bind:value={s.weeklyCapPct} label="Weekly cap" hint="Reaching it stops autopilot until you change these limits." current={current('week')} />
       <Toggle
         bind:checked={s.weeklyRamp}
-        label="Spread the cap over the week"
-        hint="Monday allows 1/7 of it, Tuesday 2/7, … Sunday all of it. Once today's share is used, autopilot waits until midnight.{s.weeklyRamp ? ` Today: ${weekCapToday(s, new Date(app.now))}%.` : ''}"
+        label="Plan the cap by day"
+        hint="Choose how much of the weekly cap each day may use. What a day leaves unused carries over; once today's share is used, autopilot waits until midnight."
       />
+      {#if s.weeklyRamp}
+        <div class="pb-2">
+          {#each WEEKDAYS as day, i}
+            <LimitSlider bind:value={s.weeklyDays[i]} label={day} hint="{pct((s.weeklyDays[i] * s.weeklyCapPct) / 100)} of the week" min={0} compact />
+          {/each}
+          <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-3">
+            <span>
+              Total <span class="tabular font-medium {dayTotal === 100 ? 'text-ink' : 'text-serious'}">{dayTotal}%</span> of the cap{dayTotal < 100 ? ', so the week ends below it' : dayTotal > 100 ? ', so the cap is reached before Sunday' : ''}
+              · today up to {weekCapToday(s, new Date(app.now))}% of the week
+            </span>
+            <button type="button" class="btn btn-ghost h-8 text-xs" onclick={() => (s.weeklyDays = [...EVEN_WEEK])}>Spread evenly</button>
+          </div>
+        </div>
+      {/if}
       <Toggle bind:checked={s.resumeOnWeeklyReset} label="Resume automatically after the weekly reset" hint="Off: a reached cap waits for you." />
     </div>
   </section>

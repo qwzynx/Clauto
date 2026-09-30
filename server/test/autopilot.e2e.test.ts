@@ -243,10 +243,10 @@ test('weekly cap stops all prompting until the limits change', async () => {
   stop(f);
 });
 
-test("the daily ramp waits for midnight once today's share is used, without tripping the weekly cap", async (t) => {
+test("planned by day, autopilot waits for midnight once today's share is used, without tripping the weekly cap", async (t) => {
   // On Sunday the whole cap applies, so there's no daily share to hit.
   if (new Date().getDay() === 0) return t.skip('Sunday');
-  const f = fixture(['Ramped card']);
+  const f = fixture(['Planned card']);
   addProject(f);
   f.db.saveSettings({ ...f.db.getSettings(), weeklyRamp: true });
   f.inst.usage.applyRate({ status: 'allowed', windowPct: 10, windowResetsAt: Date.now() + 3600_000, weekPct: 79, weekResetsAt: Date.now() + 3 * 86400_000 });
