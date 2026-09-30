@@ -1,6 +1,7 @@
 import type { AutopilotStatus, Choice, Project } from '../../../shared/types.ts';
-import type { Ctx, TaskRow } from './task.ts';
+import type { Ctx, Outcome, TaskRow } from './task.ts';
 import { TaskRunner, taskPrompt, fmtPct } from './task.ts';
+import { IdeaKeeper, IDEA_LANE } from './ideas.ts';
 import { inActiveHours, nextActiveStart } from './hours.ts';
 import { choose, complexity, tagOverride, type Tag } from '../usage/presets.ts';
 import { features } from '../usage/estimator.ts';
@@ -33,6 +34,7 @@ interface ProviderDown {
  */
 export class Autopilot {
   readonly tasks: TaskRunner;
+  readonly ideas: IdeaKeeper;
   status: AutopilotStatus;
   private c: Ctx;
   private timer: NodeJS.Timeout | null = null;
@@ -49,11 +51,14 @@ export class Autopilot {
   private held = new Set<number>();
   /** The server restarts once the current task is done, so no new one starts. */
   private draining = false;
+  /** Projects whose Icebox was already topped up (or tried) for the card about to start. */
+  private ideasTried = new Set<number>();
   onChange: (s: AutopilotStatus) => void = () => {};
 
   constructor(ctx: Ctx) {
     this.c = ctx;
     this.tasks = new TaskRunner(ctx);
+    this.ideas = new IdeaKeeper(ctx, this.tasks);
     const enabled = ctx.db.getMeta<boolean>('autopilotEnabled', false);
     this.status = { enabled, mode: enabled ? 'idle' : 'off', reason: enabled ? 'starting' : 'stopped', nextWakeAt: null, current: null };
     this.tasks.onStep = (t, step) => {
@@ -237,6 +242,18 @@ export class Autopilot {
         earliest = Math.min(earliest, gate.until);
         continue;
       }
+      // The Icebox gets its ideas first. After one attempt the card goes ahead even if it fell short,
+      // so a run that returns no usable ideas can't hold up the board; a limit or outage waits and tries again.
+      if (!this.ideasTried.has(p.id) && this.ideas.missing(p, file) > 0) {
+        const step = `adding ideas to the ${IDEA_LANE}`;
+        this.set({ mode: 'working', reason: step, current: { taskId: 0, projectId: p.id, title: `${p.name} ${IDEA_LANE}`, step, startedAt: Date.now() } });
+        return this.runExclusive(async () => {
+          const outcome = await this.ideas.fill(p, file, choice, this.abort!.signal);
+          if (outcome === 'finished' || outcome === 'blocked') this.ideasTried.add(p.id);
+          return outcome;
+        });
+      }
+      this.ideasTried.delete(p.id);
       this.set({ current: { taskId: 0, projectId: p.id, title: card.title, step: 'starting', startedAt: Date.now() } });
       return this.runExclusive(() => this.tasks.start(p, file, card, choice, est, this.abort!.signal));
     }
@@ -427,17 +444,17 @@ export class Autopilot {
     });
   }
 
-  private async runExclusive(fn: () => Promise<string>, resumed?: TaskRow) {
+  private async runExclusive(fn: () => Promise<Outcome>, resumed?: TaskRow) {
     this.busy = true;
     this.abort = new AbortController();
     if (resumed) this.c.notifier.send('info', 'Resuming task', resumed.title);
     try {
       const outcome = await fn();
       const waiting = this.tasks.pending();
-      if (outcome === 'unavailable') this.markDown(this.tasks.unavailableError);
-      if (outcome === 'rate-limited' && waiting) {
+      if (outcome === 'unavailable') this.markDown(waiting ? this.tasks.unavailableError : this.ideas.unavailableError);
+      if (outcome === 'rate-limited') {
         if (!this.c.usage.state().rateLimitedUntil) this.c.db.setMeta('limitHitUnknown', Date.now());
-        this.c.notifier.send('limits', 'Usage limit hit', 'Autopilot will continue this task after the limit resets.');
+        if (waiting) this.c.notifier.send('limits', 'Usage limit hit', 'Autopilot will continue this task after the limit resets.');
       }
     } catch (e) {
       this.c.notifier.send('errors', 'Autopilot error', (e as Error).message);

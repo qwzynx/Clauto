@@ -485,7 +485,7 @@ function parseEst(t: TaskRow): Estimate | null {
   }
 }
 
-function tryJson(text: string): Record<string, unknown> | null {
+export function tryJson(text: string): Record<string, unknown> | null {
   const m = /\{[\s\S]*\}\s*$/.exec(text.trim());
   if (!m) return null;
   try {

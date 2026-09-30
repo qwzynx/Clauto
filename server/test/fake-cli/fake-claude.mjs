@@ -13,6 +13,7 @@
 //   [split]        -> writes a.txt and b.txt and proposes two commits (one with a co-author line to strip)
 //   [own-file]     -> writes its work to <session>.txt instead of work.txt, so branches don't conflict
 //   [needs-input] also leaves partial work in partial.txt
+//   --json-schema asking for "ideas" -> that many Icebox ideas; none when a card on the board has [bad-ideas]
 // Every invocation is appended to $FAKE_LOG as JSON (argv + prompt).
 import { appendFileSync, writeFileSync, existsSync, unlinkSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -46,6 +47,17 @@ const has = (m) => prompt.includes(m) || original.includes(m);
 if (process.env.FAKE_DOWN && existsSync(process.env.FAKE_DOWN)) {
   out({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', session_id: session, total_cost_usd: 0, usage: {}, permission_denials: [], api_error_status: 529 });
   process.exit(1);
+}
+
+// Icebox ideas: as many as the schema asks for. The prompt lists the board's cards, so task markers don't apply.
+const schema = val('--json-schema') ? JSON.parse(val('--json-schema')) : null;
+if (schema?.properties?.ideas) {
+  const n = schema.properties.ideas.minItems;
+  const ideas = prompt.includes('[bad-ideas]') ? [] : Array.from({ length: n }, (_, i) => ({ title: `Idea ${session.slice(0, 4)}-${i + 1}`, details: `Why idea ${i + 1} helps.` }));
+  const reset = Math.floor(Date.now() / 1000) + 3 * 3600;
+  out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', resetsAt: reset, rateLimitType: 'five_hour', unifiedWindows: { five_hour: { utilization: util, resetsAt: reset }, seven_day: { utilization: util / 4, resetsAt: reset + 86400 * 3 } } }, session_id: session });
+  out({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify({ ideas }), structured_output: { ideas }, session_id: session, total_cost_usd: 0.05, usage: { input_tokens: 50, output_tokens: 20 }, permission_denials: [], num_turns: 1 });
+  process.exit(0);
 }
 
 if (has('[slow]')) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_SLOW_MS ?? 4000)));

@@ -185,6 +185,13 @@ export function insertCardTop(lane: Lane, card: CardItem) {
   else lane.items.push({ kind: 'raw', line: '' }, card, { kind: 'raw', line: '' }, { kind: 'raw', line: '' });
 }
 
+/** Put a card at the bottom of a lane, right after its last card. */
+export function insertCardBottom(lane: Lane, card: CardItem) {
+  const last = lane.items.findLastIndex((it) => it.kind === 'card');
+  if (last >= 0) lane.items.splice(last + 1, 0, card);
+  else insertCardTop(lane, card);
+}
+
 export function moveCard(b: Board, id: string, toLane: string): { from: string; to: string } {
   const found = findCard(b, id);
   if (!found) throw new Error(`card ${id} not found on board`);

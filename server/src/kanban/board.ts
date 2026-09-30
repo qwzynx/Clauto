@@ -11,6 +11,8 @@ import {
   setCardId,
   findCard,
   appendNote,
+  detectIndent,
+  insertCardBottom,
   moveCard,
   addMissingLanes,
   newBoardText,
@@ -120,6 +122,24 @@ export class BoardStore {
     this.mutate(file, (b) => {
       const found = findCard(b, id);
       if (found) appendNote(b, found.card, note);
+    });
+  }
+
+  /** Add new cards at the bottom of a lane, each with a Clauto id, a body and a note line. Returns their ids. */
+  addCards(file: string, laneName: string, items: { title: string; body: string; note: string }[]): string[] {
+    return this.mutate(file, (b) => {
+      const lane = findLane(b, laneName);
+      if (!lane) throw new Error(`lane "${laneName}" not found on board`);
+      const cr = b.crlf ? '\r' : '';
+      const indent = detectIndent(b);
+      return items.map((it) => {
+        const id = newCardId();
+        const card: CardItem = { kind: 'card', lines: [`- [ ] ${it.title} %%clauto:${id}%%${cr}`] };
+        for (const line of it.body.split('\n').filter((l) => l.trim())) card.lines.push(indent + line.trim() + cr);
+        appendNote(b, card, it.note);
+        insertCardBottom(lane, card);
+        return id;
+      });
     });
   }
 

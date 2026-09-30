@@ -124,7 +124,7 @@ export type RunStatus = 'running' | 'done' | 'error' | 'killed';
 
 export interface RunSummary {
   id: number;
-  kind: 'prompt' | 'task' | 'probe';
+  kind: 'prompt' | 'task' | 'probe' | 'ideas';
   projectId: number | null;
   taskId: number | null;
   model: string;

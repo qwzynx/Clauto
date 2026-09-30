@@ -5,7 +5,7 @@
   import { ago, pct, range } from '../lib/format.ts';
 
   let runs = $state<RunSummary[]>([]);
-  let kind = $state<'' | 'prompt' | 'task'>('');
+  let kind = $state<'' | 'prompt' | 'task' | 'ideas'>('');
 
   $effect(() => {
     void Object.keys(app.finished).length;
@@ -19,7 +19,7 @@
 <p class="mt-1 text-sm text-ink-2">Every prompt and task run, with its estimate and what it actually used.</p>
 
 <div class="mt-4 flex gap-2">
-  {#each [['', 'All'], ['prompt', 'Prompts'], ['task', 'Tasks']] as [k, l]}
+  {#each [['', 'All'], ['prompt', 'Prompts'], ['task', 'Tasks'], ['ideas', 'Ideas']] as [k, l]}
     <button class="chip" aria-pressed={kind === k} onclick={() => (kind = k as typeof kind)}>{l}</button>
   {/each}
 </div>

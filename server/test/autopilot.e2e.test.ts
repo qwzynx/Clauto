@@ -117,8 +117,13 @@ function stop(f: ReturnType<typeof fixture>) {
 const PROBE = 'Reply with just: ok';
 const allCalls = (log: string) =>
   existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
-/** The runs for cards, without the usage checks sent before work starts. */
-const fakeCalls = (log: string) => allCalls(log).filter((c) => c.prompt !== PROBE);
+const isIdeas = (c: { args: string[] }) => c.args.some((a) => a.includes('"ideas"'));
+/** The runs that brainstormed Icebox ideas. */
+const ideaCalls = (log: string) => allCalls(log).filter(isIdeas);
+/** The runs for cards and usage checks, without the Icebox ideas. */
+const workCalls = (log: string) => allCalls(log).filter((c) => !isIdeas(c));
+/** The runs for cards, without the usage checks sent before work starts or the Icebox ideas. */
+const fakeCalls = (log: string) => workCalls(log).filter((c) => c.prompt !== PROBE);
 
 before(() => mkdirSync(process.env.CLAUTO_DATA_DIR!, { recursive: true }));
 
@@ -138,7 +143,8 @@ test('happy path: This week → Doing → Testing with a note, a task branch and
   assert.match(sh(f.repo, 'show', `${branches[0]}:work.txt`), /Add feature/);
   // Card notes and history.
   const events = f.db.sql.prepare("SELECT to_lane FROM board_events WHERE actor = 'ai' ORDER BY id").all() as { to_lane: string }[];
-  assert.deepEqual(events.map((e) => e.to_lane), ['Doing', 'Testing', 'Doing', 'Testing']);
+  // The Icebox is filled once, before the first card; the second card finds it full.
+  assert.deepEqual(events.map((e) => e.to_lane), [...Array(5).fill('Icebox'), 'Doing', 'Testing', 'Doing', 'Testing']);
   // The prompt the CLI got is exactly the card, with the rules only in the appended system prompt.
   const first = fakeCalls(f.log)[0];
   assert.equal(first.prompt, 'Add feature A');
@@ -208,7 +214,7 @@ test('a board inside the repo is never committed as the AI’s work, and autoDon
 test('pause stops after the current task finishes', async () => {
   const f = fixture(['[slow] First', 'Second']);
   start(f);
-  await until(() => f.inst.autopilot.status.mode === 'working', 5000, 'working');
+  await until(() => f.inst.autopilot.status.current?.title === '[slow] First', 5000, 'working on the card');
   f.inst.autopilot.pause();
   assert.equal(f.inst.autopilot.status.mode, 'pausing');
   await until(() => f.inst.autopilot.status.mode === 'off', 15000, 'off');
@@ -396,7 +402,7 @@ test('without Claude\'s usage report, limits are checked with a prompt only righ
   insertCardTop(findLane(b, 'This week')!, { kind: 'card', lines: ['- [ ] First'] });
   writeFileSync(f.boardFile, serializeBoard(b));
   await until(() => lanes(f.boardFile).Testing.length === 1, 10000, 'first card done');
-  assert.deepEqual(allCalls(f.log).map((c) => c.prompt.split('\n')[0]).slice(0, 2), [PROBE, 'First']);
+  assert.deepEqual(workCalls(f.log).map((c) => c.prompt.split('\n')[0]).slice(0, 2), [PROBE, 'First']);
 
   // The run just reported the limits, so the next card starts without another check.
   const b2 = parseBoard(readFileSync(f.boardFile, 'utf8'));
@@ -418,7 +424,7 @@ test('a limit hit with no known reset waits out the 5-hour window, then checks b
   f.inst.autopilot.wake();
   await until(() => lanes(f.boardFile).Testing.length === 1, 10000, 'card done after the reset');
   stop(f);
-  assert.deepEqual(allCalls(f.log).map((c) => c.prompt.split('\n')[0]).slice(0, 2), [PROBE, 'Later']);
+  assert.deepEqual(workCalls(f.log).map((c) => c.prompt.split('\n')[0]).slice(0, 2), [PROBE, 'Later']);
 });
 
 test('a card the user moves back to This week is logged and runs as a new round', async () => {
@@ -468,6 +474,77 @@ test('the AI splits its work into the commits it proposes, without attribution l
   assert.deepEqual([settings.includeCoAuthoredBy, settings.attribution], [false, { commit: '', pr: '' }]);
   // Nor can it reach the board through its own tools: Clauto hands it the card.
   assert.ok(settings.permissions.deny.includes(`Read(/${realpathSync(f.boardFile)})`));
+});
+
+test('before a card starts, the Icebox is topped up to exactly 5 of the AI\'s own ideas', async () => {
+  const f = fixture(['First card', 'Second card']);
+  // The user's own Icebox cards stay and don't count toward the 5.
+  const b = parseBoard(readFileSync(f.boardFile, 'utf8'));
+  insertCardTop(findLane(b, 'Icebox')!, { kind: 'card', lines: ['- [ ] My own idea'] });
+  writeFileSync(f.boardFile, serializeBoard(b));
+  addProject(f);
+  f.inst.boot();
+  f.inst.autopilot.start();
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'first card done');
+  f.inst.autopilot.pause();
+  await until(() => f.inst.autopilot.status.mode === 'off', 15000, 'off');
+
+  const icebox = lanes(f.boardFile).Icebox;
+  assert.equal(icebox.length, 6);
+  assert.equal(icebox[0], 'My own idea');
+  assert.ok(icebox.slice(1).every((t) => /^Idea /.test(t)));
+  const text = readFileSync(f.boardFile, 'utf8');
+  assert.match(text, /- \[ \] Idea \S+ %%clauto:[0-9a-f]{6}%%\n\tWhy idea 1 helps\.\n\t↳ .* · idea from Clauto/);
+  // Ideas come first, from a read-only run that knows what's already on the board.
+  const calls = allCalls(f.log).filter((c) => c.prompt !== PROBE);
+  assert.ok(isIdeas(calls[0]));
+  assert.equal(calls[1].prompt, 'First card');
+  assert.match(calls[0].prompt, /Suggest 5 new ideas[\s\S]*- My own idea\n- First card\n- Second card/);
+  const args: string[] = calls[0].args;
+  const allowed = args.slice(args.indexOf('--allowedTools') + 1, args.indexOf('--disallowedTools'));
+  assert.ok(allowed.includes('Read') && !allowed.includes('Edit') && !allowed.includes('Write'));
+  assert.deepEqual(args.slice(args.indexOf('--disallowedTools') + 1, args.indexOf('--disallowedTools') + 4), ['Edit', 'Write', 'NotebookEdit']);
+
+  // The user takes one idea into the Backlog and deletes another: exactly two new ones replace them.
+  const b2 = parseBoard(readFileSync(f.boardFile, 'utf8'));
+  const ice = findLane(b2, 'Icebox')!;
+  const [, taken, dropped] = cards(ice);
+  ice.items.splice(ice.items.indexOf(taken), 1);
+  ice.items.splice(ice.items.indexOf(dropped), 1);
+  insertCardTop(findLane(b2, 'Backlog')!, taken);
+  writeFileSync(f.boardFile, serializeBoard(b2));
+  f.inst.autopilot.start();
+  await until(() => lanes(f.boardFile).Testing.length === 2, 15000, 'second card done');
+  stop(f);
+  assert.equal(ideaCalls(f.log).length, 2);
+  assert.match(ideaCalls(f.log)[1].prompt, /^Suggest 2 new ideas/);
+  const after = lanes(f.boardFile);
+  assert.equal(after.Icebox.length, 6);
+  assert.equal(after.Backlog.length, 1);
+});
+
+test('ideas run on a cheap model even when the card runs on Opus', async () => {
+  const f = fixture(['Expensive card']);
+  addProject(f, { model: 'opus', effort: 'max' });
+  // An Opus/max estimate would otherwise not fit the default 5-hour budget.
+  f.db.saveSettings({ ...f.db.getSettings(), windowBudgetPct: 100 });
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'card done');
+  stop(f);
+  const flags = (c: { args: string[] }) => [c.args[c.args.indexOf('--model') + 1], c.args[c.args.indexOf('--effort') + 1]];
+  assert.deepEqual(flags(ideaCalls(f.log)[0]), ['sonnet', 'medium']);
+  assert.deepEqual(flags(fakeCalls(f.log)[0]), ['opus', 'max']);
+  const run = f.db.sql.prepare("SELECT model, effort FROM runs WHERE kind = 'ideas'").get() as { model: string; effort: string };
+  assert.deepEqual([run.model, run.effort], ['sonnet', 'medium']);
+});
+
+test('a run that returns no usable ideas doesn\'t hold up the card', async () => {
+  const f = fixture(['[bad-ideas] Card']);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'card done');
+  stop(f);
+  assert.equal(ideaCalls(f.log).length, 1);
+  assert.deepEqual(lanes(f.boardFile).Icebox, []);
 });
 
 const local = { incoming: { socket: { remoteAddress: '127.0.0.1' } } };
