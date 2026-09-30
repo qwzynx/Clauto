@@ -21,7 +21,7 @@ import { Notifier } from './notify.ts';
 import { Autopilot } from './autopilot/loop.ts';
 import { Shipper } from './autopilot/ship.ts';
 import { allowedToolsFor, DEFAULT_CLAUDE_TOOLS } from './autopilot/task.ts';
-import { isRepo } from './autopilot/git.ts';
+import { branchNameProblem, branchNames, isRepo } from './autopilot/git.ts';
 import { MODELS } from './claude/claude.ts';
 import { computeStats } from './stats.ts';
 import { apiKeyHint, setApiKey } from './billing.ts';
@@ -441,6 +441,11 @@ export function createApp(opts: { db?: Db } = {}) {
     if (!p) return c.json({ error: 'not found' }, 404);
     return c.json(await checkProject(p));
   });
+  app.get('/api/projects/:id/branches', async (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    return c.json(isDir(p.dir) && (await isRepo(p.dir)) ? await branchNames(p.dir) : []);
+  });
   app.get('/api/projects/:id/board', (c) => {
     const p = db.getProject(Number(c.req.param('id')));
     if (!p) return c.json({ error: 'not found' }, 404);
@@ -542,6 +547,9 @@ function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {
     if (v && !isAbsolute(v)) throw new Error(`${k === 'dir' ? 'Project folder' : 'Kanban path'} must be an absolute path`);
     cfg[k] = v ? resolve(v) : '';
   }
+  cfg.pushBranch = String(cfg.pushBranch ?? '').trim();
+  const problem = branchNameProblem(cfg.pushBranch);
+  if (problem) throw new Error(`Push branch "${cfg.pushBranch}": ${problem}`);
   cfg.dial = clamp(Number(cfg.dial), 0, 1);
   cfg.allowedTools = (cfg.allowedTools ?? []).map((t) => String(t).trim()).filter(Boolean);
   if (!cfg.model) delete cfg.model;

@@ -79,6 +79,7 @@ function addProject(f: ReturnType<typeof fixture>, extra: Partial<Project> = {})
     allowedTools: [],
     extraInstructions: '',
     baseBranch: 'main',
+    pushBranch: '',
     allowPush: false,
     autoDone: false,
     enabled: true,
@@ -593,6 +594,59 @@ test('review and push: ready branches merge into main as linear history, get pus
   assert.match(readFileSync(f.boardFile, 'utf8'), /merged into main and pushed · 1 commit/);
   assert.equal(f.inst.shipper.readyCount(p.id), 0);
   assert.equal((await apiGet(f, `/projects/${p.id}/changes`)).branches.length, 0);
+});
+
+test('review and push: with a push branch, cards merge into that branch and only it is pushed', async () => {
+  const f = fixture(['[own-file] One'], { remote: true });
+  addProject(f, { pushBranch: 'alice/work' });
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 20000, 'card in Testing');
+  f.inst.autopilot.pause();
+  const p = f.db.listProjects()[0];
+  const mainBefore = sh(f.repo, 'rev-parse', 'main');
+
+  const view = await apiGet(f, `/projects/${p.id}/changes`);
+  assert.equal(view.base, 'alice/work');
+  assert.equal(view.startsFrom, 'main');
+  assert.deepEqual(view.branches.map((b: any) => [b.title, b.ready, b.commits.length]), [['[own-file] One', true, 1]]);
+
+  assert.equal((await apiPost(f, `/projects/${p.id}/ship`, { branches: view.branches.map((b: any) => b.branch) })).status, 200);
+  await until(() => f.inst.shipper.job(p.id)?.state !== 'running', 15000, 'merge finished');
+  const job = f.inst.shipper.job(p.id)!;
+  assert.equal(job.error, null);
+  assert.equal(job.pushed, true);
+
+  // main stays where it was, here and on the remote; the work is on alice/work.
+  assert.equal(sh(f.repo, 'rev-parse', 'main'), mainBefore);
+  assert.equal(sh(f.remote, 'rev-parse', 'main'), mainBefore);
+  assert.equal(sh(f.repo, 'rev-list', '--count', 'alice/work'), '2');
+  assert.equal(sh(f.remote, 'rev-parse', 'alice/work'), sh(f.repo, 'rev-parse', 'alice/work'));
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.match(readFileSync(f.boardFile, 'utf8'), /merged into alice\/work and pushed/);
+  const after = await apiGet(f, `/projects/${p.id}/changes`);
+  assert.equal(after.startsFrom, null);
+  assert.deepEqual(after.unpushed, []);
+
+  // The next card builds on the push branch.
+  const b = parseBoard(readFileSync(f.boardFile, 'utf8'));
+  insertCardTop(findLane(b, 'This week')!, { kind: 'card', lines: ['- [ ] [own-file] Two'] });
+  writeFileSync(f.boardFile, serializeBoard(b));
+  f.inst.autopilot.start();
+  await until(() => lanes(f.boardFile).Testing.length === 1, 20000, 'second card in Testing');
+  f.inst.autopilot.pause();
+  const task = f.db.sql.prepare('SELECT base FROM tasks ORDER BY id DESC LIMIT 1').get() as { base: string };
+  assert.equal(task.base, 'alice/work');
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'alice/work');
+});
+
+test('a push branch must be a valid branch outside clauto/*', async () => {
+  const f = fixture([]);
+  for (const pushBranch of ['clauto/mine', 'has space', '-x', 'a..b']) {
+    const res = await apiPost(f, '/projects', { name: 'P', dir: f.repo, kanbanPath: f.boardFile, pushBranch });
+    assert.equal(res.status, 400, pushBranch);
+  }
+  const ok = await apiPost(f, '/projects', { name: 'P', dir: f.repo, kanbanPath: f.boardFile, pushBranch: ' me/autopilot ' });
+  assert.equal(((await ok.json()) as Project).pushBranch, 'me/autopilot');
 });
 
 test('review and push: a conflicting branch is skipped and kept; a dirty tree blocks the merge', async () => {

@@ -105,6 +105,7 @@ export const DEFAULT_PROJECT: ProjectConfig = {
   allowedTools: [],
   extraInstructions: '',
   baseBranch: 'main',
+  pushBranch: '',
   allowPush: false,
   autoDone: false,
   enabled: true,

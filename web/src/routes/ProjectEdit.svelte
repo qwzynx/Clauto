@@ -23,6 +23,7 @@
     allowedTools: [],
     extraInstructions: '',
     baseBranch: 'main',
+    pushBranch: '',
     allowPush: false,
     autoDone: false,
     enabled: true,
@@ -35,6 +36,7 @@
   let board = $state<BoardView | null>(null);
   let defaults = $state<string[]>([]);
   let models = $state<string[]>([]);
+  let branches = $state<string[]>([]);
   let confirmDelete = $state(false);
   let reviewing = $state(false);
   let browsing = $state<'dir' | 'kanbanPath' | null>(null);
@@ -70,6 +72,7 @@
         pinModel = !!(p.model || p.effort);
       }
       refresh();
+      api.get<string[]>(`/projects/${id}/branches`).then((b) => (branches = b)).catch(() => {});
     }
   });
 
@@ -208,8 +211,17 @@
           </label>
           <label class="mt-4 block">
             <span class="text-sm font-medium">Base branch</span>
-            <input class="input mono mt-1.5" bind:value={form.baseBranch} placeholder="main" spellcheck="false" />
+            <input class="input mono mt-1.5" bind:value={form.baseBranch} placeholder="main" spellcheck="false" list="branch-names" />
           </label>
+          <label class="mt-4 block">
+            <span class="text-sm font-medium">Push branch</span>
+            <span class="block text-[13px] text-ink-3">
+              Where <em>Review &amp; push</em> merges finished cards and pushes them, and where new cards start. Sharing the repo with others? Pick a branch of your own, e.g.
+              <code class="font-mono">you/autopilot</code>; it's created from the base branch if it doesn't exist yet. Leave empty to use the base branch.
+            </span>
+            <input class="input mono mt-1.5" bind:value={form.pushBranch} placeholder={form.baseBranch || 'main'} spellcheck="false" list="branch-names" />
+          </label>
+          <datalist id="branch-names">{#each branches as b}<option value={b}></option>{/each}</datalist>
         </div>
       </div>
     </section>

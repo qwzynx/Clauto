@@ -81,6 +81,7 @@ In **Projects → Add project**, set:
 - **Project folder**: the git repo the AI works in.
 - **Kanban board**: the Obsidian Kanban `.md` file, or the folder it's in. Clauto reads and writes only this file in your vault, plus it reads the notes a card links to (see *Linked notes* below). Use *Create board / Add missing lanes* to get the standard lanes: Icebox, Backlog, This week, Doing, Blocked, Testing, Done. You can also copy [`templates/Project Board.md`](templates/Project%20Board.md) into your vault's templates folder and make boards from it in Obsidian.
 - **Test command**, **base branch**, the **dial** (or a pinned model and effort; a card can override either with a tag like `#opus max` or `#sonnet`), **allowed permissions**, and optional extra instructions.
+- **Push branch** (optional): the branch *Review & push* merges finished cards into and pushes. Leave it empty to use the base branch. When several people run Clauto on the same repo, each can pick a branch of their own (e.g. `alice/autopilot`) and open pull requests from it, so nobody pushes straight to `main`. If the branch doesn't exist yet, the first merge creates it from its copy on the remote, or else from the base branch. From then on, new cards start from it.
 
 Projects are an ordered list, and autopilot goes through them by priority (drag to reorder).
 
@@ -89,17 +90,17 @@ Projects are an ordered list, and autopilot goes through them by priority (drag 
 - It only takes cards from **This week**, top card first. Backlog is yours, and so are your own Icebox cards.
 - **Icebox ideas:** before it starts a card, autopilot makes sure the project's Icebox holds exactly 5 of its own ideas. If some are missing, the AI looks through the repository (read-only, it can't change files) and suggests the missing ones. These runs use the model and effort set under *Settings → Icebox ideas* (Sonnet at medium effort by default), whatever the dial or the project's pinned model says, avoiding anything already on the board. They're added at the bottom of the Icebox with a `↳ … · idea from Clauto` note. Only ideas Clauto added count toward the 5, so your own Icebox cards are never touched. When you move an idea out of the Icebox or delete it, a new one replaces it before the next card. If the AI returns no usable ideas, the card still goes ahead and the Icebox is tried again before the next one. Boards without an Icebox lane are skipped.
 - **Each card:**
-  - A branch `clauto/<id>-<slug>` is created from the base branch.
+  - A branch `clauto/<id>-<slug>` is created from the push branch, or from the base branch while there's no push branch yet.
   - The card moves to Doing.
   - The AI runs headless with the project's allowlist.
   - The test command runs (through `sh`, or `cmd.exe` on Windows). If it fails, the AI gets one fix attempt in the same session.
-  - Changes are committed on the branch, split the way the AI proposes (usually one commit, more only for independent changes). Anything it didn't assign goes into the last commit, so there are no stray extra commits. Then the base branch is checked out again.
+  - Changes are committed on the branch, split the way the AI proposes (usually one commit, more only for independent changes). Anything it didn't assign goes into the last commit, so there are no stray extra commits. Then the branch it started from is checked out again.
   - The card moves to **Testing** (or **Done** if *auto-Done* is on and tests pass).
 - **Blocked:** a card goes to Blocked when the AI asks a question, fails twice, or needs a permission you haven't allowed. Clauto writes why on the card and commits any partial work to the task branch. Answer on the card and drag it back to This week to retry it as a new round. The retry continues on the same branch, and the partial-work commit is folded into the final commits.
 - **Linked notes:** if a card links to other notes (`[[Note]]`, `![[Note]]`, `[text](Note.md)`), Clauto reads them and adds them to the prompt under the card. They're resolved the way Obsidian does: by path, or by name anywhere in the vault, nearest to the board first. The AI never gets access to the vault itself: every Claude run (autopilot, prompts, probes) gets permission deny rules for each configured vault, so its own tools can't read, search, list or edit anything there. If a project folder sits inside a vault, only that folder is open to it. Only notes linked directly from the card are read. Links inside those notes aren't followed, and notes outside the vault or in hidden folders (`.obsidian`, `.trash`) are skipped. Each note is capped at 20k characters, with at most 10 notes and 60k characters per card.
 - **Card notes:** every move adds one line to the card, e.g. `↳ 2026-09-27 14:02 · made the change · 3% (est 2–7%) · clauto/1b8f1a-cache-avatars@fa8792b · tests pass`.
 - **Git safety:**
-  - Autopilot never pushes unless you turn on *Allow pushing* for the project. Even then it only pushes `clauto/*` branches, never with force. The base branch is pushed only when you press **Merge & push** in *Review & push*.
+  - Autopilot never pushes unless you turn on *Allow pushing* for the project. Even then it only pushes `clauto/*` branches, never with force. The base branch (or the push branch, if set) is pushed only when you press **Merge & push** in *Review & push*.
   - Commits are yours: Clauto removes any `Co-Authored-By` or "Generated with" lines, and Claude runs have attribution turned off.
   - A dirty working tree puts the project on hold, with one notification, instead of blocking cards.
   - A board file that lives inside the repo is never committed as the AI's work.
@@ -117,7 +118,7 @@ Projects are an ordered list, and autopilot goes through them by priority (drag 
 
 ## Review & push
 
-Every project has a **Review & push** button (on the Projects list and the project page). It shows a badge with the number of finished cards. It works like a pull request for everything autopilot finished:
+Every project has a **Review & push** button (on the Projects list and the project page). It shows a badge with the number of finished cards. It works like a pull request for everything autopilot finished. Below, "base branch" means the project's push branch when one is set:
 
 - The dialog lists each finished `clauto/*` branch with its card, lane, test result, commits and changed files. It also lists commits on the base branch that aren't pushed yet.
 - Cards in Testing or Done are ticked. Cards with partial work from a blocked round aren't ticked by default.

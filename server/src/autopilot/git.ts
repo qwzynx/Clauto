@@ -55,6 +55,41 @@ export async function resolveBase(dir: string, preferred: string): Promise<strin
   return currentBranch(dir);
 }
 
+/** Where a new card starts: the push branch once it exists here, else the base branch. */
+export async function startBranch(dir: string, base: string, push: string): Promise<string> {
+  if (push && (await branchExists(dir, push))) return push;
+  return resolveBase(dir, base);
+}
+
+/** Why `name` can't be a push branch, or null. Follows `git check-ref-format --branch`. */
+export function branchNameProblem(name: string): string | null {
+  if (!name) return null;
+  if (name.startsWith('clauto/')) return 'clauto/* is where card branches live';
+  if (
+    name.startsWith('-') ||
+    name.startsWith('/') ||
+    name.endsWith('/') ||
+    name.endsWith('.') ||
+    name.endsWith('.lock') ||
+    name === '@' ||
+    name.includes('..') ||
+    name.includes('//') ||
+    name.includes('@{') ||
+    name.split('/').some((part) => part.startsWith('.')) ||
+    /[\x00-\x20\x7f~^:?*[\\]/.test(name)
+  ) {
+    return 'not a valid git branch name';
+  }
+  return null;
+}
+
+/** Local and remote branch names, without Clauto's card branches. */
+export async function branchNames(dir: string): Promise<string[]> {
+  const local = (await git(dir, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/'])).out.split('\n');
+  const remote = (await git(dir, ['for-each-ref', '--format=%(refname:lstrip=3)', 'refs/remotes/'])).out.split('\n');
+  return [...new Set([...local, ...remote])].filter((b) => b && b !== 'HEAD' && !b.startsWith('clauto/')).sort();
+}
+
 export async function checkoutTaskBranch(dir: string, base: string, branch: string) {
   if (await branchExists(dir, branch)) {
     await ok(dir, ['checkout', branch]);

@@ -104,6 +104,7 @@
         {:else if view.remote}Merges the cards you pick into <code class="font-mono">{base}</code> (no merge commits), runs the tests and pushes to
           <code class="font-mono">{view.remote}</code>.
         {:else}This repo has no remote, so the cards you pick are merged into <code class="font-mono">{base}</code> only.{/if}
+        {#if view?.startsFrom}<code class="font-mono">{base}</code> doesn't exist here yet, so it's created from <code class="font-mono">{view.startsFrom}</code>.{/if}
       </p>
     </div>
     <button class="text-ink-3 hover:text-ink disabled:opacity-40" onclick={() => dlg.close()} disabled={running} aria-label="Close"><Icon name="close" /></button>

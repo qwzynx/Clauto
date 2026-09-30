@@ -28,6 +28,12 @@ export interface ProjectConfig {
   allowedTools: string[];
   extraInstructions: string;
   baseBranch: string;
+  /**
+   * The branch finished cards are merged into and pushed, e.g. your own branch when several
+   * people run Clauto on the same repo. Empty means the base branch. New cards start from it
+   * once it exists; until then it is created from its remote copy or the base branch.
+   */
+  pushBranch: string;
   allowPush: boolean;
   autoDone: boolean;
   enabled: boolean;
@@ -241,7 +247,10 @@ export interface BranchChange {
 }
 
 export interface ChangesView {
+  /** The branch the cards are merged into and pushed: the project's push branch, or its base branch. */
   base: string;
+  /** When that branch doesn't exist here yet: what it will be created from. */
+  startsFrom: string | null;
   /** Remote to push to, null when the repo has none. */
   remote: string | null;
   /** Commits on the base branch that the remote doesn't have yet. */

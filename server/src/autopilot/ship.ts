@@ -42,15 +42,21 @@ export class Shipper {
 
   async changes(p: Project): Promise<ChangesView> {
     const job = this.job(p.id);
-    const empty = (blocker: string): ChangesView => ({ base: p.baseBranch, remote: null, unpushed: [], branches: [], blocker, job });
+    const empty = (blocker: string): ChangesView => ({ base: p.pushBranch || p.baseBranch, startsFrom: null, remote: null, unpushed: [], branches: [], blocker, job });
     if (!isDir(p.dir)) return empty('Project folder does not exist.');
     if (!(await g.isRepo(p.dir))) return empty('Project folder is not a git repository.');
 
-    const base = await g.resolveBase(p.dir, p.baseBranch);
+    const base = p.pushBranch || (await g.resolveBase(p.dir, p.baseBranch));
     const remote = await g.pushRemote(p.dir);
+    const tracking = remote ? `refs/remotes/${remote}/${base}` : null;
+    // Cards are compared against what the branch holds, or will hold once the merge creates it.
+    let ref = base;
+    let startsFrom: string | null = null;
     let unpushed: ChangesView['unpushed'] = [];
-    if (remote) {
-      const tracking = `refs/remotes/${remote}/${base}`;
+    if (!(await g.branchExists(p.dir, base))) {
+      ref = await this.startPoint(p, base, remote);
+      startsFrom = ref === tracking ? `${remote}/${base}` : ref;
+    } else if (tracking) {
       unpushed = await g.commits(p.dir, (await g.refExists(p.dir, tracking)) ? `${tracking}..${base}` : base, 50);
     }
 
@@ -58,10 +64,10 @@ export class Shipper {
     const file = this.boardFile(p);
     const branches: (BranchChange & { order: number })[] = [];
     for (const branch of await g.taskBranches(p.dir)) {
-      if ((await g.aheadCount(p.dir, base, branch)) === 0) continue;
+      if ((await g.aheadCount(p.dir, ref, branch)) === 0) continue;
       const task = tasks.get(branch);
-      const commits = await g.commits(p.dir, `${base}..${branch}`);
-      const files = await g.changedFiles(p.dir, base, branch);
+      const commits = await g.commits(p.dir, `${ref}..${branch}`);
+      const files = await g.changedFiles(p.dir, ref, branch);
       let lane: string | null = null;
       if (task && file) {
         try {
@@ -89,7 +95,14 @@ export class Shipper {
       });
     }
     branches.sort((a, b) => a.order - b.order);
-    return { base, remote, unpushed, branches: branches.map(({ order: _o, ...b }) => b), blocker: await this.blocker(p), job };
+    return { base, startsFrom, remote, unpushed, branches: branches.map(({ order: _o, ...b }) => b), blocker: await this.blocker(p), job };
+  }
+
+  /** What a push branch that doesn't exist here yet is created from: its remote copy, else the base branch. */
+  private async startPoint(p: Project, branch: string, remote: string | null): Promise<string> {
+    const tracking = `refs/remotes/${remote}/${branch}`;
+    if (remote && (await g.refExists(p.dir, tracking))) return tracking;
+    return g.resolveBase(p.dir, p.baseBranch);
   }
 
   /** Why the project can't be merged right now, or null. */
@@ -136,12 +149,19 @@ export class Shipper {
     };
     const original = await g.currentBranch(dir).catch(() => base);
     try {
-      if (original !== base) await g.checkout(dir, base);
-
       if (remote) {
         step(`fetching ${remote}/${base}`);
         const f = await g.git(dir, ['fetch', '-q', remote, base]);
         if (f.code !== 0 && !/couldn't find remote ref/i.test(f.err)) throw new Error(`Could not fetch from ${remote}: ${f.err || f.out}`);
+      }
+      if (!(await g.branchExists(dir, base))) {
+        const from = await this.startPoint(p, base, remote);
+        step(`creating ${base}`);
+        await g.gitOk(dir, ['branch', '-q', '--no-track', base, from]);
+      }
+      if (original !== base) await g.checkout(dir, base);
+
+      if (remote) {
         const tracking = `refs/remotes/${remote}/${base}`;
         if ((await g.refExists(dir, tracking)) && !(await g.isAncestor(dir, tracking, base))) {
           if (!(await g.isAncestor(dir, base, tracking))) {

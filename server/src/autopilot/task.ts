@@ -243,7 +243,7 @@ export class TaskRunner {
         const list = dirty.slice(0, 3).join(', ') + (dirty.length > 3 ? ` +${dirty.length - 3} more` : '');
         return this.block(p, file, task, `Working tree has uncommitted changes (${list}). Commit or stash them, then move the card back to This week.`, false);
       }
-      const base = await g.resolveBase(p.dir, p.baseBranch);
+      const base = await g.startBranch(p.dir, p.baseBranch, p.pushBranch);
       // A retried card continues on its earlier branch (with any WIP), even if its title changed.
       const branch = prev?.branch && (await g.branchExists(p.dir, prev.branch)) ? prev.branch : `clauto/${card.id}-${g.slug(card.title)}`;
       await g.checkoutTaskBranch(p.dir, base, branch);

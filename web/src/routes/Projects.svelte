@@ -87,6 +87,7 @@
           <div class="mt-1 flex flex-wrap gap-x-3 text-xs text-ink-3">
             {#if p.model}<span>{p.model}{p.effort ? ` · ${p.effort}` : ''}</span>{/if}
             {#if p.testCommand}<span class="font-mono">{p.testCommand}</span>{/if}
+            {#if p.pushBranch}<span class="font-mono">→ {p.pushBranch}</span>{/if}
             {#if p.allowPush}<span class="text-serious">push allowed</span>{/if}
             {#if p.autoDone}<span>auto-Done</span>{/if}
           </div>
