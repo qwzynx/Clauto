@@ -59,10 +59,31 @@ function webBuilt(): boolean {
   return existsSync(join(repoRoot(), 'web/dist/index.html'));
 }
 
+/** The commit the web build was made from, recorded next to the build so `update` can tell a stale one. */
+const builtMarker = () => join(repoRoot(), 'web/dist/.built-commit');
+const headCommit = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot(), encoding: 'utf8' }).trim();
+
+function markBuilt() {
+  try {
+    writeFileSync(builtMarker(), headCommit());
+  } catch {
+    // not a git checkout: `update` will just rebuild next time
+  }
+}
+
+function webBuiltAtHead(): boolean {
+  try {
+    return webBuilt() && readFileSync(builtMarker(), 'utf8').trim() === headCommit();
+  } catch {
+    return false;
+  }
+}
+
 function buildWeb() {
   say('Building the web UI…');
   const r = crossSpawn.sync('npm', ['run', 'build', '--silent'], { cwd: repoRoot(), stdio: 'inherit' });
   if (r.status !== 0) throw new Error('web build failed (run `npm install` first?)');
+  markBuilt();
 }
 
 // --- start / stop -------------------------------------------------------
@@ -445,9 +466,10 @@ export async function update(port: number): Promise<void> {
   const before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
   run('git', ['pull', '--ff-only']);
   const after = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
-  if (before === after && webBuilt()) return say('Already up to date.');
+  if (before === after && webBuiltAtHead()) return say('Already up to date.');
   run('npm', ['install', '--no-audit', '--no-fund']);
   run('npm', ['run', 'build']);
+  markBuilt();
   if (await isRunning(port)) await restart(port);
   say('Updated.');
 }
