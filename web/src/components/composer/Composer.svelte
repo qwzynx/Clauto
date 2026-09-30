@@ -1,0 +1,438 @@
+<script lang="ts" module>
+  // Last focus request this session already acted on (survives remounts, so going back to the page doesn't refocus).
+  let consumed = 0;
+</script>
+
+<script lang="ts">
+  import { onMount, tick, untrack } from 'svelte';
+  import type { AppState, EstimateResponse, ManualOverride, PresetId } from '../../../../shared/types.ts';
+  import Panel from '../../ui/Panel.svelte';
+  import PanelHeader from '../../ui/PanelHeader.svelte';
+  import Kbd from '../../ui/Kbd.svelte';
+  import Spinner from '../../ui/Spinner.svelte';
+  import UsageDial from '../UsageDial.svelte';
+  import EstimateBar from '../EstimateBar.svelte';
+  import ProjectPicker from '../ProjectPicker.svelte';
+  import Segmented from '../Segmented.svelte';
+  import Icon from '../Icon.svelte';
+  import RunOutput from './RunOutput.svelte';
+  import ModelSheet from './ModelSheet.svelte';
+  import ManualModel from './ManualModel.svelte';
+  import { composerState } from './state.svelte.ts';
+  import { api } from '../../lib/api.ts';
+  import { app, toast, ui } from '../../lib/store.svelte.ts';
+  import { persisted, PREF } from '../../lib/prefs.svelte.ts';
+  import { media } from '../../lib/media.svelte.ts';
+  import { motion } from '../../lib/motion.svelte.ts';
+  import { shortcut } from '../../lib/shortcuts.svelte.ts';
+  import { stopRun, pending } from '../../lib/actions.ts';
+  import { pct, range } from '../../lib/format.ts';
+
+  let { s, class: cls = '', style = undefined }: { s: AppState; class?: string; style?: string } = $props();
+
+  // Existing storage keys: clauto-draft, clauto-dial, clauto-project (+ clauto.ui.manual).
+  const draft = persisted<string>(PREF.draft, '');
+  const dial = persisted<number>(PREF.dial, 0.5);
+  const project = persisted<number | null>(PREF.project, null);
+  const manualOpen = persisted<boolean>('clauto.ui.manual', false);
+
+  let manual = $state<ManualOverride>({});
+  let est = $state<EstimateResponse | null>(null);
+  let runId = $state<number | null>(composerState.run?.id ?? null);
+  let startedAt = $state<number | null>(composerState.run?.startedAt ?? null);
+  let sending = $state(false);
+  let models = $state<string[]>([]);
+  let sheet = $state(false);
+  let focused = $state(false);
+  let ta = $state<HTMLTextAreaElement>();
+  let root = $state<HTMLElement>();
+
+  $effect(() => {
+    if (project.value !== null && !s.projects.some((p) => p.id === project.value)) project.value = null;
+  });
+  onMount(() => {
+    api.get<string[]>('/models').then((m) => (models = m)).catch(() => {});
+  });
+
+  // Live estimate, throttled rather than debounced so the dial's caption keeps up while dragging.
+  // Only the newest request may land.
+  let timer: ReturnType<typeof setTimeout>;
+  let lastSent = 0;
+  let seq = 0;
+  $effect(() => {
+    const body = { prompt: draft.value, dial: dial.value, projectId: project.value, manual: { ...manual } };
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      lastSent = Date.now();
+      const mine = ++seq;
+      try {
+        const res = await api.post<EstimateResponse>('/estimate', body);
+        if (mine === seq) est = res;
+      } catch {
+        // offline or PIN needed; shown elsewhere
+      }
+    }, Math.max(0, lastSent + 150 - Date.now()));
+    return () => clearTimeout(timer);
+  });
+
+  const usage = $derived(s.usage);
+  const logs = $derived(runId !== null ? (app.logs[runId] ?? []) : []);
+  const done = $derived(runId !== null ? (app.finished[runId] ?? null) : null);
+  const running = $derived(runId !== null && !done);
+  const isManual = $derived(!!(manual.model || manual.effort));
+  const modelOptions = $derived([...new Set([...s.settings.ladder.map((r) => r.model), ...models])]);
+  const choice = $derived(est?.choice ?? null);
+  const preset = $derived<PresetId>(choice?.preset ?? (dial.value < 0.34 ? 'low' : dial.value < 0.67 ? 'balanced' : 'max'));
+  const AT: Record<PresetId, number> = { low: 0.15, balanced: 0.5, max: 0.9 };
+  const dialCaption = $derived(choice ? choice.model : '…');
+  const dialSub = $derived(choice ? `${choice.effort} effort${isManual ? ' · manual' : ''}` : '');
+
+  // Warnings (inline, never blocking), except: the server answers 409 while autopilot works in the project.
+  const busyProject = $derived.by(() => {
+    const ap = s.autopilot;
+    if (ap.mode !== 'working' || !ap.current || project.value === null || ap.current.projectId !== project.value) return null;
+    return s.projects.find((p) => p.id === project.value) ?? null;
+  });
+  const budget = $derived(s.settings.windowBudgetPct);
+  const left = $derived(Math.max(0, budget - (usage.window.usedPct ?? 0)));
+  const overBudget = $derived(!!draft.value.trim() && !done && !!est?.estimate.window && usage.window.usedPct !== null && est.estimate.window.hi > left);
+  const canSend = $derived(!!draft.value.trim() && !sending && !running && !busyProject);
+
+  // Mirror the estimate as a hatched ghost on the 5h gauge while typing.
+  $effect(() => {
+    const w = est?.estimate.window;
+    composerState.estimate = draft.value.trim() && !running && !done && w ? { lo: w.lo, hi: w.hi } : null;
+    return () => (composerState.estimate = null);
+  });
+  $effect(() => {
+    ui.activeRunId = running ? runId : null;
+  });
+  $effect(() => () => (ui.activeRunId = null));
+
+  function autosize() {
+    if (!ta) return;
+    const phone = media.phone;
+    // Stay expanded while there is a draft, so tapping Send (which blurs the field) doesn't shift the layout under the finger.
+    const min = phone ? (focused || draft.value.trim() ? 116 : 68) : 96;
+    const max = phone ? Math.max(min, Math.round(innerHeight * 0.4)) : 360;
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.min(max, Math.max(min, ta.scrollHeight))}px`;
+  }
+  $effect(() => {
+    void draft.value;
+    void focused;
+    void media.phone;
+    tick().then(autosize);
+  });
+
+  function onFocus() {
+    focused = true;
+    if (media.phone) setTimeout(() => ta?.scrollIntoView({ block: 'start', behavior: motion.reduced ? 'auto' : 'smooth' }), 60);
+  }
+
+  async function send() {
+    if (!canSend) return;
+    sending = true;
+    const refocus = document.activeElement === ta;
+    try {
+      const res = await api.post<{ runId: number }>('/prompt', {
+        prompt: draft.value,
+        dial: dial.value,
+        projectId: project.value,
+        manual,
+        resumeRunId: ui.followUp ?? undefined,
+      });
+      runId = res.runId;
+      startedAt = Date.now();
+      composerState.run = { id: res.runId, startedAt };
+      ui.followUp = null;
+      draft.value = '';
+      await tick();
+      autosize();
+      if (refocus) ta?.focus();
+    } catch (e) {
+      toast('error', 'Could not send', (e as Error).message);
+    } finally {
+      sending = false;
+    }
+  }
+
+  function closeOutput() {
+    runId = null;
+    startedAt = null;
+    composerState.run = null;
+  }
+  function followUp() {
+    if (runId === null) return;
+    ui.followUp = runId;
+    ta?.focus();
+  }
+
+  // focus request (sidebar "New prompt", "/"): the counter changes, focus once per change
+  $effect(() => {
+    const n = ui.focusComposer;
+    if (n === consumed) return;
+    consumed = n;
+    tick().then(() => {
+      ta?.focus();
+      ta?.scrollIntoView({ block: 'center', behavior: motion.reduced ? 'auto' : 'smooth' });
+    });
+  });
+
+  function within() {
+    return !!root && root.contains(document.activeElement);
+  }
+  $effect(() => {
+    // Registering pushes onto the shortcut list (reactive state): do it untracked or the effect feeds itself.
+    const offs = untrack(() => [
+      shortcut({ keys: 'mod+enter', allowInInput: true, when: within, run: () => void send(), label: 'Send prompt', group: 'Prompt' }),
+      shortcut({ keys: 'mod+.', allowInInput: true, when: () => running, run: () => runId !== null && void stopRun(runId), label: 'Stop the running prompt', group: 'Prompt' }),
+      ...(['low', 'balanced', 'max'] as PresetId[]).map((p, i) =>
+        shortcut({ keys: `alt+${i + 1}`, allowInInput: true, when: within, run: () => (dial.value = AT[p]), label: `Dial preset ${p[0].toUpperCase()}${p.slice(1)}`, group: 'Prompt' }),
+      ),
+    ]);
+    return () => offs.forEach((o) => o());
+  });
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key !== 'Escape') return;
+    if (ui.followUp !== null) {
+      ui.followUp = null;
+      e.preventDefault();
+    } else ta?.blur();
+  }
+</script>
+
+<div bind:this={root} class="cmpwrap {cls}" {style}>
+  <Panel label="Prompt">
+    <PanelHeader title="Prompt">
+      {#snippet meta()}
+        {#if ui.followUp !== null}
+          <span class="chip" aria-pressed="true">
+            Follow-up to run #{ui.followUp}
+            <button type="button" class="x" aria-label="Cancel follow-up" onclick={() => (ui.followUp = null)}><Icon name="close" size={13} /></button>
+          </span>
+        {/if}
+      {/snippet}
+      {#snippet actions()}
+        <ProjectPicker projects={s.projects} bind:value={project.value} />
+      {/snippet}
+    </PanelHeader>
+
+    <div class="grid">
+      <div class="main">
+        <label class="sr-only" for="prompt-text">Prompt</label>
+        <textarea
+          id="prompt-text"
+          bind:this={ta}
+          bind:value={draft.value}
+          class="input ta"
+          placeholder="Ask Claude anything. It's sent exactly as you write it."
+          rows="2"
+          onfocus={onFocus}
+          onblur={() => (focused = false)}
+          onkeydown={onKey}
+          oninput={autosize}
+        ></textarea>
+
+        <div class="est">
+          <EstimateBar estimate={done ? (done.estimate ?? est?.estimate ?? null) : (est?.estimate ?? null)} {usage} actual={done ? done.actualWindow : null} />
+        </div>
+
+        {#if busyProject}
+          <p class="warn" role="status"><Icon name="alert" size={14} /> Autopilot is working in {busyProject.name} right now.</p>
+        {:else if overBudget && est?.estimate.window}
+          <p class="warn" role="status"><Icon name="alert" size={14} /> This may run past your 5-hour budget (est {range(est.estimate.window.lo, est.estimate.window.hi).replace('~', '')}, {pct(left)} left).</p>
+        {/if}
+
+        {#if media.phone}
+          <div class="pre">
+            <Segmented label="Usage level" size="sm" options={[['low', 'Low'], ['balanced', 'Balanced'], ['max', 'Max']] as const} value={preset} onchange={(p) => (dial.value = AT[p])} />
+            <button type="button" class="chip mchip" aria-label="Choose manually: {choice ? `${choice.model} · ${choice.effort}` : 'model and effort'}" onclick={() => (sheet = true)}>
+              <span class="mtxt">{choice ? `${choice.model} · ${choice.effort}` : 'model · effort'}</span>
+              <Icon name="down" size={14} />
+            </button>
+          </div>
+        {/if}
+
+        <div class="foot">
+          <span class="note">
+            {#if est?.choice.appendNote}Low adds a short “work economically” note after your prompt.{:else}Your prompt is sent unchanged.{/if}
+          </span>
+          <div class="acts">
+            {#if running && runId !== null}
+              <button type="button" class="btn btn-danger" aria-busy={pending.runs[runId] || undefined} onclick={() => stopRun(runId!)}>
+                {#if pending.runs[runId]}<Spinner size={16} />{:else}<Icon name="stop" size={14} />{/if} Stop <Kbd keys={['mod', '.']} />
+              </button>
+            {/if}
+            <button type="button" class="btn btn-primary" disabled={!canSend} aria-busy={sending || undefined} onclick={() => send()}>
+              {#if sending}<Spinner size={16} />{:else}<Icon name="send" size={16} />{/if} Send <Kbd keys={['mod', 'enter']} />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {#if !media.phone}
+        <div class="dialcol">
+          <UsageDial bind:value={dial.value} caption={dialCaption} sub={dialSub} size={196} />
+          <button type="button" class="btn btn-ghost btn-sm manual" aria-expanded={manualOpen.value} aria-controls="manual-panel" onclick={() => (manualOpen.value = !manualOpen.value)}>
+            Choose manually <span class="chev" class:up={manualOpen.value}><Icon name="down" size={14} /></span>
+          </button>
+          {#if manualOpen.value}
+            <div id="manual-panel" class="mp"><ManualModel bind:manual autoModel={choice?.model ?? '…'} models={modelOptions} /></div>
+          {/if}
+        </div>
+      {/if}
+
+      {#if runId !== null}
+        <RunOutput {runId} {startedAt} {logs} {done} onfollowup={followUp} onclose={closeOutput} />
+      {/if}
+    </div>
+  </Panel>
+</div>
+
+{#if media.phone}
+  <ModelSheet bind:open={sheet} bind:dial={dial.value} bind:manual caption={dialCaption} sub={dialSub} autoModel={choice?.model ?? '…'} models={modelOptions} />
+{/if}
+
+<style>
+  .cmpwrap {
+    min-width: 0;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px 20px;
+    min-width: 0;
+  }
+  @media (min-width: 768px) {
+    .grid {
+      grid-template-columns: minmax(0, 1fr) 232px;
+    }
+  }
+  @media (min-width: 1024px) {
+    .grid {
+      grid-template-columns: minmax(0, 1fr) 240px;
+    }
+  }
+  @media (min-width: 1280px) {
+    .grid {
+      grid-template-columns: minmax(0, 1fr) 248px;
+    }
+  }
+  .main {
+    min-width: 0;
+  }
+  .ta {
+    display: block;
+    height: auto;
+    min-height: 68px;
+    padding: 10px 12px;
+    font-size: 15px;
+    line-height: 24px;
+    resize: none;
+    scroll-margin-top: calc(var(--topbar-h, 52px) + 8px);
+  }
+  @media (min-width: 768px) {
+    .ta {
+      min-height: 96px;
+    }
+  }
+  .est {
+    margin-top: 12px;
+  }
+  .warn {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin-top: 8px;
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--warning-ink);
+  }
+  .warn :global(svg) {
+    flex: none;
+    margin-top: 2px;
+  }
+  .pre {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .mchip {
+    min-width: 0;
+    max-width: 100%;
+    height: 32px;
+  }
+  .mtxt {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    margin-top: 12px;
+    min-width: 0;
+  }
+  .note {
+    flex: 1 1 12rem;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--ink-3);
+  }
+  .acts {
+    display: flex;
+    gap: 8px;
+    margin-left: auto;
+  }
+  .chip .x {
+    display: inline-flex;
+    margin-right: -4px;
+  }
+  .dialcol {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 0;
+    padding-left: 16px;
+    border-left: 1px solid var(--line-subtle);
+  }
+  .manual {
+    margin-top: 6px;
+    color: var(--ink-2);
+  }
+  .chev {
+    display: inline-flex;
+    transition: transform var(--dur-3) var(--ease-out);
+  }
+  .chev.up {
+    transform: rotate(180deg);
+  }
+  .mp {
+    width: 100%;
+    margin-top: 10px;
+  }
+  @media (max-width: 767.98px) {
+    /* Phone: while typing, Send (+ the economy line) stays above the keyboard. */
+    .foot {
+      margin-inline: -16px;
+      padding-inline: 16px;
+    }
+    .cmpwrap:has(.ta:focus, .foot:focus-within) .foot {
+      position: sticky;
+      bottom: 0;
+      z-index: 2;
+      padding-block: 10px;
+      background: var(--surface-1);
+      border-top: 1px solid var(--line-subtle);
+    }
+  }
+</style>

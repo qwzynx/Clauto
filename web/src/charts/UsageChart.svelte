@@ -1,38 +1,41 @@
 <script lang="ts">
   import type { Settings, Stats } from '../../../shared/types.ts';
-  import { linear } from './scale.ts';
   import { weekCapToday } from '../../../shared/limits.ts';
-  import { pct, dateTime } from '../lib/format.ts';
-  import Icon from '../components/Icon.svelte';
+  import { linear } from './scale.ts';
+  import ChartShell from './ChartShell.svelte';
+  import ChartTip from './ChartTip.svelte';
+  import { drawn, chartTable } from './session.svelte.ts';
   import Segmented from '../components/Segmented.svelte';
+  import EmptyState from '../ui/EmptyState.svelte';
+  import { persisted } from '../lib/prefs.svelte.ts';
+  import { pct, dateTime } from '../lib/format.ts';
 
-  let { points, settings }: { points: Stats['usageSeries']; settings: Settings } = $props();
+  let { points, settings, avg, height = 184 }: { points: Stats['usageSeries']; settings: Settings; avg: number | null; height?: number } = $props();
 
-  let kind = $state<'window' | 'week'>('window');
-  let width = $state(300);
-  let table = $state(false);
-  const height = 220;
-  const m = { top: 12, right: 72, bottom: 26, left: 42 };
+  const kind = persisted<'window' | 'week'>('clauto.ui.usageKind', 'window');
+  let width = $state(0);
+  const m = { top: 10, right: 12, bottom: 22, left: 38 };
 
-  const shown = $derived(points.filter((p) => p[kind] !== null));
-  const t1 = $derived(Date.now());
+  const shown = $derived(points.filter((p) => p[kind.value] !== null));
+  // "now" moves when new data arrives, not every second.
+  const t1 = $derived.by(() => (void points, Date.now()));
   const t0 = $derived(Math.min(t1 - 24 * 3600_000, ...shown.map((p) => p.t)));
-  const x = $derived(linear(t0, t1, m.left, width - m.right));
+  const x = $derived(linear(t0, t1, m.left, Math.max(m.left + 1, width - m.right)));
   const y = $derived(linear(0, 100, height - m.bottom, m.top));
-  const limit = $derived(kind === 'window' ? settings.windowBudgetPct : weekCapToday(settings, new Date(t1)));
+  const limit = $derived(kind.value === 'window' ? settings.windowBudgetPct : weekCapToday(settings, new Date(t1)));
+  const limitName = $derived(kind.value === 'window' ? 'budget' : settings.weeklyRamp ? 'today' : 'cap');
+  const last = $derived(shown.at(-1) ?? null);
+  const lastV = $derived(last ? (last[kind.value] as number) : null);
 
-  // Step-after paths: usage changes only when a run reports it.
+  // Step-after: usage changes only when a run reports it.
   const path = $derived.by(() => {
-    const pts = shown;
-    if (!pts.length) return '';
-    let d = `M ${x(pts[0].t)} ${y(pts[0][kind]!)}`;
-    for (let i = 1; i < pts.length; i++) d += ` H ${x(pts[i].t)} V ${y(pts[i][kind]!)}`;
+    if (!shown.length) return '';
+    let d = `M ${x(shown[0].t)} ${y(shown[0][kind.value]!)}`;
+    for (let i = 1; i < shown.length; i++) d += ` H ${x(shown[i].t)} V ${y(shown[i][kind.value]!)}`;
     return d + ` H ${x(t1)}`;
   });
   const area = $derived(path ? `${path} V ${y(0)} H ${x(shown[0].t)} Z` : '');
-  const last = $derived(shown.at(-1));
 
-  // As many ticks as fit (~64px apart), on round hours or days.
   const xTicks = $derived.by(() => {
     const span = t1 - t0;
     const fit = Math.max(2, Math.floor((width - m.left - m.right) / 64));
@@ -56,70 +59,138 @@
   function onMove(e: PointerEvent) {
     const box = (e.currentTarget as SVGElement).getBoundingClientRect();
     const px = e.clientX - box.left;
-    if (px < m.left || px > width - m.right) return (hover = null);
-    hover = t0 + ((px - m.left) / (width - m.right - m.left)) * (t1 - t0);
+    hover = px < m.left || px > width - m.right ? null : t0 + ((px - m.left) / Math.max(1, width - m.right - m.left)) * (t1 - t0);
   }
-  const valueAt = (t: number) => [...shown].reverse().find((p) => p.t <= t)?.[kind] ?? null;
+  const valueAt = (t: number) => [...shown].reverse().find((p) => p.t <= t)?.[kind.value] ?? null;
+  const hoverV = $derived(hover === null ? null : valueAt(hover));
+
+  // The first reveal per session draws the line; later visits and data updates just show it.
+  let drawing = $state(!drawn.usage);
+  $effect(() => {
+    if (width > 0 && shown.length && !drawn.usage) {
+      drawn.usage = true;
+      const id = setTimeout(() => (drawing = false), 1000);
+      return () => clearTimeout(id);
+    }
+  });
+
+  const gid = `ua-${Math.random().toString(36).slice(2, 7)}`;
+  const limitLabelAbove = $derived(y(limit) - 5 > m.top + 8);
+  // End label sits above the dot unless that collides with the limit line.
+  const endLabelBelow = $derived(lastV !== null && Math.abs(y(lastV) - 8 - y(limit)) < 10);
 </script>
 
-<section class="card h-full p-4 sm:p-5">
-  <header class="flex flex-wrap items-center gap-2">
-    <h3 class="card-title mr-auto">Usage over time</h3>
-    <Segmented label="Usage period" options={[['window', '5-hour'], ['week', 'Week']] as const} bind:value={kind} />
-    <button class="btn btn-ghost h-8 w-8 rounded-full px-0 {table ? 'bg-surface-2' : ''}" onclick={() => (table = !table)} aria-pressed={table} title="Table view"><Icon name="table" size={16} /></button>
-  </header>
+<ChartShell
+  title="Usage over time"
+  kpi={{ value: avg, format: (n) => pct(n), label: 'avg per task', hint: 'of a 5-hour window, last 30 tasks' }}
+  tableOn={chartTable.get('usage')}
+  ontable={(v) => chartTable.set('usage', v)}
+  {height}
+  bind:width
+>
+  {#snippet controls()}
+    <Segmented label="Usage period" size="sm" options={[['window', '5-hour'], ['week', 'Week']] as const} bind:value={kind.value} />
+  {/snippet}
 
   {#if !shown.length}
-    <p class="flex h-[220px] items-center justify-center text-sm text-ink-3">No usage recorded yet. It appears after the first run.</p>
-  {:else if table}
-    <div class="mt-3 max-h-[220px] overflow-auto text-sm">
-      <table class="tabular w-full">
-        <thead class="text-left text-xs text-ink-3"><tr><th class="py-1 font-medium">Time</th><th class="font-medium">Used</th></tr></thead>
+    <EmptyState compact icon="chart" title="No usage recorded yet" description="It appears after the first run." />
+  {:else if chartTable.get('usage')}
+    <div class="tbl" style="max-height: {height}px">
+      <table class="table tabular">
+        <thead><tr><th>Time</th><th class="num">Used</th></tr></thead>
         <tbody>
-          {#each [...shown].reverse().slice(0, 100) as p}
-            <tr class="border-t border-line"><td class="py-1 text-ink-2">{dateTime(p.t)}</td><td>{pct(p[kind])}</td></tr>
+          {#each [...shown].reverse().slice(0, 100) as p (p.t)}
+            <tr><td>{dateTime(p.t)}</td><td class="num">{pct(p[kind.value])}</td></tr>
           {/each}
         </tbody>
       </table>
     </div>
   {:else}
-    <div class="relative mt-2 w-full min-w-0 overflow-hidden" bind:clientWidth={width}>
-      <svg class="block" {width} {height} role="img" aria-label="Usage of the {kind === 'window' ? '5-hour window' : 'week'} over time" onpointermove={onMove} onpointerleave={() => (hover = null)}>
-        {#each [0, 25, 50, 75, 100] as v}
-          <line x1={m.left} x2={width - m.right} y1={y(v)} y2={y(v)} stroke="var(--grid)" />
-          <text x={m.left - 8} y={y(v)} text-anchor="end" dominant-baseline="middle" class="tabular" style="font-size: 10.5px; fill: var(--ink-3)">{v}%</text>
-        {/each}
-        {#each xTicks as t}
-          <text x={x(t)} y={height - 8} text-anchor="middle" style="font-size: 10.5px; fill: var(--ink-3)">{tickLabel(t)}</text>
-        {/each}
-        <!-- limit line -->
-        <line x1={m.left} x2={width - m.right} y1={y(limit)} y2={y(limit)} stroke="var(--ink-2)" stroke-dasharray="4 4" stroke-width="1" />
-        <text x={width - m.right + 6} y={y(limit)} dominant-baseline="middle" style="font-size: 10.5px; fill: var(--ink-2)">{kind === 'window' ? 'budget' : settings.weeklyRamp ? 'today' : 'cap'} {limit}%</text>
+    {#key kind.value}
+      <svg class="plot" {width} {height} role="img" aria-label="Usage of the {kind.value === 'window' ? '5-hour window' : 'week'} over time: now {pct(lastV)}, {limitName} {pct(limit)}" onpointermove={onMove} onpointerleave={() => (hover = null)}>
         <defs>
-          <linearGradient id="usage-area" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" style="stop-color: var(--series-1); stop-opacity: 0.28" />
-            <stop offset="100%" style="stop-color: var(--series-1); stop-opacity: 0" />
+          <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" style="stop-color: var(--usage); stop-opacity: 0.26" />
+            <stop offset="100%" style="stop-color: var(--usage); stop-opacity: 0" />
           </linearGradient>
         </defs>
-        {#key kind}
-          <path d={area} fill="url(#usage-area)" style="animation: fade-in 0.8s 0.3s var(--ease-out) both" />
-          <path d={path} fill="none" stroke="var(--series-1)" stroke-width="2.25" stroke-linejoin="round" pathLength="1" stroke-dasharray="1" style="animation: draw 1.1s var(--ease-out) both" />
-        {/key}
-        {#if last}
-          <text x={width - m.right + 6} y={y(last[kind]!) + (Math.abs(y(last[kind]!) - y(limit)) < 12 ? 12 : 0)} dominant-baseline="middle" style="font-size: 11px; font-weight: 600; fill: var(--ink)">{pct(last[kind])}</text>
+        {#each [0, 50, 100] as v (v)}
+          <line x1={m.left} x2={Math.max(m.left, width - m.right)} y1={y(v)} y2={y(v)} stroke="var(--grid)" />
+          <text x={m.left - 8} y={y(v)} text-anchor="end" dominant-baseline="middle" class="tabular ax">{v}%</text>
+        {/each}
+        {#each xTicks as t (t)}
+          <text x={x(t)} y={height - 6} text-anchor="middle" class="ax">{tickLabel(t)}</text>
+        {/each}
+        <g class="fade">
+          <path d={area} fill="url(#{gid})" class:a-area={drawing} />
+          <path d={path} fill="none" stroke="var(--usage)" stroke-width="2.25" stroke-linejoin="round" pathLength="1" class:a-line={drawing} style={drawing ? 'stroke-dasharray: 1' : ''} />
+        </g>
+        <line x1={m.left} x2={Math.max(m.left, width - m.right)} y1={y(limit)} y2={y(limit)} stroke="var(--limit)" stroke-dasharray="4 4" stroke-width="1.25" />
+        <text x={m.left + 6} y={limitLabelAbove ? y(limit) - 5 : y(limit) + 13} class="lim tabular">{limitName} {pct(limit)}</text>
+        {#if last && lastV !== null}
+          <g class="enddot" style="transform: translate({x(t1)}px, {y(lastV)}px)">
+            <circle r="4.5" fill="var(--usage)" stroke="var(--surface-1)" stroke-width="2" />
+          </g>
+          <text x={Math.max(m.left, x(t1) - 9)} y={y(lastV) + (endLabelBelow ? 17 : -9)} text-anchor="end" class="endv tabular">{pct(lastV)}</text>
         {/if}
         {#if hover !== null}
           <line x1={x(hover)} x2={x(hover)} y1={m.top} y2={height - m.bottom} stroke="var(--ink-3)" stroke-width="1" />
-          {@const v = valueAt(hover)}
-          {#if v !== null}<circle cx={x(hover)} cy={y(v)} r="4.5" fill="var(--series-1)" stroke="var(--surface)" stroke-width="2" />{/if}
+          {#if hoverV !== null}<circle cx={x(hover)} cy={y(hoverV)} r="4" fill="var(--usage)" stroke="var(--surface-1)" stroke-width="2" />{/if}
         {/if}
       </svg>
-      {#if hover !== null}
-        <div class="card pointer-events-none absolute top-2 z-10 px-3 py-2 text-xs" style="left: {Math.min(x(hover) + 12, width - 170)}px">
-          <div class="mb-1 text-ink-3">{dateTime(hover)}</div>
-          <div class="tabular font-semibold">{pct(valueAt(hover))}</div>
-        </div>
-      {/if}
-    </div>
+    {/key}
+    {#if hover !== null && hoverV !== null}
+      <ChartTip x={x(hover)} y={Math.max(0, y(hoverV) - 54)} {width}>
+        <div class="tt">{dateTime(hover)}</div>
+        <div class="tv tabular">{pct(hoverV)}</div>
+      </ChartTip>
+    {/if}
   {/if}
-</section>
+</ChartShell>
+
+<style>
+  .plot {
+    display: block;
+    overflow: hidden;
+    touch-action: pan-y;
+    animation: fade-in 150ms var(--ease-out);
+  }
+  .ax {
+    font-size: 10.5px;
+    fill: var(--ink-3);
+  }
+  .lim {
+    font-size: 10.5px;
+    font-weight: 550;
+    fill: var(--ink-2);
+    paint-order: stroke;
+    stroke: var(--surface-1);
+    stroke-width: 3px;
+  }
+  .endv {
+    font-size: 11px;
+    font-weight: 650;
+    fill: var(--ink-1);
+    paint-order: stroke;
+    stroke: var(--surface-1);
+    stroke-width: 3px;
+  }
+  .enddot {
+    transition: transform 300ms var(--ease-out);
+  }
+  .a-line {
+    animation: draw 900ms var(--ease-out) backwards;
+  }
+  .a-area {
+    animation: fade-in 600ms 300ms var(--ease-out) backwards;
+  }
+  .tt {
+    color: var(--ink-3);
+  }
+  .tv {
+    font-weight: 650;
+  }
+  .tbl {
+    overflow: auto;
+  }
+</style>

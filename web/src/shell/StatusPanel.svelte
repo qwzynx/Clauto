@@ -1,0 +1,285 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import Icon from '../components/Icon.svelte';
+  import Gauge from '../ui/Gauge.svelte';
+  import StatusDot from '../ui/StatusDot.svelte';
+  import { app } from '../lib/store.svelte.ts';
+  import { autopilot, pending, refreshUsage } from '../lib/actions.ts';
+  import { ago, clockTime, countdownShort } from '../lib/format.ts';
+  import { tooltip } from '../lib/tooltip.ts';
+  import { shell } from '../lib/commands.svelte.ts';
+  import { autopilotView, gauges, isOver } from './status.svelte.ts';
+
+  // The remote control: autopilot headline, reason and current task, Start / Pause / Stop now, both gauges.
+  // Shown in the status popover (≥768) and the status sheet (phone).
+  let { onclose }: { onclose: () => void } = $props();
+
+  const ap = $derived(autopilotView());
+  const g = $derived(gauges());
+  const s = $derived(app.state);
+  const offline = $derived(app.link !== 'live');
+  const current = $derived(s?.autopilot.current && s.autopilot.current.taskId ? s.autopilot.current : null);
+  const currentProject = $derived(current ? s?.projects.find((p) => p.id === current.projectId) : null);
+  const enabledCount = $derived(s?.projects.filter((p) => p.enabled).length ?? 0);
+  const canStop = $derived(ap?.working === true);
+  const busy = $derived(pending.autopilot !== null);
+  const isApi = $derived(s?.settings.billing === 'api');
+  const source = $derived(
+    !s
+      ? ''
+      : s.usage.source === 'api'
+        ? 'API budgets'
+        : s.usage.source === 'server'
+          ? `Live · updated ${ago(s.usage.updatedAt, app.now)}`
+          : s.usage.source === 'local'
+            ? 'Estimated from Clauto runs'
+            : 'No usage data yet',
+  );
+
+  let confirmStop = $state(false);
+  let revert: ReturnType<typeof setTimeout> | null = null;
+  let cancelBtn = $state<HTMLButtonElement>();
+  let mainBtn = $state<HTMLButtonElement>();
+
+  async function arm() {
+    confirmStop = true;
+    if (revert) clearTimeout(revert);
+    revert = setTimeout(() => disarm(false), 6000);
+    await tick();
+    cancelBtn?.focus();
+  }
+  async function disarm(focus = true) {
+    if (revert) clearTimeout(revert);
+    revert = null;
+    confirmStop = false;
+    if (focus) {
+      await tick();
+      mainBtn?.focus();
+    }
+  }
+  async function act(action: 'start' | 'pause' | 'stop') {
+    const wasStop = action === 'stop';
+    const ok = await autopilot(action);
+    if (wasStop || ok) await disarm(wasStop);
+  }
+  function key(e: KeyboardEvent) {
+    if (e.key === 'Escape' && confirmStop) {
+      e.preventDefault();
+      e.stopPropagation();
+      void disarm();
+    }
+  }
+  onMount(() => {
+    if (shell.armStop) {
+      shell.armStop = false;
+      if (canStop) void arm();
+    }
+    return () => {
+      if (revert) clearTimeout(revert);
+    };
+  });
+  // The task ended while asking: nothing left to stop.
+  $effect(() => {
+    if (!canStop && confirmStop) void disarm(false);
+  });
+</script>
+
+{#snippet gaugeBlock(v: NonNullable<typeof g>['window'])}
+  <div class="gb">
+    <Gauge size="sm" value={v.value} limit={v.limit} label={v.label} limitLabel={v.short === '5h' ? 'autopilot budget' : 'cap today'} />
+    <div class="gb-text">
+      <div class="gb-l">{v.label}</div>
+      <div class="gb-s" class:over={isOver(v)}>{isOver(v) ? 'Over' : 'of'} {Math.round(v.limit)}% {v.short === '5h' ? 'budget' : 'cap today'}</div>
+      <div class="gb-s">{v.resetsAt ? `resets in ${countdownShort(v.resetsAt, app.now)} (${clockTime(v.resetsAt)})` : 'no active window'}</div>
+    </div>
+  </div>
+{/snippet}
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="sp" onkeydown={key}>
+  {#if ap}
+    <section class="ap" aria-label="Autopilot">
+      <div class="ap-head">
+        <StatusDot tone={ap.tone} size="lg" />
+        <h3 class="ap-title">{ap.headline}</h3>
+        {#if ap.time}<span class="ap-time tabular">{ap.time}</span>{/if}
+      </div>
+      {#if ap.reason}<p class="ap-reason">{ap.reason}</p>{/if}
+
+      {#if current}
+        <div class="task well">
+          <div class="t-label task-eyebrow">{currentProject?.name ?? 'Task'} · {current.step}</div>
+          <div class="task-title clamp-2" title={current.title}>{current.title}</div>
+        </div>
+      {/if}
+
+      <div class="ctl" use:tooltip={offline ? 'Offline — reconnecting' : ''}>
+        {#if !s?.autopilot.enabled}
+          <button bind:this={mainBtn} class="btn btn-primary" type="button" onclick={() => act('start')} disabled={offline || busy || enabledCount === 0} aria-busy={pending.autopilot === 'start'}>
+            <Icon name="play" size={15} fill /> Start autopilot
+          </button>
+        {:else}
+          <button bind:this={mainBtn} class="btn" type="button" onclick={() => act('pause')} disabled={offline || busy} aria-busy={pending.autopilot === 'pause'}>
+            <Icon name="pause" size={15} /> {ap.mode === 'working' ? 'Pause after this task' : 'Pause'}
+          </button>
+        {/if}
+        {#if canStop}
+          {#if confirmStop}
+            <div class="confirm" role="group" aria-label="Confirm stop">
+              <button class="btn btn-danger-solid" type="button" onclick={() => act('stop')} disabled={offline || busy} aria-busy={pending.autopilot === 'stop'}>Stop now: card goes to Blocked</button>
+              <button bind:this={cancelBtn} class="btn btn-ghost" type="button" onclick={() => disarm()}>Cancel</button>
+            </div>
+          {:else}
+            <button class="btn btn-danger" type="button" onclick={arm} disabled={offline || busy}><Icon name="stop" size={14} /> Stop now</button>
+          {/if}
+        {/if}
+      </div>
+      {#if enabledCount === 0 && !s?.autopilot.enabled}
+        <p class="hint"><a class="link" href="#/projects/new" onclick={onclose}>Add a project</a> to start.</p>
+      {/if}
+    </section>
+  {/if}
+
+  {#if g}
+    <section class="gauges" aria-label="Usage">
+      <div class="g-head">
+        <span class="t-label">Usage</span>
+        <span class="g-src">{source}</span>
+        {#if !isApi}
+          <button class="btn btn-ghost btn-icon btn-xs" type="button" onclick={() => refreshUsage()} aria-label="Refresh usage" aria-busy={pending.usage} disabled={offline || pending.usage} use:tooltip={'Refresh usage'}>
+            <Icon name="refresh" size={14} class={pending.usage ? 'spin' : ''} />
+          </button>
+        {/if}
+      </div>
+      <div class="g-grid">
+        {@render gaugeBlock(g.window)}
+        {@render gaugeBlock(g.week)}
+      </div>
+    </section>
+  {/if}
+
+  <a class="open-dash link" href="#/" onclick={onclose}>Open dashboard <Icon name="chevron" size={14} /></a>
+</div>
+
+<style>
+  .sp {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+    padding: 12px;
+  }
+  :global(.dlg-body) > .sp {
+    padding: 0;
+  }
+  .ap-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .ap-title {
+    font-size: 17px;
+    line-height: 24px;
+    font-weight: 650;
+    letter-spacing: -0.012em;
+  }
+  .ap-time {
+    margin-left: auto;
+    font-size: 13px;
+    color: var(--ink-2);
+  }
+  .ap-reason {
+    margin-top: 4px;
+    font-size: 13px;
+    line-height: 19px;
+    color: var(--ink-2);
+  }
+  .task {
+    margin-top: 12px;
+    padding: 10px 12px;
+    min-width: 0;
+  }
+  .task-eyebrow {
+    color: var(--ink-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .task-title {
+    margin-top: 2px;
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 550;
+  }
+  .ctl {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 14px;
+  }
+  .confirm {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .hint {
+    margin-top: 8px;
+    font-size: 13px;
+    color: var(--ink-3);
+  }
+  .gauges {
+    padding-top: 14px;
+    border-top: 1px solid var(--line-subtle);
+  }
+  .g-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .g-head .t-label {
+    color: var(--ink-3);
+  }
+  .g-src {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--ink-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .g-grid {
+    display: grid;
+    gap: 14px;
+  }
+  .gb {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 0;
+  }
+  .gb-text {
+    min-width: 0;
+  }
+  .gb-l {
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .gb-s {
+    font-size: 12.5px;
+    line-height: 18px;
+    color: var(--ink-2);
+  }
+  .gb-s.over {
+    color: var(--critical-ink);
+    font-weight: 600;
+  }
+  .open-dash {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    align-self: flex-start;
+    font-size: 13.5px;
+  }
+</style>

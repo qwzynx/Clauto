@@ -1,0 +1,71 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import type { AppState } from '../../../../shared/types.ts';
+  import Panel from '../../ui/Panel.svelte';
+  import UsageZone from './UsageZone.svelte';
+  import AutopilotZone from './AutopilotZone.svelte';
+  import LimitBanner from './LimitBanner.svelte';
+  import { ui } from '../../lib/store.svelte.ts';
+
+  let { s, class: cls = '', style = undefined }: { s: AppState; class?: string; style?: string } = $props();
+
+  // The shell shows status in the top bar only while this panel is out of view.
+  let root = $state<HTMLElement>();
+  onMount(() => {
+    if (!root || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(([e]) => (ui.nowVisible = e.isIntersecting), { rootMargin: '-56px 0px 0px 0px' });
+    io.observe(root);
+    return () => {
+      io.disconnect();
+      ui.nowVisible = true;
+    };
+  });
+</script>
+
+<div bind:this={root} class="now {cls}" {style}>
+  <Panel label="Now: usage and autopilot">
+    <LimitBanner usage={s.usage} settings={s.settings} />
+    <div class="zones">
+      <div class="zone"><UsageZone {s} /></div>
+      <div class="zone zone-2"><AutopilotZone {s} /></div>
+    </div>
+  </Panel>
+</div>
+
+<style>
+  .now {
+    min-width: 0;
+  }
+  .zones {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+  }
+  .zone {
+    min-width: 0;
+  }
+  .zone-2 {
+    margin: 16px -16px 0;
+    padding: 16px 16px 0;
+    border-top: 1px solid var(--line-subtle);
+  }
+  @media (min-width: 768px) {
+    .zones {
+      grid-template-columns: minmax(260px, 2fr) 3fr;
+    }
+    .zone {
+      padding-right: 20px;
+    }
+    .zone-2 {
+      margin: 0 0 0 0;
+      padding: 0 0 0 20px;
+      border-top: 0;
+      border-left: 1px solid var(--line-subtle);
+    }
+  }
+  @media (min-width: 1024px) {
+    .zones {
+      grid-template-columns: minmax(300px, 4fr) 8fr;
+    }
+  }
+</style>

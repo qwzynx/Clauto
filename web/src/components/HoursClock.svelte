@@ -1,14 +1,19 @@
 <script lang="ts">
+  // 24-hour dial with two handles (start, end) in 15-minute steps. Drag them, or focus one and use the arrow keys.
   let { start = $bindable('23:00'), end = $bindable('07:00'), disabled = false }: { start: string; end: string; disabled?: boolean } = $props();
 
   const size = 220;
   const c = size / 2;
   const r = 84;
+  const STEP = 15;
   const toMin = (s: string) => {
     const [h, m] = s.split(':').map(Number);
-    return (h % 24) * 60 + (m || 0);
+    return (((h || 0) % 24) * 60 + (m || 0)) % 1440;
   };
-  const toStr = (min: number) => `${String(Math.floor(min / 60) % 24).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+  const toStr = (min: number) => {
+    const v = ((min % 1440) + 1440) % 1440;
+    return `${String(Math.floor(v / 60)).padStart(2, '0')}:${String(v % 60).padStart(2, '0')}`;
+  };
   const ang = (min: number) => (min / 1440) * 2 * Math.PI - Math.PI / 2; // midnight at top
   const pt = (min: number, rad = r) => ({ x: c + rad * Math.cos(ang(min)), y: c + rad * Math.sin(ang(min)) });
 
@@ -30,15 +35,15 @@
     const y = ((ev.clientY - box.top) / box.height) * size - c;
     let a = Math.atan2(y, x) + Math.PI / 2;
     if (a < 0) a += 2 * Math.PI;
-    const min = Math.round(((a / (2 * Math.PI)) * 1440) / 15) * 15; // 15-minute steps
-    return min % 1440;
+    return (Math.round(((a / (2 * Math.PI)) * 1440) / STEP) * STEP) % 1440;
   }
+  const dist = (a: number, b: number) => Math.min(Math.abs(a - b), 1440 - Math.abs(a - b));
   function down(ev: PointerEvent) {
     if (disabled) return;
     const min = fromPointer(ev);
-    const dist = (a: number, b: number) => Math.min(Math.abs(a - b), 1440 - Math.abs(a - b));
     drag = dist(min, s) <= dist(min, e) ? 'start' : 'end';
     svg.setPointerCapture(ev.pointerId);
+    svg.querySelector<SVGElement>(`[data-h=${drag}]`)?.focus({ preventScroll: true });
     move(ev);
   }
   function move(ev: PointerEvent) {
@@ -47,38 +52,114 @@
     if (drag === 'start') start = v;
     else end = v;
   }
+  function key(ev: KeyboardEvent, which: 'start' | 'end') {
+    if (disabled) return;
+    const cur = which === 'start' ? s : e;
+    let next: number;
+    const k = ev.key;
+    if (k === 'ArrowRight' || k === 'ArrowUp') next = cur + STEP;
+    else if (k === 'ArrowLeft' || k === 'ArrowDown') next = cur - STEP;
+    else if (k === 'PageUp') next = cur + 60;
+    else if (k === 'PageDown') next = cur - 60;
+    else if (k === 'Home') next = 0;
+    else if (k === 'End') next = 1440 - STEP;
+    else return;
+    ev.preventDefault();
+    const v = toStr(next);
+    if (which === 'start') start = v;
+    else end = v;
+  }
   const hours = $derived(Math.round((span / 60) * 10) / 10);
+  const handles = $derived([
+    { k: 'start' as const, m: s, label: 'Start time' },
+    { k: 'end' as const, m: e, label: 'End time' },
+  ]);
 </script>
 
-<div class="flex flex-col items-center gap-2" class:opacity-50={disabled}>
-  <svg
-    bind:this={svg}
-    width={size}
-    height={size}
-    viewBox="0 0 {size} {size}"
-    class="touch-none select-none {disabled ? '' : 'cursor-pointer'}"
-    role="group"
-    aria-label="Active hours {start} to {end}"
-    onpointerdown={down}
-    onpointermove={move}
-    onpointerup={() => (drag = null)}
-  >
-    <circle cx={c} cy={c} {r} fill="none" stroke="var(--surface-3)" stroke-width="14" />
-    <path d={arc} fill="none" stroke="var(--ink)" stroke-width="14" stroke-linecap="round" />
-    {#each Array.from({ length: 24 }, (_, i) => i) as h}
-      {@const a = pt(h * 60, r - 16)}
-      {#if h % 6 === 0}
-        <text x={a.x} y={a.y} text-anchor="middle" dominant-baseline="middle" style="font-size: 10.5px; fill: var(--ink-3); font-weight: 600">{h}</text>
-      {:else}
-        <circle cx={a.x} cy={a.y} r="1.2" fill="var(--ink-3)" />
-      {/if}
-    {/each}
-    {#each [{ m: s, k: 'start' }, { m: e, k: 'end' }] as h}
-      {@const p = pt(h.m)}
-      <circle cx={p.x} cy={p.y} r={drag === h.k ? 11 : 9} fill="var(--surface)" stroke="var(--ink)" stroke-width="2.5" />
-    {/each}
-    <text x={c} y={c - 6} text-anchor="middle" class="tabular" style="font-size: 17px; font-weight: 650; fill: var(--ink)">{start}–{end}</text>
-    <text x={c} y={c + 14} text-anchor="middle" style="font-size: 11.5px; fill: var(--ink-3)">{hours}h a day</text>
-  </svg>
-  <p class="text-center text-xs text-ink-3">Drag the handles · 15-minute steps</p>
-</div>
+<svg
+  bind:this={svg}
+  viewBox="0 0 {size} {size}"
+  class="clock"
+  class:off={disabled}
+  role="group"
+  aria-label="Active hours {start} to {end}"
+  onpointerdown={down}
+  onpointermove={move}
+  onpointerup={() => (drag = null)}
+  onpointercancel={() => (drag = null)}
+>
+  <circle cx={c} cy={c} {r} fill="none" stroke="var(--surface-3)" stroke-width="14" />
+  <path d={arc} fill="none" stroke="var(--ink-1)" stroke-width="14" stroke-linecap="round" />
+  {#each Array.from({ length: 24 }, (_, i) => i) as h}
+    {@const a = pt(h * 60, r - 16)}
+    {#if h % 6 === 0}
+      <text x={a.x} y={a.y} text-anchor="middle" dominant-baseline="middle" class="tick">{h}</text>
+    {:else}
+      <circle cx={a.x} cy={a.y} r="1.2" fill="var(--ink-3)" />
+    {/if}
+  {/each}
+  {#each handles as h (h.k)}
+    {@const p = pt(h.m)}
+    <circle
+      data-h={h.k}
+      class="handle"
+      cx={p.x}
+      cy={p.y}
+      r={drag === h.k ? 11 : 9}
+      role="slider"
+      tabindex={disabled ? -1 : 0}
+      aria-label={h.label}
+      aria-valuemin={0}
+      aria-valuemax={1439}
+      aria-valuenow={h.m}
+      aria-valuetext={toStr(h.m)}
+      aria-disabled={disabled || undefined}
+      onkeydown={(ev) => key(ev, h.k)}
+    />
+  {/each}
+  <text x={c} y={c - 6} text-anchor="middle" class="tabular mid">{start}–{end}</text>
+  <text x={c} y={c + 14} text-anchor="middle" class="sub">{hours}h a day</text>
+</svg>
+
+<style>
+  .clock {
+    display: block;
+    width: 100%;
+    max-width: 220px;
+    height: auto;
+    aspect-ratio: 1;
+    touch-action: none;
+    user-select: none;
+    cursor: pointer;
+    overflow: visible;
+  }
+  .clock.off {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .tick {
+    font-size: 10.5px;
+    font-weight: 600;
+    fill: var(--ink-3);
+  }
+  .mid {
+    font-size: 17px;
+    font-weight: 650;
+    fill: var(--ink-1);
+  }
+  .sub {
+    font-size: 11.5px;
+    fill: var(--ink-3);
+  }
+  .handle {
+    fill: var(--surface-raised);
+    stroke: var(--ink-1);
+    stroke-width: 2.5;
+    cursor: grab;
+    outline: none;
+  }
+  .handle:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 3px;
+  }
+</style>

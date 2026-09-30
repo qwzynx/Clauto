@@ -1,0 +1,267 @@
+/* Design tokens (proposal B §2). Light is the base; dark is its own set of steps.
+   Every text token is contrast-checked against --bg, --surface-1 and --surface-2. */
+:root {
+  color-scheme: light;
+  --bg: #f5f5f2;
+  --bg-dot: rgb(13 13 12 / 0.07);
+  --glow-usage: rgb(42 120 214 / 0.09);
+  --glow-limit: rgb(226 96 44 / 0.05);
+  --surface-1: #fdfdfc;
+  --surface-1-top: #ffffff;
+  --surface-2: #f1f0ec;
+  --surface-3: #e8e7e2;
+  --surface-raised: #ffffff;
+  --hover: rgb(13 13 12 / 0.04);
+  --pressed: rgb(13 13 12 / 0.07);
+  --line-subtle: #efeee9;
+  --line: #e4e3dd;
+  --line-strong: #cfcec7;
+  --scrim: rgb(20 20 18 / 0.4);
+  --ink-1: #0d0d0c;
+  --ink-2: #4d4c48;
+  --ink-3: #6e6d67;
+  --ink-4: #a3a29b;
+  --ink-inverse: #fdfdfc;
+  --usage: #2a78d6;
+  --usage-hi: #5b9cec;
+  --usage-ink: #1f66c1;
+  --usage-track: #dfe9f6;
+  --usage-wash: rgb(42 120 214 / 0.08);
+  --limit: #e2602c;
+  --focus: #2a78d6;
+  --good: #0ca30c;
+  --good-ink: #0b7a0b;
+  --warning: #fab219;
+  --warning-ink: #8a5a00;
+  --critical: #d03b3b;
+  --critical-ink: #b83030;
+  --neutral: #a9a8a2;
+  --good-wash: rgb(12 163 12 / 0.1);
+  --warning-wash: rgb(250 178 25 / 0.16);
+  --critical-wash: rgb(208 59 59 / 0.09);
+  --grid: #ecebe6;
+  --axis: #c3c2b7;
+  --series-aqua: #1baf7a;
+  --knob: #ffffff;
+  --knob-off: #ffffff;
+
+  --e1: inset 0 1px 0 rgb(255 255 255 / 0.8), 0 1px 2px rgb(20 20 18 / 0.04), 0 2px 8px -4px rgb(20 20 18 / 0.06);
+  --e2: 0 1px 2px rgb(20 20 18 / 0.06), 0 10px 28px -8px rgb(20 20 18 / 0.18);
+  --e3: 0 2px 6px rgb(20 20 18 / 0.08), 0 28px 72px -16px rgb(20 20 18 / 0.32);
+  --e-well: inset 0 1px 2px rgb(20 20 18 / 0.05);
+  --shimmer: rgb(255 255 255 / 0.5);
+
+  /* radii (§2.7) */
+  --r-xs: 6px;
+  --r-sm: 8px;
+  --r-md: 10px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+  --r-2xl: 20px;
+  --r-full: 999px;
+
+  /* layout (§2.6) */
+  --page-wide: 1360px;
+  --page: 1120px;
+  --prose: 72ch;
+  /* the phone tab bar's height; the shell sets it (0 where there is no tab bar) */
+  --tabbar-h: 0px;
+
+  /* texture: estimate / uncertainty */
+  --hatch: repeating-linear-gradient(135deg, var(--usage) 0 2px, transparent 2px 5px);
+
+  /* ---- legacy aliases (remove in the cleanup step) ---- */
+  --surface: var(--surface-1);
+  --ink: var(--ink-1);
+  --border: var(--line);
+  --border-strong: var(--line-strong);
+  --accent: var(--ink-1);
+  --series-1: var(--usage);
+  --series-2: var(--limit);
+  --serious: var(--warning);
+  --shadow: var(--e1);
+  --shadow-lift: var(--e2);
+  --highlight: rgb(255 255 255 / 0.8);
+  --glow-1: var(--glow-usage);
+  --glow-2: var(--glow-limit);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme='light'])) {
+    color-scheme: dark;
+    --bg: #111110;
+    --bg-dot: rgb(255 255 255 / 0.05);
+    --glow-usage: rgb(57 135 229 / 0.12);
+    --glow-limit: rgb(235 104 52 / 0.06);
+    --surface-1: #1a1a19;
+    --surface-1-top: #1e1e1d;
+    --surface-2: #151514;
+    --surface-3: #262624;
+    --surface-raised: #222220;
+    --hover: rgb(255 255 255 / 0.045);
+    --pressed: rgb(255 255 255 / 0.08);
+    --line-subtle: #232321;
+    --line: #2b2b28;
+    --line-strong: #3a3a36;
+    --scrim: rgb(0 0 0 / 0.6);
+    --ink-1: #f4f4f1;
+    --ink-2: #c2c1b8;
+    --ink-3: #908f88;
+    --ink-4: #5f5e59;
+    --ink-inverse: #111110;
+    --usage: #3987e5;
+    --usage-hi: #6aa7ef;
+    --usage-ink: #6aa7ef;
+    --usage-track: #203047;
+    --usage-wash: rgb(57 135 229 / 0.14);
+    --limit: #eb6834;
+    --focus: #5b9cec;
+    --good-ink: #3fcf3f;
+    --warning-ink: #f5b83d;
+    --critical-ink: #f07070;
+    --neutral: #5f5e59;
+    --good-wash: rgb(12 163 12 / 0.14);
+    --warning-wash: rgb(250 178 25 / 0.12);
+    --critical-wash: rgb(208 59 59 / 0.16);
+    --grid: #242422;
+    --axis: #383835;
+    --series-aqua: #199e70;
+    --knob: #f4f4f1;
+    --knob-off: #908f88;
+    --e1: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 1px 2px rgb(0 0 0 / 0.4);
+    --e2: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 12px 32px -8px rgb(0 0 0 / 0.7);
+    --e3: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 32px 80px -16px rgb(0 0 0 / 0.8);
+    --e-well: inset 0 1px 2px rgb(0 0 0 / 0.35);
+    --shimmer: rgb(255 255 255 / 0.04);
+    --highlight: rgb(255 255 255 / 0.04);
+  }
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #111110;
+  --bg-dot: rgb(255 255 255 / 0.05);
+  --glow-usage: rgb(57 135 229 / 0.12);
+  --glow-limit: rgb(235 104 52 / 0.06);
+  --surface-1: #1a1a19;
+  --surface-1-top: #1e1e1d;
+  --surface-2: #151514;
+  --surface-3: #262624;
+  --surface-raised: #222220;
+  --hover: rgb(255 255 255 / 0.045);
+  --pressed: rgb(255 255 255 / 0.08);
+  --line-subtle: #232321;
+  --line: #2b2b28;
+  --line-strong: #3a3a36;
+  --scrim: rgb(0 0 0 / 0.6);
+  --ink-1: #f4f4f1;
+  --ink-2: #c2c1b8;
+  --ink-3: #908f88;
+  --ink-4: #5f5e59;
+  --ink-inverse: #111110;
+  --usage: #3987e5;
+  --usage-hi: #6aa7ef;
+  --usage-ink: #6aa7ef;
+  --usage-track: #203047;
+  --usage-wash: rgb(57 135 229 / 0.14);
+  --limit: #eb6834;
+  --focus: #5b9cec;
+  --good-ink: #3fcf3f;
+  --warning-ink: #f5b83d;
+  --critical-ink: #f07070;
+  --neutral: #5f5e59;
+  --good-wash: rgb(12 163 12 / 0.14);
+  --warning-wash: rgb(250 178 25 / 0.12);
+  --critical-wash: rgb(208 59 59 / 0.16);
+  --grid: #242422;
+  --axis: #383835;
+  --series-aqua: #199e70;
+  --knob: #f4f4f1;
+  --knob-off: #908f88;
+  --e1: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 1px 2px rgb(0 0 0 / 0.4);
+  --e2: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 12px 32px -8px rgb(0 0 0 / 0.7);
+  --e3: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 32px 80px -16px rgb(0 0 0 / 0.8);
+  --e-well: inset 0 1px 2px rgb(0 0 0 / 0.35);
+  --shimmer: rgb(255 255 255 / 0.04);
+  --highlight: rgb(255 255 255 / 0.04);
+}
+
+@theme inline {
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+  --breakpoint-2xl: 90rem;
+
+  --color-bg: var(--bg);
+  --color-surface-1: var(--surface-1);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-raised: var(--surface-raised);
+  --color-hover: var(--hover);
+  --color-pressed: var(--pressed);
+  --color-line-subtle: var(--line-subtle);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink-1: var(--ink-1);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-ink-4: var(--ink-4);
+  --color-ink-inverse: var(--ink-inverse);
+  --color-usage: var(--usage);
+  --color-usage-hi: var(--usage-hi);
+  --color-usage-ink: var(--usage-ink);
+  --color-usage-track: var(--usage-track);
+  --color-usage-wash: var(--usage-wash);
+  --color-limit: var(--limit);
+  --color-focus: var(--focus);
+  --color-good: var(--good);
+  --color-good-ink: var(--good-ink);
+  --color-good-wash: var(--good-wash);
+  --color-warning: var(--warning);
+  --color-warning-ink: var(--warning-ink);
+  --color-warning-wash: var(--warning-wash);
+  --color-critical: var(--critical);
+  --color-critical-ink: var(--critical-ink);
+  --color-critical-wash: var(--critical-wash);
+  --color-neutral: var(--neutral);
+  --color-grid: var(--grid);
+  --color-axis: var(--axis);
+
+  /* legacy utility names (text-ink, bg-surface, bg-accent, text-claude, bg-series-1, bg-serious …) */
+  --color-surface: var(--surface-1);
+  --color-ink: var(--ink-1);
+  --color-accent: var(--ink-1);
+  --color-claude: var(--usage);
+  --color-series-1: var(--usage);
+  --color-series-2: var(--limit);
+  --color-serious: var(--warning);
+
+  --radius-tag: var(--r-xs);
+  --radius-control-sm: var(--r-sm);
+  --radius-control: var(--r-md);
+  --radius-well: var(--r-lg);
+  --radius-panel: var(--r-xl);
+  --radius-dialog: var(--r-2xl);
+
+  --shadow-e1: var(--e1);
+  --shadow-e2: var(--e2);
+  --shadow-e3: var(--e3);
+  --shadow-well: var(--e-well);
+  --shadow-card: var(--e1);
+
+  /* type scale (§2.5): text-<name> sets size + line height */
+  --text-display: 28px;
+  --text-display--line-height: 34px;
+  --text-title: 22px;
+  --text-title--line-height: 28px;
+  --text-section: 15px;
+  --text-section--line-height: 22px;
+  --text-body: 14px;
+  --text-body--line-height: 21px;
+  --text-body-lg: 15px;
+  --text-body-lg--line-height: 24px;
+  --text-small: 13px;
+  --text-small--line-height: 19px;
+  --text-caption: 12px;
+  --text-caption--line-height: 16px;
+  --text-micro: 11px;
+  --text-micro--line-height: 14px;
+}

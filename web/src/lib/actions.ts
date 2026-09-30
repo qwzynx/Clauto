@@ -1,0 +1,75 @@
+/**
+ * The one implementation of each shared mutation (Now panel, status popover/sheet, palette, lists).
+ * Each sets `pending` while in flight, toasts on failure (and where useful on success), and
+ * resolves to true on success. They never throw.
+ */
+import type { Project } from '../../../shared/types.ts';
+import { api } from './api.ts';
+import { pending, toast } from './store.svelte.ts';
+
+export { pending };
+
+const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** Start, pause (after the current task) or stop autopilot now. */
+export async function autopilot(action: 'start' | 'pause' | 'stop'): Promise<boolean> {
+  if (pending.autopilot) return false;
+  pending.autopilot = action;
+  try {
+    await api.post('/autopilot', { action });
+    if (action === 'start') toast('info', 'Autopilot started', 'Taking the top card of This week when the budget allows.');
+    else if (action === 'stop') toast('info', 'Stopping the current task');
+    return true;
+  } catch (e) {
+    toast('error', 'Could not change autopilot', msg(e));
+    return false;
+  } finally {
+    pending.autopilot = null;
+  }
+}
+
+/** Ask Claude for fresh usage numbers now. */
+export async function refreshUsage(): Promise<boolean> {
+  if (pending.usage) return false;
+  pending.usage = true;
+  try {
+    const r = await api.post<{ ok: boolean; error: string | null }>('/usage/refresh', {});
+    if (!r.ok) toast('error', 'Usage check failed', r.error ?? '');
+    return !!r.ok;
+  } catch (e) {
+    toast('error', 'Usage check failed', msg(e));
+    return false;
+  } finally {
+    pending.usage = false;
+  }
+}
+
+/** Stop a running prompt run. */
+export async function stopRun(id: number): Promise<boolean> {
+  if (pending.runs[id]) return false;
+  pending.runs[id] = true;
+  try {
+    await api.post(`/runs/${id}/stop`);
+    return true;
+  } catch (e) {
+    toast('error', 'Could not stop the run', msg(e));
+    return false;
+  } finally {
+    delete pending.runs[id];
+  }
+}
+
+/** Let autopilot use a project (on) or pause it (off). */
+export async function setProjectEnabled(p: Pick<Project, 'id' | 'name'>, on: boolean): Promise<boolean> {
+  if (pending.projects[p.id]) return false;
+  pending.projects[p.id] = true;
+  try {
+    await api.put(`/projects/${p.id}`, { enabled: on });
+    return true;
+  } catch (e) {
+    toast('error', `Could not ${on ? 'enable' : 'pause'} ${p.name}`, msg(e));
+    return false;
+  } finally {
+    delete pending.projects[p.id];
+  }
+}

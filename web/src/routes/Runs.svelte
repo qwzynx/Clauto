@@ -1,55 +1,121 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { RunSummary } from '../../../shared/types.ts';
   import { api } from '../lib/api.ts';
   import { app } from '../lib/store.svelte.ts';
-  import { ago, pct, range } from '../lib/format.ts';
+  import { persisted, PREF } from '../lib/prefs.svelte.ts';
+  import { media } from '../lib/media.svelte.ts';
+  import PageHeader from '../ui/PageHeader.svelte';
+  import EmptyState from '../ui/EmptyState.svelte';
+  import ErrorState from '../ui/ErrorState.svelte';
+  import RouteSkeleton from '../ui/RouteSkeleton.svelte';
+  import Segmented from '../components/Segmented.svelte';
+  import RunRow from '../components/runs/RunRow.svelte';
+  import RunsTable from '../components/runs/RunsTable.svelte';
+  import { writePrompt } from '../components/runs/nav.ts';
+
+  type Kind = '' | 'prompt' | 'task' | 'ideas';
+  const kinds = [
+    ['', 'All'],
+    ['prompt', 'Prompts'],
+    ['task', 'Tasks'],
+    ['ideas', 'Ideas'],
+  ] as const;
+  const saved = persisted<{ kind?: Kind }>(PREF.runsFilters, { kind: '' });
+  let kind = $state<Kind>(kinds.some(([k]) => k === saved.value?.kind) ? (saved.value.kind as Kind) : '');
+  const kindLabel = $derived(kinds.find(([k]) => k === kind)?.[1].toLowerCase() ?? '');
 
   let runs = $state<RunSummary[]>([]);
-  let kind = $state<'' | 'prompt' | 'task' | 'ideas'>('');
+  let loading = $state(true);
+  let loaded = $state(false);
+  let error = $state('');
+  let seq = 0;
 
+  async function load() {
+    const my = ++seq;
+    loading = true;
+    error = '';
+    try {
+      const list = await api.get<RunSummary[]>(`/runs?limit=200${kind ? `&kind=${kind}` : ''}`);
+      if (my !== seq) return;
+      runs = list;
+      loaded = true;
+    } catch (e) {
+      if (my !== seq) return;
+      error = e instanceof Error ? e.message : 'Request failed';
+    } finally {
+      if (my === seq) loading = false;
+    }
+  }
   $effect(() => {
-    void Object.keys(app.finished).length;
-    api.get<RunSummary[]>(`/runs?limit=200${kind ? `&kind=${kind}` : ''}`).then((r) => (runs = r)).catch(() => {});
+    void kind;
+    untrack(load);
   });
 
-  const statusColor = { running: 'var(--warning)', done: 'var(--good)', error: 'var(--critical)', killed: 'var(--neutral)' } as const;
+  // A run finishing updates its row in place (status, used, estimate); nothing is refetched for that.
+  // Only a run this list has never seen (a new one started, or one from another page) triggers a refetch.
+  const asked = new Set<number>();
+  $effect(() => {
+    const ids = [...Object.keys(app.logs), ...Object.keys(app.finished)].map(Number);
+    if (!loaded) return;
+    untrack(() => {
+      const known = new Set(runs.map((r) => r.id));
+      const fresh = ids.filter((id) => !known.has(id) && !asked.has(id));
+      if (!fresh.length) return;
+      fresh.forEach((id) => asked.add(id));
+      load();
+    });
+  });
+
+  // Running rows first, each row showing the freshest copy of itself.
+  const rows = $derived(
+    runs
+      .map((r) => app.finished[r.id] ?? r)
+      .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running') || b.startedAt - a.startedAt),
+  );
+  const subtitle = 'Every prompt and task run, with its estimate and what it actually used.';
 </script>
 
-<h1 class="page-title">Runs</h1>
-<p class="mt-1 text-sm text-ink-2">Every prompt and task run, with its estimate and what it actually used.</p>
+<PageHeader title="Runs" {subtitle}>
+  {#snippet actions()}
+    <Segmented label="Kind of run" options={kinds} bind:value={kind} onchange={(k) => (saved.value = { kind: k })} />
+  {/snippet}
+</PageHeader>
 
-<div class="mt-4 flex gap-2">
-  {#each [['', 'All'], ['prompt', 'Prompts'], ['task', 'Tasks'], ['ideas', 'Ideas']] as [k, l]}
-    <button class="chip" aria-pressed={kind === k} onclick={() => (kind = k as typeof kind)}>{l}</button>
-  {/each}
-</div>
-
-<div class="card rise mt-4 overflow-hidden">
-  {#if !runs.length}
-    <p class="p-8 text-center text-sm text-ink-3">No runs yet.</p>
+<div class:refetch={loading && loaded} class="wrap" aria-busy={loading}>
+  {#if error && !loaded}
+    <ErrorState title="Couldn't load your runs" description={error} onretry={load} retrying={loading} />
+  {:else if loading && !loaded}
+    <RouteSkeleton route="runs" />
+  {:else if !rows.length}
+    <div class="panel panel-flush">
+      {#if kind}
+        <EmptyState icon="search" title="No {kindLabel} runs yet.">
+          {#snippet action()}<button type="button" class="btn btn-sm" onclick={() => ((kind = ''), (saved.value = { kind: '' }))}>Show all runs</button>{/snippet}
+        </EmptyState>
+      {:else}
+        <EmptyState icon="brand" title="No runs yet." description="Prompts you send and tasks Clauto works on show up here, with what each one used.">
+          {#snippet action()}<button type="button" class="btn btn-primary" onclick={writePrompt}>Write a prompt</button>{/snippet}
+        </EmptyState>
+      {/if}
+    </div>
+  {:else if media.lg}
+    <div class="panel panel-flush clip"><RunsTable runs={rows} /></div>
+  {:else}
+    <div class="panel panel-flush clip">
+      {#each rows as r (r.id)}<RunRow run={r} />{/each}
+    </div>
   {/if}
-  <ul class="divide-y divide-line">
-    {#each runs as r (r.id)}
-      <li>
-        <a href="#/runs/{r.id}" class="group flex items-center gap-3 px-4 py-3.5 transition-colors hover:bg-surface-2/70">
-          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px]" style="background: color-mix(in srgb, {statusColor[r.status]} 14%, transparent)" title={r.status}>
-            <span class="h-2 w-2 rounded-full {r.status === 'running' ? 'animate-pulse' : ''}" style="background: {statusColor[r.status]}; box-shadow: 0 0 8px {statusColor[r.status]}"></span>
-          </span>
-          <div class="min-w-0 flex-1">
-            <div class="truncate text-sm font-medium">{r.prompt.split('\n')[0]}</div>
-            <div class="mt-0.5 flex flex-wrap gap-x-2 text-xs text-ink-3">
-              <span>{r.model} · {r.effort}</span>
-              <span>· {r.kind}</span>
-              <span>· {ago(r.startedAt, app.now)}</span>
-              {#if r.status !== 'done'}<span>· {r.status}</span>{/if}
-            </div>
-          </div>
-          <div class="tabular text-right text-xs transition-transform group-hover:-translate-x-0.5">
-            <div class="font-semibold text-ink">{pct(r.actualWindow, 2)}</div>
-            {#if r.estimate?.window}<div class="text-ink-3">est {range(r.estimate.window.lo, r.estimate.window.hi)}</div>{/if}
-          </div>
-        </a>
-      </li>
-    {/each}
-  </ul>
 </div>
+
+<style>
+  .wrap {
+    transition: opacity var(--dur-2);
+  }
+  .refetch {
+    opacity: 0.72;
+  }
+  .clip {
+    overflow: hidden;
+  }
+</style>

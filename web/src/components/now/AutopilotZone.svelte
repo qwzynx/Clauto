@@ -1,0 +1,285 @@
+<script lang="ts">
+  import { tick } from 'svelte';
+  import type { AppState, AutopilotMode, Project } from '../../../../shared/types.ts';
+  import PanelHeader from '../../ui/PanelHeader.svelte';
+  import StatusDot, { type Tone } from '../../ui/StatusDot.svelte';
+  import Spinner from '../../ui/Spinner.svelte';
+  import Icon from '../Icon.svelte';
+  import LaneTable from './LaneTable.svelte';
+  import ShipDialog from '../ShipDialog.svelte';
+  import { app } from '../../lib/store.svelte.ts';
+  import { autopilot, pending } from '../../lib/actions.ts';
+  import { media } from '../../lib/media.svelte.ts';
+  import { tooltip } from '../../lib/tooltip.ts';
+  import { countdown, elapsed, plural } from '../../lib/format.ts';
+
+  let { s }: { s: AppState } = $props();
+  const ap = $derived(s.autopilot);
+  const enabled = $derived(s.projects.filter((p) => p.enabled));
+  const current = $derived(ap.current && ap.current.taskId ? ap.current : null);
+  const currentProject = $derived(current ? s.projects.find((p) => p.id === current.projectId) : null);
+  const working = $derived(ap.mode === 'working' || ap.mode === 'pausing');
+
+  const HEAD: Record<AutopilotMode, string> = { off: 'Off', idle: 'Idle', waiting: 'Waiting', working: 'Working', pausing: 'Finishing up' };
+  const TONE: Record<AutopilotMode, Tone> = { off: 'off', idle: 'idle', waiting: 'waiting', working: 'working', pausing: 'pausing' };
+  const headline = $derived(HEAD[ap.mode]);
+  const nextCheck = $derived(
+    ap.nextWakeAt && (ap.mode === 'waiting' || ap.mode === 'idle') ? (ap.nextWakeAt <= app.now ? 'checking…' : `next check in ${countdown(ap.nextWakeAt, app.now)}`) : '',
+  );
+
+  // Stop now: inline two-step confirm, reverts after 6s, Esc cancels, focus on Cancel.
+  let confirming = $state(false);
+  let primary = $state<HTMLButtonElement>();
+  let cancelBtn = $state<HTMLButtonElement>();
+  let revert: ReturnType<typeof setTimeout> | null = null;
+  function ask() {
+    confirming = true;
+    if (revert) clearTimeout(revert);
+    revert = setTimeout(() => cancel(false), 6000);
+    tick().then(() => cancelBtn?.focus());
+  }
+  function cancel(refocus = true) {
+    if (revert) clearTimeout(revert);
+    revert = null;
+    confirming = false;
+    if (refocus) tick().then(() => primary?.focus());
+  }
+  async function stopNow() {
+    if (revert) clearTimeout(revert);
+    await autopilot('stop');
+    confirming = false;
+    tick().then(() => primary?.focus());
+  }
+  $effect(() => {
+    if (!working) confirming = false;
+  });
+  $effect(() => () => {
+    if (revert) clearTimeout(revert);
+  });
+
+  let shipFor = $state<Project | null>(null);
+  const shown = $derived(enabled.slice(0, 3));
+</script>
+
+<div class="az">
+  <PanelHeader title="Autopilot" eyebrow>
+    {#snippet actions()}
+      {#if !media.phone}
+        <a href="#/projects" class="link link-nav plink">{enabled.length} of {plural(s.projects.length, 'project')} enabled</a>
+      {/if}
+    {/snippet}
+  </PanelHeader>
+
+  <div class="head">
+    <div class="title">
+      <StatusDot tone={TONE[ap.mode]} size="lg" ping={ap.mode} label="Autopilot {headline}" />
+      {#key headline}<span class="headline xfade">{headline}</span>{/key}
+      {#if nextCheck}<span class="next tabular">{nextCheck}</span>{/if}
+    </div>
+    <div class="ctl">
+      {#if !ap.enabled}
+        <button
+          bind:this={primary}
+          type="button"
+          class="btn btn-primary btn-sm"
+          disabled={enabled.length === 0}
+          aria-busy={pending.autopilot === 'start' || undefined}
+          onclick={() => autopilot('start')}
+        >
+          {#if pending.autopilot === 'start'}<Spinner size={16} />{:else}<Icon name="play" size={14} fill />{/if} Start autopilot
+        </button>
+      {:else}
+        <button bind:this={primary} type="button" class="btn btn-secondary btn-sm" aria-busy={pending.autopilot === 'pause' || undefined} onclick={() => autopilot('pause')}>
+          {#if pending.autopilot === 'pause'}<Spinner size={16} />{:else}<Icon name="pause" size={14} />{/if}
+          {ap.mode === 'working' ? (media.phone ? 'Pause after task' : 'Pause after this task') : 'Pause'}
+        </button>
+      {/if}
+      {#if working && !confirming}
+        <button type="button" class="btn btn-danger btn-sm" use:tooltip={'Kill the running task now'} onclick={ask}><Icon name="stop" size={13} /> Stop now</button>
+      {/if}
+    </div>
+  </div>
+  {#if enabled.length === 0}
+    <p class="hint"><a href="#/projects/new" class="link">Add a project</a> to start.</p>
+  {/if}
+
+  {#if confirming}
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Esc cancels the confirm) -->
+    <div class="confirm" role="alertdialog" aria-label="Stop the running task now?" tabindex="-1" onkeydown={(e) => e.key === 'Escape' && (e.stopPropagation(), cancel())}>
+      <p>Stop now? The card goes to Blocked.</p>
+      <div class="cbtns">
+        <button type="button" class="btn btn-danger-solid btn-sm" aria-busy={pending.autopilot === 'stop' || undefined} onclick={stopNow}>Stop now</button>
+        <button bind:this={cancelBtn} type="button" class="btn btn-ghost btn-sm" onclick={() => cancel()}>Cancel</button>
+      </div>
+    </div>
+  {/if}
+
+  {#if ap.reason}<p class="reason">{ap.reason}</p>{/if}
+
+  {#if current}
+    <div class="well task">
+      {#if working}<span class="scan" aria-hidden="true"><span class="bar"></span></span>{/if}
+      <div class="t-label step">
+        <span class="ellip">{currentProject?.name ?? 'Task'}</span>
+        <span aria-hidden="true">·</span>
+        {#key current.step}<span class="ellip xfade">{current.step}</span>{/key}
+      </div>
+      <div class="ttl clamp-2" title={current.title}>{current.title}</div>
+      <div class="tmeta tabular">running for {elapsed(current.startedAt, app.now)}</div>
+    </div>
+  {/if}
+
+  {#if shown.length}
+    <div class="lanes"><LaneTable projects={shown} boards={s.boards} more={enabled.length - shown.length} onship={(p) => (shipFor = p)} /></div>
+  {/if}
+
+  {#if media.phone && s.projects.length > 0}
+    <a href="#/projects" class="link link-nav plink-b">{enabled.length} of {plural(s.projects.length, 'project')} enabled</a>
+  {/if}
+</div>
+
+{#if shipFor}<ShipDialog project={shipFor} onclose={() => (shipFor = null)} />{/if}
+
+<style>
+  .az {
+    min-width: 0;
+  }
+  .plink {
+    margin-right: 6px;
+    font-size: 13px;
+  }
+  .plink-b {
+    display: inline-block;
+    margin-top: 10px;
+    font-size: 13px;
+  }
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    min-width: 0;
+  }
+  .title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+    min-width: 0;
+  }
+  .title :global(.dot-wrap) {
+    align-self: center;
+  }
+  .headline {
+    font-size: 18px;
+    line-height: 24px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+  @media (min-width: 1024px) {
+    .headline {
+      font-size: 28px;
+      line-height: 34px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+  }
+  .xfade {
+    animation: rise 180ms var(--ease-out) backwards;
+    --rise: 3px;
+  }
+  .next {
+    font-size: 13px;
+    color: var(--ink-3);
+  }
+  .ctl {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-left: auto;
+  }
+  .hint {
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--ink-3);
+    text-align: right;
+  }
+  .reason {
+    margin-top: 6px;
+    font-size: 13px;
+    line-height: 19px;
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+  .confirm {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    margin-top: 10px;
+    padding: 8px 10px 8px 12px;
+    border-radius: var(--r-md);
+    background: var(--critical-wash);
+    animation: fade-in var(--dur-3) var(--ease-out);
+  }
+  .confirm p {
+    min-width: 0;
+    font-size: 13px;
+    font-weight: 550;
+    color: var(--critical-ink);
+  }
+  .cbtns {
+    display: flex;
+    gap: 6px;
+  }
+  .task {
+    position: relative;
+    overflow: hidden;
+    margin-top: 12px;
+    padding: 12px 14px;
+  }
+  .scan {
+    position: absolute;
+    inset: 0 0 auto;
+    height: 2px;
+    overflow: hidden;
+    background: var(--usage-track);
+  }
+  .bar {
+    display: block;
+    width: 30%;
+    height: 100%;
+    background: var(--usage);
+    animation: scan var(--period-scan) var(--ease-in-out) infinite;
+  }
+  .step {
+    display: flex;
+    gap: 6px;
+    min-width: 0;
+  }
+  .ellip {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ttl {
+    margin-top: 4px;
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 550;
+    overflow-wrap: anywhere;
+  }
+  .tmeta {
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .lanes {
+    margin-top: 12px;
+    min-width: 0;
+  }
+</style>

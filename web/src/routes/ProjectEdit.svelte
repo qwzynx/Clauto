@@ -1,16 +1,25 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import type { BoardView, Effort, Project, ProjectConfig } from '../../../shared/types.ts';
   import { api } from '../lib/api.ts';
   import { app, toast } from '../lib/store.svelte.ts';
   import { go } from '../lib/router.svelte.ts';
   import Icon from '../components/Icon.svelte';
   import Toggle from '../components/Toggle.svelte';
+  import Segmented from '../components/Segmented.svelte';
   import ChipInput from '../components/ChipInput.svelte';
   import UsageDial from '../components/UsageDial.svelte';
   import LaneChip from '../components/LaneChip.svelte';
   import ShipDialog from '../components/ShipDialog.svelte';
   import FolderPicker from '../components/FolderPicker.svelte';
+  import FormBar from '../components/projects/FormBar.svelte';
+  import PageHeader from '../ui/PageHeader.svelte';
+  import Panel from '../ui/Panel.svelte';
+  import PanelHeader from '../ui/PanelHeader.svelte';
+  import Field from '../ui/Field.svelte';
+  import Spinner from '../ui/Spinner.svelte';
+  import Skeleton from '../ui/Skeleton.svelte';
+  import EmptyState from '../ui/EmptyState.svelte';
 
   let { id }: { id: number | null } = $props();
 
@@ -34,61 +43,120 @@
   let saving = $state(false);
   let check = $state<{ ok: boolean; problems: string[]; board: string | null; missingLanes: string[] } | null>(null);
   let board = $state<BoardView | null>(null);
+  let boardLoading = $state(false);
   let defaults = $state<string[]>([]);
   let models = $state<string[]>([]);
   let branches = $state<string[]>([]);
   let confirmDelete = $state(false);
+  let removing = $state(false);
   let reviewing = $state(false);
   let browsing = $state<'dir' | 'kanbanPath' | null>(null);
+  let touched = $state<Record<string, boolean>>({});
+  let submitted = $state(false);
+  let initing = $state(false);
+
+  const project = $derived(id === null ? undefined : app.state?.projects.find((p) => p.id === id));
+  const ready = $derived(app.state?.boards.find((b) => b.projectId === id)?.ready ?? 0);
+
+  // ---- load the form once per project (the store may still be loading on a direct visit) ----
+  let loadedFor: number | null | undefined = undefined;
+  let baseline = $state.raw<ProjectConfig>({ ...blank });
+  $effect(() => {
+    const p = project;
+    const want = id;
+    untrack(() => {
+      if (want === loadedFor) return;
+      if (want === null) {
+        loadedFor = null;
+        form = { ...blank };
+        pinModel = false;
+        baseline = norm(form, false);
+        check = board = null;
+        return;
+      }
+      if (!p) return;
+      loadedFor = want;
+      const { id: _i, priority: _p, ...cfg } = p as Project;
+      form = { ...blank, ...cfg };
+      pinModel = !!(p.model || p.effort);
+      baseline = norm(form, pinModel);
+      refresh();
+      api.get<string[]>(`/projects/${want}/branches`).then((b) => (branches = b)).catch(() => {});
+    });
+  });
+
+  onMount(() => {
+    api.get<{ defaultTools: string[] }>('/system').then((s) => (defaults = s.defaultTools)).catch(() => {});
+    api.get<string[]>('/models').then((m) => (models = m)).catch(() => {});
+  });
+
+  function norm(f: ProjectConfig, pin: boolean): ProjectConfig {
+    const b: ProjectConfig = { ...f, allowedTools: [...f.allowedTools] };
+    if (!pin) {
+      delete b.model;
+      delete b.effort;
+    }
+    return b;
+  }
+  const current = $derived(norm(form, pinModel));
+  const changed = $derived(
+    id === null
+      ? []
+      : (Object.keys({ ...baseline, ...current }) as (keyof ProjectConfig)[]).filter((k) => JSON.stringify(baseline[k]) !== JSON.stringify(current[k])),
+  );
+
+  // ---- validation: inline, on blur and on submit ----
+  const isAbs = (s: string) => /^(\/|~|[A-Za-z]:[\\/]|\\\\)/.test(s.trim());
+  const errors = $derived({
+    name: form.name.trim() ? '' : 'Give the project a name.',
+    dir: !form.dir.trim() ? 'Enter the path to the git repository.' : !isAbs(form.dir) ? 'Use an absolute path, like /home/you/code/my-app.' : '',
+    kanbanPath: !form.kanbanPath.trim() ? 'Enter the Kanban board file, or the folder it is in.' : !isAbs(form.kanbanPath) ? 'Use an absolute path, like /home/you/Vault/Board.md.' : '',
+  });
+  const valid = $derived(!errors.name && !errors.dir && !errors.kanbanPath);
+  const shown = (k: keyof typeof errors) => (touched[k] || submitted ? errors[k] : '');
+  const blur = (k: string) => () => (touched[k] = true);
 
   // Open the device's own file dialog; fall back to the in-app browser when the server can't show one
   // (e.g. Clauto is opened from a phone, or the server has no display).
   async function browse(field: 'dir' | 'kanbanPath') {
     const title = field === 'dir' ? 'Choose the project folder' : 'Choose the Kanban board file';
     try {
-      const r = await api.post<{ path?: string; cancelled?: boolean; unsupported?: boolean }>('/api/pick-path', {
+      const r = await api.post<{ path?: string; cancelled?: boolean; unsupported?: boolean }>('/pick-path', {
         kind: field === 'dir' ? 'dir' : 'file',
         title,
         start: form[field],
       });
-      if (r.path) form[field] = r.path;
+      if (r.path) {
+        form[field] = r.path;
+        touched[field] = true;
+      }
       if (r.path || r.cancelled) return;
     } catch {
       // fall through to the in-app browser
     }
     browsing = field;
   }
-  const project = $derived(id === null ? undefined : app.state?.projects.find((p) => p.id === id));
-  const ready = $derived(app.state?.boards.find((b) => b.projectId === id)?.ready ?? 0);
-
-  onMount(async () => {
-    api.get<{ defaultTools: string[] }>('/system').then((s) => (defaults = s.defaultTools)).catch(() => {});
-    api.get<string[]>('/models').then((m) => (models = m)).catch(() => {});
-    if (id !== null) {
-      const p = app.state?.projects.find((x) => x.id === id);
-      if (p) {
-        const { id: _i, priority: _p, ...cfg } = p as Project;
-        form = { ...blank, ...cfg };
-        pinModel = !!(p.model || p.effort);
-      }
-      refresh();
-      api.get<string[]>(`/projects/${id}/branches`).then((b) => (branches = b)).catch(() => {});
-    }
-  });
 
   async function refresh() {
     if (id === null) return;
-    check = await api.get<typeof check>(`/projects/${id}/check`).catch(() => null);
-    board = check?.board ? await api.get<BoardView>(`/projects/${id}/board`).catch(() => null) : null;
+    boardLoading = true;
+    try {
+      check = await api.get<typeof check>(`/projects/${id}/check`).catch(() => null);
+      board = check?.board ? await api.get<BoardView>(`/projects/${id}/board`).catch(() => null) : null;
+    } finally {
+      boardLoading = false;
+    }
   }
 
   async function save() {
-    saving = true;
-    const body: ProjectConfig = { ...form };
-    if (!pinModel) {
-      delete body.model;
-      delete body.effort;
+    submitted = true;
+    if (!valid) {
+      await tick();
+      document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+      return;
     }
+    saving = true;
+    const body = norm(form, pinModel);
     try {
       if (id === null) {
         const p = await api.post<Project>('/projects', body);
@@ -96,6 +164,7 @@
         go(`/projects/${p.id}`);
       } else {
         await api.put(`/projects/${id}`, body);
+        baseline = body;
         toast('info', 'Saved', form.name);
         refresh();
       }
@@ -105,192 +174,252 @@
       saving = false;
     }
   }
+  function discard() {
+    form = { ...blank, ...baseline };
+    pinModel = !!(baseline.model || baseline.effort);
+    touched = {};
+    submitted = false;
+  }
 
   async function initBoard() {
+    initing = true;
     try {
       board = await api.post<BoardView>(`/projects/${id}/board/init`);
       toast('info', 'Board ready', 'The standard lanes are on the board.');
       refresh();
     } catch (e) {
       toast('error', 'Could not set up the board', (e as Error).message);
+    } finally {
+      initing = false;
     }
   }
 
   async function remove() {
-    await api.del(`/projects/${id}`);
-    toast('info', 'Project removed', form.name);
-    go('/projects');
+    removing = true;
+    try {
+      await api.del(`/projects/${id}`);
+      toast('info', 'Project removed', form.name);
+      go('/projects');
+    } catch (e) {
+      toast('error', 'Could not remove the project', (e as Error).message);
+      removing = false;
+    }
   }
 
-  const efforts: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const effortOptions = [
+    ['low', 'Low'],
+    ['medium', 'Medium'],
+    ['high', 'High'],
+    ['xhigh', 'XHigh'],
+    ['max', 'Max'],
+  ] as const satisfies readonly (readonly [Effort, string])[];
   const modelOptions = $derived([...new Set([...(app.state?.settings.ladder.map((r) => r.model) ?? []), ...models])]);
   const lockedTools = $derived(form.testCommand.trim() ? [...defaults, `Bash(${form.testCommand.trim()}:*)`] : defaults);
   const suggestions = ['Bash(npm run lint:*)', 'Bash(npm run build:*)', 'Bash(npm install:*)', 'Bash(pnpm *)', 'Bash(cargo build:*)', 'Bash(cargo test:*)', 'Bash(python -m pytest:*)', 'Bash(make:*)', 'WebFetch', 'WebSearch'];
+  const heading = $derived(id === null ? 'New project' : project?.name || form.name.trim() || 'Project');
+  const notFound = $derived(id !== null && !project && !!app.state && loadedFor === undefined);
 </script>
 
-<a href="#/projects" class="inline-flex items-center gap-1 text-sm text-ink-2 hover:text-ink"><Icon name="chevron" size={14} class="rotate-180" /> Projects</a>
-<div class="mt-2 flex flex-wrap items-center gap-3">
-  <h1 class="mr-auto page-title">{id === null ? 'New project' : form.name || 'Project'}</h1>
-  {#if project}
-    <button type="button" class="btn" onclick={() => (reviewing = true)}>
-      <Icon name="branch" size={16} /> Review &amp; push
-      {#if ready}<span class="tabular rounded-full bg-ink px-1.5 text-[11px] leading-4 text-ink-inverse">{ready}</span>{/if}
-    </button>
-  {/if}
-</div>
-
-<form
-  class="mt-5 grid gap-4 lg:grid-cols-3"
-  onsubmit={(e) => {
-    e.preventDefault();
-    save();
-  }}
->
-  <div class="space-y-4 lg:col-span-2">
-    <section class="card p-5">
-      <h2 class="font-semibold">Where</h2>
-      <div class="mt-4 grid gap-4">
-        <label class="block">
-          <span class="text-sm font-medium">Name</span>
-          <input class="input mt-1.5" bind:value={form.name} placeholder="My app" required />
-        </label>
-        <label class="block">
-          <span class="text-sm font-medium">Project folder</span>
-          <span class="block text-[13px] text-ink-3">Absolute path to the git repository. The AI works only here.</span>
-          <div class="mt-1.5 flex gap-2">
-            <input class="input mono flex-1" bind:value={form.dir} placeholder="/home/you/code/my-app" required spellcheck="false" />
-            <button type="button" class="btn" onclick={() => browse('dir')}><Icon name="folder" size={16} /> Browse</button>
-          </div>
-        </label>
-        <label class="block">
-          <span class="text-sm font-medium">Kanban board</span>
-          <span class="block text-[13px] text-ink-3">The Obsidian Kanban .md file, or the folder it's in. Clauto reads and writes only this file in your vault.</span>
-          <div class="mt-1.5 flex gap-2">
-            <input class="input mono flex-1" bind:value={form.kanbanPath} placeholder="/home/you/Vault/Projects/My app/Board.md" required spellcheck="false" />
-            <button type="button" class="btn" onclick={() => browse('kanbanPath')}><Icon name="folder" size={16} /> Browse</button>
-          </div>
-        </label>
-      </div>
-      {#if check}
-        <div class="mt-4 rounded-xl border border-line bg-surface-2 p-3 text-sm">
-          {#if check.ok}
-            <div class="flex items-center gap-2"><span class="text-good"><Icon name="check" size={16} /></span> Repository and board look good.</div>
-          {:else}
-            {#each check.problems as p}<div class="flex items-start gap-2 py-0.5"><span class="mt-0.5 text-serious"><Icon name="alert" size={15} /></span>{p}</div>{/each}
-            {#if check.missingLanes.length || !check.board}
-              <button type="button" class="btn mt-2 h-8 text-[13px]" onclick={initBoard}><Icon name="board" size={15} /> {check.board ? 'Add missing lanes' : 'Create board'}</button>
-            {/if}
-          {/if}
-        </div>
-      {/if}
-    </section>
-
-    <section class="card p-5">
-      <h2 class="font-semibold">How the AI works on cards</h2>
-      <div class="mt-4 grid items-start gap-6 sm:grid-cols-[auto_1fr]">
-        <div class="flex flex-col items-center" class:opacity-40={pinModel}>
-          <UsageDial
-            bind:value={form.dial}
-            size={190}
-            labels={{ balanced: 'Auto' }}
-            caption={pinModel ? 'pinned' : form.dial < 0.34 ? 'leaner' : form.dial < 0.67 ? 'auto' : 'stronger'}
-            sub="per card"
-          />
-        </div>
-        <div>
-          <Toggle bind:checked={pinModel} label="Pin a model and effort" hint="Otherwise, on Auto the autopilot sizes up each card and picks the model and effort it needs, anywhere from the cheapest to the strongest in Settings. Low and Max lean cheaper or stronger. A card can always choose its own with a tag like #opus max." />
-          {#if pinModel}
-            <div class="mt-2 grid gap-3 sm:grid-cols-2">
-              <select class="input h-9 text-sm" bind:value={form.model} aria-label="Model">
-                <option value={undefined}>Choose model…</option>
-                {#each modelOptions as m}<option value={m}>{m}</option>{/each}
-              </select>
-              <div class="flex flex-wrap gap-1.5">
-                {#each efforts as e}<button type="button" class="chip" aria-pressed={form.effort === e} onclick={() => (form.effort = e)}>{e}</button>{/each}
-              </div>
-            </div>
-          {/if}
-          <label class="mt-4 block">
-            <span class="text-sm font-medium">Test command</span>
-            <span class="block text-[13px] text-ink-3">Runs after each card. A second failure sends the card to Blocked.</span>
-            <input class="input mono mt-1.5" bind:value={form.testCommand} placeholder="npm test" spellcheck="false" />
-          </label>
-          <label class="mt-4 block">
-            <span class="text-sm font-medium">Base branch</span>
-            <input class="input mono mt-1.5" bind:value={form.baseBranch} placeholder="main" spellcheck="false" list="branch-names" />
-          </label>
-          <label class="mt-4 block">
-            <span class="text-sm font-medium">Push branch</span>
-            <span class="block text-[13px] text-ink-3">
-              Where <em>Review &amp; push</em> merges finished cards and pushes them, and where new cards start. Sharing the repo with others? Pick a branch of your own, e.g.
-              <code class="font-mono">you/autopilot</code>; it's created from the base branch if it doesn't exist yet. Leave empty to use the base branch.
-            </span>
-            <input class="input mono mt-1.5" bind:value={form.pushBranch} placeholder={form.baseBranch || 'main'} spellcheck="false" list="branch-names" />
-          </label>
-          <datalist id="branch-names">{#each branches as b}<option value={b}></option>{/each}</datalist>
-        </div>
-      </div>
-    </section>
-
-    <section class="card p-5">
-      <h2 class="font-semibold">Allowed permissions</h2>
-      <p class="mt-1 text-[13px] text-ink-3">
-        Runs are unattended, so anything not listed is denied, and a card that needs it goes to Blocked with the reason. Locked rules are always on. Pushing is never on this list.
-      </p>
-      <div class="mt-3">
-        <ChipInput bind:value={form.allowedTools} locked={lockedTools} {suggestions} placeholder="Add a rule, e.g. Bash(npm run lint:*)" />
-      </div>
-    </section>
-
-    <section class="card p-5">
-      <h2 class="font-semibold">Extra instructions</h2>
-      <p class="mt-1 text-[13px] text-ink-3">Added after the card text on every autopilot run, e.g. coding conventions. Leave empty to add nothing.</p>
-      <textarea class="input mt-3 h-28 py-2.5 text-sm" bind:value={form.extraInstructions} placeholder="Use pnpm. Keep components small."></textarea>
-    </section>
-  </div>
-
-  <div class="space-y-4">
-    <section class="card p-5">
-      <h2 class="font-semibold">Flow</h2>
-      <div class="mt-2 divide-y divide-line">
-        <Toggle bind:checked={form.enabled} label="Autopilot uses this project" />
-        <Toggle bind:checked={form.autoDone} label="Auto-Done when tests pass" hint="Otherwise cards stop in Testing for you to review." />
-        <Toggle bind:checked={form.allowPush} label="Allow pushing task branches" hint="Pushes only clauto/* branches, never with force." />
-      </div>
-      <button class="btn btn-primary mt-4 w-full" type="submit" disabled={saving}>{id === null ? 'Add project' : 'Save changes'}</button>
-    </section>
-
-    {#if board}
-      <section class="card p-5">
-        <h2 class="flex items-center justify-between font-semibold">Board <button type="button" class="text-ink-3 hover:text-ink" onclick={refresh} aria-label="Refresh board"><Icon name="refresh" size={15} /></button></h2>
-        <ul class="mt-3 space-y-2">
-          {#each board.lanes as l}
-            <li class="flex items-start gap-2">
-              <LaneChip lane={l.name} />
-              <span class="tabular ml-auto text-sm text-ink-2">{l.cards.length}</span>
-            </li>
-            {#if l.name.toLowerCase() === 'this week' && l.cards.length}
-              <li class="ml-2 space-y-1 border-l border-line pl-3">
-                {#each l.cards.slice(0, 5) as c, i}<div class="truncate text-[13px] {i === 0 ? 'font-medium' : 'text-ink-3'}">{i === 0 ? 'next: ' : ''}{c.title}</div>{/each}
-              </li>
-            {/if}
-          {/each}
-        </ul>
-      </section>
+<PageHeader title={heading} back={{ href: '#/projects', label: 'Projects' }}>
+  {#snippet actions()}
+    {#if project}
+      <button type="button" class="btn btn-secondary" onclick={() => (reviewing = true)}>
+        <Icon name="git-merge" size={16} />Review &amp; push{#if ready}<span class="badge" aria-label="{ready} ready">{ready}</span>{/if}
+      </button>
     {/if}
+  {/snippet}
+</PageHeader>
+
+{#if notFound}
+  <Panel><EmptyState icon="folder" title="Project not found" description="It may have been removed.">{#snippet action()}<a href="#/projects" class="btn btn-secondary">Back to projects</a>{/snippet}</EmptyState></Panel>
+{:else if id !== null && !project && !app.state}
+  <div class="stack" aria-busy="true"><Skeleton h={220} r={16} /><Skeleton h={260} r={16} /></div>
+{:else}
+  <form
+    class="layout"
+    class:single={id === null}
+    novalidate
+    onsubmit={(e) => {
+      e.preventDefault();
+      save();
+    }}
+  >
+    <div class="stack">
+      <Panel labelledby="s-where">
+        <PanelHeader title="Where" id="s-where" />
+        <div class="fields">
+          <Field label="Name" for="f-name" layout="row" error={shown('name')}>
+            <input id="f-name" class="input" bind:value={form.name} onblur={blur('name')} placeholder="My app" autocomplete="off" required />
+          </Field>
+          <Field label="Project folder" for="f-dir" layout="row" hint="Absolute path to the git repository. The AI works only here." error={shown('dir')}>
+            <div class="pathrow">
+              <input id="f-dir" class="input input-mono" bind:value={form.dir} onblur={blur('dir')} placeholder="/home/you/code/my-app" spellcheck="false" autocapitalize="off" autocomplete="off" required />
+              <button type="button" class="btn btn-secondary" onclick={() => browse('dir')}><Icon name="folder" size={16} />Browse</button>
+            </div>
+          </Field>
+          <Field
+            label="Kanban board"
+            for="f-kanban"
+            layout="row"
+            hint="The Obsidian Kanban .md file, or the folder it's in. Clauto reads and writes only this file in your vault."
+            error={shown('kanbanPath')}
+          >
+            <div class="pathrow">
+              <input id="f-kanban" class="input input-mono" bind:value={form.kanbanPath} onblur={blur('kanbanPath')} placeholder="/home/you/Vault/Projects/My app/Board.md" spellcheck="false" autocapitalize="off" autocomplete="off" required />
+              <button type="button" class="btn btn-secondary" onclick={() => browse('kanbanPath')}><Icon name="folder" size={16} />Browse</button>
+            </div>
+          </Field>
+        </div>
+        {#if check}
+          <div class="callout" class:ok={check.ok} class:warn={!check.ok} role="status">
+            {#if check.ok}
+              <Icon name="circle-check" size={16} /><span>Repository and board look good.</span>
+            {:else}
+              <Icon name="alert" size={16} />
+              <div class="probs">
+                {#each check.problems as p (p)}<p>{p}</p>{/each}
+                {#if check.missingLanes.length || !check.board}
+                  <button type="button" class="btn btn-secondary btn-sm" onclick={initBoard} disabled={initing} aria-busy={initing || undefined}>
+                    {#if initing}<Spinner size={16} />{:else}<Icon name="board" size={16} />{/if}{check.board ? 'Add missing lanes' : 'Create board'}
+                  </button>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {/if}
+      </Panel>
+
+      <Panel labelledby="s-model">
+        <PanelHeader title="Model & effort" id="s-model" />
+        <div class="model">
+          <div class="dial" class:dim={pinModel}>
+            <UsageDial bind:value={form.dial} size={160} labels={{ balanced: 'Auto' }} caption={pinModel ? 'pinned' : form.dial < 0.34 ? 'leaner' : form.dial < 0.67 ? 'auto' : 'stronger'} sub="per card" />
+          </div>
+          <div class="pin">
+            <Toggle
+              bind:checked={pinModel}
+              label="Pin a model and effort"
+              hint="Otherwise, on Auto the autopilot sizes up each card and picks the model and effort it needs, anywhere from the cheapest to the strongest in Settings. Low and Max lean cheaper or stronger. A card can always choose its own with a tag like #opus max."
+            />
+            {#if pinModel}
+              <div class="pinned">
+                <Field label="Model" for="f-model">
+                  <select id="f-model" class="input" value={form.model ?? ''} onchange={(e) => (form.model = e.currentTarget.value || undefined)}>
+                    <option value="">Choose model…</option>
+                    {#each modelOptions as m (m)}<option value={m}>{m}</option>{/each}
+                  </select>
+                </Field>
+                <div class="effort">
+                  <span class="lbl" id="f-effort-l">Effort</span>
+                  <Segmented options={effortOptions} value={form.effort as Effort} label="Effort" onchange={(v) => (form.effort = v)} />
+                </div>
+              </div>
+            {/if}
+          </div>
+        </div>
+      </Panel>
+
+      <Panel labelledby="s-git">
+        <PanelHeader title="Git" id="s-git" />
+        <div class="fields">
+          <Field label="Test command" for="f-test" layout="row" hint="Runs after each card. A second failure sends the card to Blocked.">
+            <input id="f-test" class="input input-mono" bind:value={form.testCommand} placeholder="npm test" spellcheck="false" autocapitalize="off" autocomplete="off" />
+          </Field>
+          <Field label="Base branch" for="f-base" layout="row" hint="Cards branch off, and merge back into, this branch.">
+            <input id="f-base" class="input input-mono" bind:value={form.baseBranch} placeholder="main" spellcheck="false" autocapitalize="off" autocomplete="off" list="branch-names" />
+          </Field>
+          <Field label="Push branch" for="f-push" layout="row" hint="Where Review & push merges finished cards and pushes them. Leave empty to use the base branch.">
+            {#snippet extra()}
+              <details class="why">
+                <summary><Icon name="chevron" size={12} />Why a push branch?</summary>
+                <p>
+                  Sharing the repo with others? Pick a branch of your own, e.g. <code>you/autopilot</code>. New cards start from it, and it's created from the base branch if it doesn't exist yet.
+                </p>
+              </details>
+            {/snippet}
+            <input id="f-push" class="input input-mono" bind:value={form.pushBranch} placeholder={form.baseBranch || 'main'} spellcheck="false" autocapitalize="off" autocomplete="off" list="branch-names" />
+          </Field>
+        </div>
+        <datalist id="branch-names">{#each branches as b (b)}<option value={b}></option>{/each}</datalist>
+      </Panel>
+
+      <Panel labelledby="s-auto">
+        <PanelHeader title="Autopilot" id="s-auto" />
+        <div class="trows">
+          <Toggle bind:checked={form.enabled} label="Autopilot uses this project" hint="Turn off to pause it without removing anything." />
+          <Toggle bind:checked={form.autoDone} label="Auto-Done when tests pass" hint="Otherwise cards stop in Testing for you to review." />
+          <Toggle bind:checked={form.allowPush} label="Allow pushing task branches" hint="Pushes only clauto/* branches, never with force." />
+        </div>
+      </Panel>
+
+      <Panel labelledby="s-perm">
+        <PanelHeader title="Permissions" id="s-perm" />
+        <p class="desc">
+          Runs are unattended, so anything not listed is denied, and a card that needs it goes to Blocked with the reason. Locked rules are always on. Pushing is never on this list.
+        </p>
+        <ChipInput id="f-tools" bind:value={form.allowedTools} locked={lockedTools} {suggestions} label="Add a permission rule" placeholder="Add a rule, e.g. Bash(npm run lint:*)" />
+      </Panel>
+
+      <Panel labelledby="s-extra">
+        <PanelHeader title="Extra instructions" id="s-extra" />
+        <p class="desc">Added after the card text on every autopilot run, e.g. coding conventions. Leave empty to add nothing.</p>
+        <textarea class="input extra" bind:value={form.extraInstructions} aria-labelledby="s-extra" placeholder="Use pnpm. Keep components small."></textarea>
+      </Panel>
+    </div>
 
     {#if id !== null}
-      <section class="card p-5">
-        {#if confirmDelete}
-          <p class="text-sm">Remove this project from Clauto? Your repo and board aren't touched.</p>
-          <div class="mt-3 flex gap-2"><button type="button" class="btn btn-danger" onclick={remove}>Remove</button><button type="button" class="btn btn-ghost" onclick={() => (confirmDelete = false)}>Cancel</button></div>
-        {:else}
-          <button type="button" class="btn btn-ghost btn-danger -ml-2" onclick={() => (confirmDelete = true)}><Icon name="trash" size={15} /> Remove project</button>
-        {/if}
-      </section>
+      <aside class="aside" aria-label="Board and danger zone">
+        <Panel labelledby="s-board">
+          <PanelHeader title="Board" id="s-board">
+            {#snippet actions()}
+              <button type="button" class="btn btn-ghost btn-icon btn-sm" onclick={refresh} aria-label="Refresh board" aria-busy={boardLoading || undefined} disabled={boardLoading}>
+                {#if boardLoading}<Spinner size={16} />{:else}<Icon name="refresh" size={16} />{/if}
+              </button>
+            {/snippet}
+          </PanelHeader>
+          {#if board}
+            <ul class="lanes">
+              {#each board.lanes as l (l.name)}
+                <li class="lane">
+                  <LaneChip lane={l.name} />
+                  <span class="cnt tabular">{l.cards.length}</span>
+                </li>
+                {#if l.name.toLowerCase() === 'this week' && l.cards.length}
+                  <li class="next">
+                    {#each l.cards.slice(0, 5) as c, i (c.id)}<div class="nx" class:first={i === 0} title={c.title}>{#if i === 0}<span class="nl">next</span>{/if}{c.title}</div>{/each}
+                  </li>
+                {/if}
+              {/each}
+            </ul>
+          {:else if boardLoading}
+            <div class="stack-s"><Skeleton h={22} w="60%" /><Skeleton h={22} w="45%" /><Skeleton h={22} w="55%" /></div>
+          {:else}
+            <EmptyState compact icon="board" title="No board yet" description="Fix the board path above, or create one, to see its lanes here." />
+          {/if}
+        </Panel>
+
+        <Panel labelledby="s-danger">
+          <PanelHeader title="Danger zone" id="s-danger" eyebrow />
+          {#if confirmDelete}
+            <p class="confirm">Remove {form.name || 'this project'} from Clauto? Your repo and board aren't touched.</p>
+            <div class="confirm-acts">
+              <button type="button" class="btn btn-danger-solid" onclick={remove} disabled={removing} aria-busy={removing || undefined}>{#if removing}<Spinner size={16} />{/if}Remove</button>
+              <button type="button" class="btn btn-ghost" onclick={() => (confirmDelete = false)} disabled={removing}>Cancel</button>
+            </div>
+          {:else}
+            <button type="button" class="btn btn-danger" onclick={() => (confirmDelete = true)}><Icon name="trash" size={16} />Remove project</button>
+          {/if}
+        </Panel>
+      </aside>
     {/if}
-  </div>
-</form>
+  </form>
+
+  {#if id === null}
+    <FormBar mode="new" {valid} {saving} onsave={save} onback={() => go('/projects')} />
+  {:else}
+    <FormBar mode="edit" visible={changed.length > 0} count={changed.length} {saving} onsave={save} onback={discard} />
+  {/if}
+{/if}
 
 {#if reviewing && project}<ShipDialog {project} onclose={() => (reviewing = false)} />{/if}
 
@@ -300,8 +429,261 @@
     title={browsing === 'dir' ? 'Choose the project folder' : 'Choose the board file or its folder'}
     start={form[browsing]}
     onpick={(p) => {
-      if (browsing) form[browsing] = p;
+      if (browsing) {
+        form[browsing] = p;
+        touched[browsing] = true;
+      }
     }}
     onclose={() => (browsing = null)}
   />
 {/if}
+
+<style>
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+  .layout.single {
+    max-width: 860px;
+  }
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+  }
+  .stack-s {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .aside {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+  }
+  @media (min-width: 1024px) {
+    .layout:not(.single) {
+      grid-template-columns: minmax(0, 1fr) 320px;
+      gap: 20px;
+    }
+    .aside {
+      position: sticky;
+      top: calc(var(--topbar-h, 56px) + 16px);
+    }
+  }
+  .fields {
+    display: flex;
+    flex-direction: column;
+  }
+  .fields > :global(.field:not(.field-row)) + :global(.field) {
+    margin-top: 16px;
+  }
+  @media (max-width: 767.98px) {
+    .fields {
+      gap: 16px;
+    }
+  }
+  .pathrow {
+    display: flex;
+    gap: 8px;
+    min-width: 0;
+  }
+  .pathrow .input {
+    flex: 1;
+    min-width: 0;
+  }
+  .pathrow .btn {
+    flex-shrink: 0;
+  }
+  .callout {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: 14px;
+    padding: 10px 12px;
+    border-radius: var(--r-md);
+    font-size: 13px;
+    line-height: 19px;
+  }
+  .callout :global(svg) {
+    flex-shrink: 0;
+    margin-top: 1.5px;
+  }
+  .callout.ok {
+    background: var(--good-wash);
+    color: var(--good-ink);
+  }
+  .callout.warn {
+    background: var(--warning-wash);
+    color: var(--warning-ink);
+  }
+  .probs {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .probs .btn {
+    margin-top: 6px;
+    color: var(--ink-1);
+  }
+  .model {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px 32px;
+    align-items: flex-start;
+  }
+  .dial {
+    flex: 0 0 auto;
+    margin-inline: auto;
+    padding-inline: 28px;
+    transition: opacity var(--dur-3);
+  }
+  .dial.dim {
+    opacity: 0.4;
+  }
+  .pin {
+    flex: 1 1 280px;
+    min-width: 0;
+  }
+  .pin :global(.toggle-row) {
+    padding-top: 0;
+  }
+  .pinned {
+    display: grid;
+    gap: 14px;
+    margin-top: 6px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line-subtle);
+  }
+  .effort {
+    min-width: 0;
+  }
+  .effort .lbl {
+    display: block;
+    margin-bottom: 6px;
+    font-size: 13px;
+    line-height: 19px;
+    font-weight: 550;
+  }
+  .why {
+    margin-top: 6px;
+    font-size: 12px;
+    line-height: 17px;
+    color: var(--ink-3);
+  }
+  .why summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 24px;
+    cursor: pointer;
+    list-style: none;
+    color: var(--usage-ink);
+    border-radius: var(--r-xs);
+  }
+  .why summary::-webkit-details-marker {
+    display: none;
+  }
+  .why summary :global(svg) {
+    transition: transform var(--dur-2) var(--ease-out);
+  }
+  .why[open] summary :global(svg) {
+    transform: rotate(90deg);
+  }
+  .why p {
+    max-width: 64ch;
+    margin-top: 4px;
+  }
+  .why code {
+    font-family: var(--font-mono);
+    color: var(--ink-2);
+  }
+  .trows > :global(.toggle-row) {
+    padding: 14px 0;
+  }
+  .trows > :global(.toggle-row:first-child) {
+    padding-top: 0;
+  }
+  .trows > :global(.toggle-row:last-child) {
+    padding-bottom: 0;
+  }
+  .trows > :global(.toggle-row + .toggle-row) {
+    border-top: 1px solid var(--line-subtle);
+  }
+  .desc {
+    max-width: 72ch;
+    margin: -4px 0 12px;
+    font-size: 13px;
+    line-height: 19px;
+    color: var(--ink-3);
+  }
+  .extra {
+    display: block;
+    width: 100%;
+    min-height: 112px;
+    padding: 10px 12px;
+    resize: vertical;
+    font-size: 14px;
+    line-height: 22px;
+  }
+  .lanes {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .lane {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .cnt {
+    font-size: 13px;
+    color: var(--ink-2);
+  }
+  .next {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: -2px 0 2px 6px;
+    padding-left: 12px;
+    border-left: 1px solid var(--line);
+  }
+  .nx {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--ink-3);
+  }
+  .nx.first {
+    color: var(--ink-1);
+    font-weight: 500;
+  }
+  .nl {
+    margin-right: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--usage-ink);
+  }
+  .confirm {
+    font-size: 14px;
+    line-height: 20px;
+    overflow-wrap: anywhere;
+  }
+  .confirm-acts {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+  }
+</style>

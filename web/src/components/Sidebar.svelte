@@ -1,135 +1,523 @@
 <script lang="ts">
-  import { fade } from 'svelte/transition';
   import Icon from './Icon.svelte';
+  import Segmented from './Segmented.svelte';
+  import BrandMark from '../ui/BrandMark.svelte';
+  import Spinner from '../ui/Spinner.svelte';
+  import StatusDot from '../ui/StatusDot.svelte';
+  import Keys from '../shell/Keys.svelte';
+  import { NAV, activeIndex } from '../shell/nav.ts';
+  import { autopilotView, blockedFor, readyFor, runsBusy, totalReady, workingProjectId } from '../shell/status.svelte.ts';
+  import { hasUnseenEvents } from '../shell/seen.svelte.ts';
+  import { app, ui } from '../lib/store.svelte.ts';
   import { route } from '../lib/router.svelte.ts';
-  import { app } from '../lib/store.svelte.ts';
-  import { pct } from '../lib/format.ts';
-  import { weekCapToday } from '../../../shared/limits.ts';
+  import { tooltip } from '../lib/tooltip.ts';
+  import { applyTheme, getThemeReactive, newPrompt } from '../lib/commands.svelte.ts';
 
-  let { open = $bindable(false) }: { open: boolean } = $props();
+  // The navigation: the full sidebar (≥1280 and the tablet/phone overlay) or the 72px rail.
+  let {
+    variant = 'full',
+    overlay = false,
+    onclose = undefined,
+    ontoggle = undefined,
+    toggleLabel = 'Collapse sidebar',
+  }: {
+    variant?: 'full' | 'rail';
+    /** Shown in the overlay: the toggle closes it. */
+    overlay?: boolean;
+    onclose?: () => void;
+    /** Rail: expand / open the overlay. Full: collapse. */
+    ontoggle?: () => void;
+    toggleLabel?: string;
+  } = $props();
 
-  const items = [
-    { href: '#/', icon: 'home', label: 'Dashboard', match: '' },
-    { href: '#/history', icon: 'history', label: 'Board history', match: 'history' },
-    { href: '#/runs', icon: 'runs', label: 'Runs', match: 'runs' },
-    { href: '#/projects', icon: 'folder', label: 'Projects', match: 'projects' },
-    { href: '#/settings', icon: 'settings', label: 'Settings', match: 'settings' },
-  ];
+  const idx = $derived(activeIndex(route.parts[0]));
+  const theme = $derived(getThemeReactive());
+  const link = $derived(app.link);
+  const linkTone = $derived(link === 'live' ? 'good' : link === 'reconnecting' ? 'warning' : 'critical');
+  const linkText = $derived(link === 'live' ? 'Live' : link === 'reconnecting' ? 'Reconnecting…' : 'Offline');
+  const working = $derived(workingProjectId());
+  const projectId = $derived(route.parts[0] === 'projects' && route.parts[1] && route.parts[1] !== 'new' ? Number(route.parts[1]) : null);
+  const newEvents = $derived(hasUnseenEvents());
+  const busy = $derived(runsBusy());
+  const ready = $derived(totalReady());
+  const ap = $derived(autopilotView());
 
-  const meters = $derived(
-    app.state
-      ? [
-          { label: '5-hour window', value: app.state.usage.window.usedPct, limit: app.state.settings.windowBudgetPct },
-          { label: 'This week', value: app.state.usage.week.usedPct, limit: weekCapToday(app.state.settings, new Date(app.now)) },
-        ]
-      : [],
-  );
-
-  function onKey(e: KeyboardEvent) {
-    if (e.key === 'Escape') open = false;
+  const THEMES = [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']] as const;
+  function cycleTheme() {
+    const next = THEMES[(THEMES.findIndex(([k]) => k === theme) + 1) % 3][0];
+    applyTheme(next);
   }
+  const themeLabel = $derived(THEMES.find(([k]) => k === theme)?.[1] ?? 'System');
 </script>
 
-<svelte:window onkeydown={onKey} />
+{#snippet badges(id: string)}
+  {#if id === 'history' && newEvents}
+    <span class="newdot" role="img" aria-label="New board activity"></span>
+  {:else if id === 'runs' && busy}
+    <Spinner size={12} label="A run is in progress" />
+  {:else if id === 'projects' && ready > 0}
+    <span class="badge badge-usage tabular" aria-label="{ready} ready to push">{ready}</span>
+  {/if}
+{/snippet}
 
-{#if open}
-  <button class="fixed inset-0 z-40 bg-black/35 backdrop-blur-[3px]" aria-label="Close menu" onclick={() => (open = false)} transition:fade={{ duration: 200 }}></button>
-{/if}
-
-<nav
-  class="sidebar fixed inset-y-2 left-2 z-50 flex w-72 max-w-[calc(100vw-1rem)] flex-col rounded-[24px] border border-line bg-surface/95 p-3 shadow-2xl backdrop-blur-xl sm:inset-y-3 sm:left-3"
-  class:open
-  aria-hidden={!open}
-  inert={!open}
->
-  <div class="flex h-12 items-center justify-between pl-2">
-    <span class="flex items-center gap-2.5 font-semibold tracking-tight"><img src="/icon.svg" alt="" class="h-8 w-8 rounded-[10px] shadow-md" /> Clauto</span>
-    <button class="btn btn-ghost h-9 w-9 rounded-xl px-0" onclick={() => (open = false)} aria-label="Close menu"><Icon name="close" /></button>
-  </div>
-
-  <ul class="mt-4 space-y-1">
-    {#each items as item, i}
-      {@const active = (route.parts[0] ?? '') === item.match}
-      <li class="item" style="--i: {i}">
-        <a
-          href={item.href}
-          class="group relative flex h-11 items-center gap-3 rounded-2xl px-2 text-[14px] font-medium transition-colors {active ? 'bg-surface-2 text-ink' : 'text-ink-2 hover:bg-surface-2/70 hover:text-ink'}"
-          aria-current={active ? 'page' : undefined}
-        >
-          {#if active}<span class="absolute top-3 bottom-3 -left-2 w-1 rounded-full bg-series-1"></span>{/if}
-          <span
-            class="flex h-8 w-8 items-center justify-center rounded-[10px] transition-all duration-300 ease-[var(--ease-spring)] group-hover:scale-105 {active
-              ? 'bg-accent text-ink-inverse shadow-md'
-              : 'bg-surface-2 text-ink-2 group-hover:bg-surface-3'}"
-          >
-            <Icon name={item.icon} size={17} />
-          </span>
-          {item.label}
-          <span class="ml-auto text-ink-3 opacity-0 transition-all duration-200 group-hover:translate-x-0.5 group-hover:opacity-100"><Icon name="chevron" size={15} /></span>
-        </a>
-      </li>
-    {/each}
-  </ul>
-
-  {#if app.state?.projects.length}
-    <div class="item label mt-6 px-3" style="--i: {items.length}">Projects by priority</div>
-    <ol class="mt-2 space-y-0.5 overflow-y-auto">
-      {#each app.state.projects as p, i}
-        <li class="item" style="--i: {items.length + 1 + i}">
-          <a href="#/projects/{p.id}" class="flex h-9 items-center gap-3 rounded-xl px-3 text-[13px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink">
-            <span class="tabular flex h-5 w-5 items-center justify-center rounded-md bg-surface-2 text-[11px] text-ink-3">{i + 1}</span>
-            <span class="truncate" class:line-through={!p.enabled}>{p.name}</span>
+{#if variant === 'rail'}
+  <nav class="side rail" aria-label="Main">
+    <a class="brand-link" href="#/" aria-label="Clauto, dashboard"><BrandMark size={32} /></a>
+    <button class="railbtn" type="button" onclick={ontoggle} aria-label={toggleLabel} use:tooltip={{ text: toggleLabel, placement: 'right' }}>
+      <Icon name="panel-left" size={18} />
+    </button>
+    <ul class="navlist" style="--idx: {idx}">
+      <span class="bar" class:off={idx < 0} aria-hidden="true"></span>
+      {#each NAV as item (item.id)}
+        {@const active = route.parts[0] === item.match || (!route.parts[0] && item.match === '')}
+        <li>
+          <a href={item.href} class="rail-item" class:active aria-current={active ? 'page' : undefined}>
+            <span class="rail-ico">
+              <Icon name={item.icon} size={20} />
+              <span class="rail-badge">{@render badges(item.id)}</span>
+            </span>
+            <span class="rail-lbl">{item.short}</span>
           </a>
         </li>
       {/each}
-    </ol>
-  {/if}
-
-  {#if meters.length}
-    <div class="item mt-auto space-y-3 rounded-2xl border border-line bg-surface-2/60 p-3.5" style="--i: {items.length + 1}">
-      {#each meters as m}
-        {@const over = m.value !== null && m.value >= m.limit}
-        <div>
-          <div class="flex items-baseline justify-between text-xs">
-            <span class="text-ink-2">{m.label}</span>
-            <span class="tabular font-semibold {over ? 'text-critical' : ''}">{pct(m.value)}</span>
-          </div>
-          <div class="relative mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-3">
-            <div class="meter absolute inset-y-0 left-0 rounded-full bg-series-1" style="width: {Math.min(100, m.value ?? 0)}%"></div>
-            <div class="absolute inset-y-0 w-0.5 bg-ink/60" style="left: {m.limit}%" title="limit {m.limit}%"></div>
-          </div>
-        </div>
-      {/each}
+    </ul>
+    <div class="grow"></div>
+    <div class="rail-foot">
+      <span class="conn" use:tooltip={{ text: `${linkText}${ap ? ` · ${ap.headline}` : ''}`, placement: 'right' }}>
+        <StatusDot tone={linkTone} label={linkText} />
+      </span>
+      <button class="railbtn" type="button" onclick={cycleTheme} aria-label="Theme: {themeLabel}. Change" use:tooltip={{ text: `Theme: ${themeLabel}`, placement: 'right' }}>
+        <Icon name={theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'sliders'} size={18} />
+      </button>
+      <button class="railbtn" type="button" onclick={() => (ui.shortcutsOpen = true)} aria-label="Keyboard shortcuts" use:tooltip={{ text: 'Keyboard shortcuts', placement: 'right' }}>
+        <Icon name="keyboard" size={18} />
+      </button>
     </div>
-  {/if}
-  <div class="px-3 pt-3 pb-1 text-[11px] text-ink-3" class:mt-auto={!meters.length}>v{app.state?.version ?? ''} · data stays on this machine</div>
-</nav>
+  </nav>
+{:else}
+  <nav class="side full" aria-label="Main">
+    <div class="head">
+      <a class="brand" href="#/" aria-label="Clauto, dashboard"><BrandMark size={28} /><span>Clauto</span></a>
+      <button
+        class="btn btn-ghost btn-icon btn-sm"
+        type="button"
+        onclick={overlay ? onclose : ontoggle}
+        aria-label={overlay ? 'Close navigation' : toggleLabel}
+        use:tooltip={overlay ? 'Close' : { text: toggleLabel, placement: 'bottom' }}
+      >
+        <Icon name={overlay ? 'close' : 'panel-left'} size={18} />
+      </button>
+    </div>
+
+    <div class="actions">
+      <button class="qa" type="button" aria-label="Search and commands" onclick={() => (ui.paletteOpen = true)}>
+        <Icon name="search" size={16} /><span class="qa-l">Search…</span><Keys keys="mod+k" />
+      </button>
+      <button class="qa" type="button" aria-label="New prompt" onclick={() => void newPrompt()}>
+        <Icon name="pencil" size={16} /><span class="qa-l">New prompt</span><Keys keys="/" />
+      </button>
+    </div>
+
+    <ul class="navlist" style="--idx: {idx}">
+      <span class="bar" class:off={idx < 0} aria-hidden="true"></span>
+      {#each NAV as item (item.id)}
+        {@const active = route.parts[0] === item.match || (!route.parts[0] && item.match === '')}
+        <li>
+          <a href={item.href} class="nav-item" class:active aria-current={active ? 'page' : undefined}>
+            <Icon name={item.icon} size={18} />
+            <span class="lbl">{item.label}</span>
+            <span class="nb">{@render badges(item.id)}</span>
+          </a>
+        </li>
+      {/each}
+    </ul>
+
+    <div class="plabel t-label" id="side-projects">Projects</div>
+    <ol class="plist" aria-labelledby="side-projects">
+      {#each app.state?.projects ?? [] as p, i (p.id)}
+        {@const blocked = blockedFor(p.id)}
+        {@const rdy = readyFor(p.id)}
+        <li>
+          <a href="#/projects/{p.id}" class="prow" class:current={projectId === p.id} class:off={!p.enabled} aria-current={projectId === p.id ? 'page' : undefined}>
+            <span class="pn tabular">{i + 1}</span>
+            <span class="pname">{p.name}</span>
+            <span class="pglyphs">
+              {#if working === p.id}<Spinner size={12} label="Autopilot is working here" />{/if}
+              {#if blocked > 0}<span class="blocked tabular" aria-label="{blocked} blocked"><Icon name="block" size={12} />{blocked}</span>{/if}
+              {#if rdy > 0}<span class="badge badge-usage tabular" aria-label="{rdy} ready to push">{rdy}</span>{/if}
+              {#if !p.enabled}<span class="paused">paused</span>{/if}
+            </span>
+          </a>
+        </li>
+      {/each}
+      <li>
+        <a href="#/projects/new" class="prow add"><span class="pn"><Icon name="plus" size={14} /></span><span class="pname">Add project</span></a>
+      </li>
+    </ol>
+
+    <div class="foot">
+      <div class="conn-row">
+        <StatusDot tone={linkTone} label={linkText} />
+        <span class="conn-t">{linkText}</span>
+        <button class="btn btn-ghost btn-icon btn-xs" type="button" onclick={() => (ui.shortcutsOpen = true)} aria-label="Keyboard shortcuts" use:tooltip={{ text: 'Keyboard shortcuts', placement: 'top' }}>
+          <Icon name="keyboard" size={16} />
+        </button>
+      </div>
+      <p class="ver">v{app.state?.version ?? ''} · Data stays on this machine</p>
+      <div class="foot-ctl">
+        <Segmented options={THEMES} value={theme} label="Theme" size="sm" onchange={applyTheme} />
+      </div>
+    </div>
+  </nav>
+{/if}
 
 <style>
-  .sidebar {
-    transform: translateX(calc(-100% - 1rem));
-    opacity: 0.6;
+  .side {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    background: var(--surface-2);
+    border-right: 1px solid var(--line-subtle);
+  }
+  .grow {
+    flex: 1;
+  }
+  .newdot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--usage);
+    animation: pop-in var(--dur-3) var(--ease-spring);
+  }
+  /* The sliding current-location bar: one element moved by transform. */
+  .navlist {
+    position: relative;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .bar {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--focus);
+    transform: translateY(calc(var(--idx) * var(--step)));
     transition:
-      transform 0.45s var(--ease-out),
-      opacity 0.3s;
+      transform 260ms var(--ease-in-out),
+      opacity var(--dur-2);
+    pointer-events: none;
   }
-  .sidebar.open {
-    transform: none;
-    opacity: 1;
-  }
-  .item {
+  .bar.off {
     opacity: 0;
-    transform: translateX(-12px);
+  }
+
+  /* ---- full ---- */
+  .full {
+    padding: 14px 12px 12px;
+    gap: 0;
+  }
+  .full .navlist {
+    --step: 42px;
+  }
+  .full .bar {
+    left: -12px;
+    top: 8px;
+    height: 24px;
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 0 12px 4px;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    border-radius: var(--r-md);
+    font-size: 16px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    color: var(--ink-1);
+  }
+  .actions {
+    display: grid;
+    gap: 6px;
+    margin-bottom: 14px;
+  }
+  .qa {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--surface-1);
+    color: var(--ink-2);
+    font-size: 13.5px;
+    text-align: left;
+    white-space: nowrap;
     transition:
-      opacity 0.3s,
-      transform 0.4s var(--ease-out);
+      background-color var(--dur-2),
+      border-color var(--dur-2);
   }
-  .open .item {
-    opacity: 1;
-    transform: none;
-    transition-delay: calc(80ms + var(--i) * 35ms);
+  .qa:hover {
+    background: var(--hover);
+    border-color: var(--line-strong);
+    color: var(--ink-1);
   }
-  .meter {
-    transition: width 0.8s var(--ease-out);
+  .qa :global(svg) {
+    flex-shrink: 0;
+    color: var(--ink-3);
+  }
+  .qa:hover :global(svg) {
+    color: var(--ink-1);
+  }
+  .qa-l {
+    flex: 1;
+    min-width: 0;
+  }
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 40px;
+    margin-bottom: 2px;
+    padding: 0 10px;
+    border-radius: var(--r-md);
+    color: var(--ink-2);
+    font-size: 14px;
+    font-weight: 500;
+    transition:
+      background-color var(--dur-2),
+      color var(--dur-2);
+  }
+  .nav-item:hover {
+    background: var(--hover);
+    color: var(--ink-1);
+  }
+  .nav-item.active {
+    background: var(--hover);
+    color: var(--ink-1);
+    font-weight: 600;
+  }
+  .lbl {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .nb {
+    display: inline-flex;
+    align-items: center;
+    min-width: 12px;
+    justify-content: flex-end;
+  }
+  .plabel {
+    margin: 18px 10px 6px;
+    color: var(--ink-3);
+  }
+  .plist {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .prow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: var(--r-md);
+    color: var(--ink-2);
+    font-size: 13.5px;
+    transition: background-color var(--dur-2);
+  }
+  .prow:hover {
+    background: var(--hover);
+    color: var(--ink-1);
+  }
+  .prow.current {
+    background: var(--hover);
+    color: var(--ink-1);
+    font-weight: 550;
+  }
+  .prow.off .pname {
+    color: var(--ink-3);
+  }
+  .pn {
+    display: inline-flex;
+    justify-content: center;
+    width: 16px;
+    flex-shrink: 0;
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .pname {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pglyphs {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .blocked {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--critical-ink);
+  }
+  .paused {
+    font-size: 11px;
+    color: var(--ink-3);
+    padding: 0 6px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    line-height: 16px;
+  }
+  .prow.add {
+    color: var(--ink-3);
+  }
+  .foot {
+    padding: 12px 4px 0;
+    margin-top: 8px;
+    border-top: 1px solid var(--line-subtle);
+  }
+  .conn-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--ink-2);
+  }
+  .conn-t {
+    flex: 1;
+  }
+  .ver {
+    margin: 0 0 10px 16px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--ink-3);
+  }
+  .foot-ctl :global(.seg) {
+    width: 100%;
+  }
+  .foot-ctl {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  /* ---- rail ---- */
+  .rail {
+    align-items: center;
+    padding: 12px 0;
+    gap: 6px;
+  }
+  .rail .bar {
+    top: 10px;
+    height: 34px;
+  }
+  .rail .navlist {
+    --step: 58px;
+    width: 100%;
+    margin-top: 10px;
+  }
+  .brand-link {
+    display: inline-flex;
+    border-radius: var(--r-md);
+  }
+  .railbtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    border-radius: var(--r-md);
+    color: var(--ink-3);
+    transition:
+      background-color var(--dur-2),
+      color var(--dur-2);
+  }
+  .railbtn:hover {
+    background: var(--hover);
+    color: var(--ink-1);
+  }
+  .rail-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    height: 54px;
+    margin: 0 6px 4px;
+    border-radius: var(--r-md);
+    color: var(--ink-3);
+    transition:
+      background-color var(--dur-2),
+      color var(--dur-2);
+  }
+  .rail-item:hover,
+  .rail-item.active {
+    background: var(--hover);
+    color: var(--ink-1);
+  }
+  .rail-ico {
+    position: relative;
+    display: inline-flex;
+  }
+  .rail-badge {
+    position: absolute;
+    top: -5px;
+    right: -9px;
+    display: inline-flex;
+  }
+  .rail-lbl {
+    font-size: 11px;
+    line-height: 13px;
+    font-weight: 550;
+  }
+  .rail-foot {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+  .conn {
+    display: inline-flex;
+    padding: 8px;
+  }
+
+  @media (pointer: coarse) {
+    .full .navlist {
+      --step: 46px;
+    }
+    .full .bar {
+      top: 10px;
+    }
+    .nav-item,
+    .qa {
+      height: 44px;
+    }
+    .prow {
+      height: 44px;
+    }
   }
 </style>

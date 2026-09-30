@@ -1,0 +1,164 @@
+<script lang="ts">
+  import { motion } from '../../lib/motion.svelte.ts';
+
+  // Settings section index. >=1024: a sticky column with a sliding 3px bar. Below: a sticky, scrolling chip strip.
+  let {
+    items,
+    active,
+    onselect,
+  }: {
+    items: readonly { id: string; label: string }[];
+    active: string;
+    onselect: (id: string) => void;
+  } = $props();
+
+  let list: HTMLUListElement;
+  let bar = $state({ y: 0, h: 0 });
+
+  function measure(center: boolean) {
+    const el = list?.querySelector<HTMLElement>(`[data-id="${active}"]`);
+    if (!el) return;
+    bar = { y: el.offsetTop, h: el.offsetHeight };
+    if (center && list.scrollWidth > list.clientWidth + 1) {
+      const left = el.offsetLeft - (list.clientWidth - el.offsetWidth) / 2;
+      list.scrollTo({ left, behavior: motion.reduced ? 'auto' : 'smooth' });
+    }
+  }
+  $effect(() => {
+    void active;
+    void items;
+    measure(true);
+  });
+
+  function click(e: MouseEvent, id: string) {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault();
+    onselect(id);
+  }
+</script>
+
+<svelte:window onresize={() => measure(false)} />
+
+<nav class="snav" aria-label="Settings sections">
+  <ul bind:this={list}>
+    <span class="ind" style="height: {bar.h}px; transform: translateY({bar.y}px)" aria-hidden="true"></span>
+    {#each items as it (it.id)}
+      <li>
+        <a href="#/settings/{it.id}" data-id={it.id} aria-current={active === it.id ? 'location' : undefined} onclick={(e) => click(e, it.id)}>{it.label}</a>
+      </li>
+    {/each}
+  </ul>
+</nav>
+
+<style>
+  .snav {
+    position: sticky;
+    top: var(--topbar-h, 64px);
+    z-index: 6;
+    margin-inline: -4px;
+    padding: 8px 4px;
+    background: color-mix(in srgb, var(--bg) 90%, transparent);
+    backdrop-filter: blur(10px);
+    min-width: 0;
+  }
+  ul {
+    position: relative;
+    display: flex;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  ul::-webkit-scrollbar {
+    display: none;
+  }
+  li {
+    flex: none;
+  }
+  .ind {
+    display: none;
+  }
+  a {
+    display: inline-flex;
+    align-items: center;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: var(--r-full);
+    border: 1px solid var(--line);
+    background: var(--surface-1);
+    color: var(--ink-2);
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+    text-decoration: none;
+    transition:
+      background-color var(--dur-2),
+      border-color var(--dur-2),
+      color var(--dur-2);
+  }
+  a:hover {
+    border-color: var(--line-strong);
+    color: var(--ink-1);
+  }
+  a[aria-current='location'] {
+    background: var(--ink-1);
+    border-color: var(--ink-1);
+    color: var(--ink-inverse);
+  }
+  a:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  @media (pointer: coarse) {
+    a {
+      height: 40px;
+    }
+  }
+  @media (min-width: 1024px) {
+    .snav {
+      top: calc(var(--topbar-h, 64px) + 16px);
+      align-self: start;
+      margin: 0;
+      padding: 0;
+      background: none;
+      backdrop-filter: none;
+    }
+    ul {
+      flex-direction: column;
+      gap: 2px;
+      overflow: visible;
+      padding-left: 0;
+    }
+    .ind {
+      display: block;
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 3px;
+      border-radius: 2px;
+      background: var(--usage);
+      transition:
+        transform var(--dur-3) var(--ease-out),
+        height var(--dur-3) var(--ease-out);
+    }
+    a {
+      height: auto;
+      min-height: 34px;
+      padding: 6px 12px 6px 16px;
+      border: 0;
+      border-radius: var(--r-xs);
+      background: none;
+      font-size: 14px;
+    }
+    a:hover {
+      background: var(--hover);
+    }
+    a[aria-current='location'] {
+      background: none;
+      color: var(--ink-1);
+      font-weight: 600;
+    }
+  }
+</style>

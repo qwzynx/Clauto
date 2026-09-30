@@ -1,61 +1,150 @@
 <script lang="ts">
   import type { Estimate, UsageState } from '../../../shared/types.ts';
   import { pct, range, usdRange } from '../lib/format.ts';
+  import { app } from '../lib/store.svelte.ts';
+  import Meter from '../ui/Meter.svelte';
 
-  let { estimate, usage, actual = null }: { estimate: Estimate | null; usage: UsageState | undefined; actual?: number | null } = $props();
+  // What a prompt will cost of the 5-hour window: blue = used before, hatch = the estimate range
+  // (solid blue = the actual cost after the run), orange tick = autopilot's window budget.
+  let {
+    estimate,
+    usage,
+    actual = null,
+    budget = undefined,
+  }: {
+    estimate: Estimate | null;
+    usage: UsageState | undefined;
+    actual?: number | null;
+    /** Budget tick (% of the window). Defaults to settings.windowBudgetPct; null hides it. */
+    budget?: number | null;
+  } = $props();
 
-  const used = $derived(Math.min(100, usage?.window.usedPct ?? 0));
-  const lo = $derived(estimate?.window ? Math.min(100 - used, estimate.window.lo) : 0);
-  const hi = $derived(estimate?.window ? Math.min(100 - used, estimate.window.hi) : 0);
-  const color = 'var(--series-1)';
+  const usedRaw = $derived(usage?.window.usedPct ?? null);
+  const used = $derived(Math.min(100, usedRaw ?? 0));
+  const tick = $derived(budget === undefined ? (app.state?.settings.windowBudgetPct ?? null) : budget);
   // With API billing, cost units are the dollars the key is billed.
   const api = $derived(usage?.source === 'api');
   const inRange = $derived(actual !== null && estimate?.window ? actual >= estimate.window.lo && actual <= estimate.window.hi : null);
+  const valueText = $derived(
+    actual !== null
+      ? `This prompt used ${pct(actual, 2)} of the 5-hour window, on top of ${pct(usedRaw)} used before`
+      : estimate?.window
+        ? `This prompt will use about ${range(estimate.window.lo, estimate.window.hi).replace('~', '')} of the 5-hour window, on top of ${pct(usedRaw)} used`
+        : `${pct(usedRaw)} of the 5-hour window used`,
+  );
 </script>
 
-<div class="w-full">
-  <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+<div class="eb">
+  <div class="eb-head">
     {#if actual !== null}
-      <span class="text-sm">
-        <span class="font-semibold">Used {pct(actual, 2)}</span>
-        <span class="text-ink-3">of the 5h {api ? 'budget' : 'window'}</span>
+      <span class="eb-main">
+        <span class="strong tabular">Used {pct(actual, 2)}</span>
+        <span class="muted">of the 5h {api ? 'budget' : 'window'}</span>
         {#if estimate?.window}
-          <span class="text-ink-3">· est {range(estimate.window.lo, estimate.window.hi)}</span>
-          <span class="ml-1 text-xs font-medium {inRange ? 'text-good-ink' : 'text-ink-2'}">{inRange ? '✓ in range' : actual > estimate.window.hi ? '↑ above estimate' : '↓ below estimate'}</span>
+          <span class="muted tabular">· est {range(estimate.window.lo, estimate.window.hi)}</span>
+          <span class="verdict" class:ok={inRange}>{inRange ? '✓ in range' : actual > estimate.window.hi ? '↑ above estimate' : '↓ below estimate'}</span>
         {/if}
       </span>
     {:else if estimate?.window}
-      <span class="text-sm">
-        {#if api}<span class="tabular font-semibold">{usdRange(estimate.units.lo, estimate.units.hi)}</span> <span class="text-ink-3">·</span>{/if}
-        <span class="tabular {api ? 'text-ink-2' : 'font-semibold'}">{range(estimate.window.lo, estimate.window.hi)}</span>
-        <span class="text-ink-3">of 5h {api ? 'budget' : 'window'}</span>
-        {#if estimate.week}<span class="tabular text-ink-3"> · {range(estimate.week.lo, estimate.week.hi)} of week</span>{/if}
+      <span class="eb-main">
+        {#if api}<span class="strong tabular">{usdRange(estimate.units.lo, estimate.units.hi)}</span> <span class="muted">·</span>{/if}
+        <span class="tabular" class:strong={!api} class:sub={api}>{range(estimate.window.lo, estimate.window.hi)}</span>
+        <span class="muted">of 5h {api ? 'budget' : 'window'}</span>
+        {#if estimate.week}<span class="muted tabular"> · {range(estimate.week.lo, estimate.week.hi)} of week</span>{/if}
       </span>
     {:else}
-      <span class="text-sm text-ink-3">Type a prompt to see an estimate</span>
+      <span class="eb-main muted">Type a prompt to see an estimate</span>
     {/if}
     {#if estimate && actual === null}
-      <span class="text-xs text-ink-3" title="{estimate.samples} past runs · {estimate.basis === 'prior' ? 'starting guesses' : 'fitted to your runs'}">
+      <span class="basis" title="{estimate.samples} past runs · {estimate.basis === 'prior' ? 'starting guesses' : 'fitted to your runs'}">
         {estimate.basis === 'prior' ? 'rough: learns from each run' : `fitted on ${estimate.samples} runs`}{estimate.calibrated ? '' : ' · uncalibrated'}
       </span>
     {/if}
   </div>
 
-  <!-- Window bar: already used · estimated range (or actual) · free -->
-  <div class="relative mt-2 h-2 w-full overflow-hidden rounded-full bg-surface-3" aria-hidden="true">
-    <div class="absolute inset-y-0 left-0 rounded-l-full" style="width: {used}%; background: {color}; opacity: 0.55"></div>
-    {#if actual !== null}
-      <div class="absolute inset-y-0" style="left: calc({used}% + 2px); width: max(3px, {Math.min(100 - used, actual)}%); background: {color}; border-radius: 0 4px 4px 0"></div>
-    {:else if estimate?.window}
-      <div class="absolute inset-y-0" style="left: calc({used}% + 2px); width: max(2px, {lo}%); background: {color}"></div>
-      <div
-        class="absolute inset-y-0"
-        style="left: calc({used + lo}% + 2px); width: max(2px, {hi - lo}%); background: repeating-linear-gradient(135deg, {color} 0 3px, transparent 3px 6px); border-radius: 0 4px 4px 0"
-      ></div>
-    {/if}
-  </div>
-  <div class="tabular mt-1 flex justify-between text-[11px] text-ink-3">
-    <span>{usage?.window.usedPct !== null && usage?.window.usedPct !== undefined ? `${pct(usage.window.usedPct)} used before this` : 'window usage unknown'}</span>
-    <span>100%</span>
+  <Meter
+    class="eb-bar"
+    size="lg"
+    label="5-hour window"
+    value={used}
+    estimate={actual === null && estimate?.window ? { lo: estimate.window.lo, hi: estimate.window.hi } : null}
+    actual={actual}
+    limit={tick}
+    {valueText}
+  />
+
+  <div class="eb-foot tabular">
+    <span>{usedRaw !== null ? `${pct(usedRaw)} used before this` : 'window usage unknown'}</span>
+    <span>
+      {#if tick !== null}<span class="budget"><span class="bdot"></span>budget {pct(tick)}</span>{/if}
+      100%
+    </span>
   </div>
 </div>
+
+<style>
+  .eb {
+    width: 100%;
+    min-width: 0;
+  }
+  .eb-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 12px;
+  }
+  .eb-main {
+    min-width: 0;
+    font-size: 14px;
+    line-height: 20px;
+  }
+  .strong {
+    font-weight: 600;
+    color: var(--ink-1);
+  }
+  .sub {
+    color: var(--ink-2);
+  }
+  .muted {
+    color: var(--ink-3);
+  }
+  .verdict {
+    margin-left: 4px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+  .verdict.ok {
+    color: var(--good-ink);
+  }
+  .basis {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--ink-3);
+  }
+  .eb :global(.eb-bar) {
+    margin-top: 10px;
+  }
+  .eb-foot {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 6px;
+    font-size: 11px;
+    line-height: 14px;
+    color: var(--ink-3);
+  }
+  .budget {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-right: 10px;
+  }
+  .bdot {
+    width: 2px;
+    height: 9px;
+    border-radius: 1px;
+    background: var(--limit);
+  }
+</style>

@@ -50,3 +50,53 @@ export function clock(ts: number): string {
 export function dateTime(ts: number): string {
   return new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
+
+/** Wall-clock time, e.g. "16:08" / "4:08 PM" (locale). */
+export function clockTime(ts: number): string {
+  return clock(ts);
+}
+
+const DAY = 86400000;
+function startOfDay(ts: number) {
+  const d = new Date(ts);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+/** "Today 16:08", "Yesterday 09:12", "Mon 16:08" (this week), else "Sep 3, 16:08". */
+export function dayTime(ts: number, now = Date.now()): string {
+  const days = Math.round((startOfDay(now) - startOfDay(ts)) / DAY);
+  const t = clock(ts);
+  if (days === 0) return `Today ${t}`;
+  if (days === 1) return `Yesterday ${t}`;
+  if (days > 1 && days < 7) return `${new Date(ts).toLocaleDateString([], { weekday: 'short' })} ${t}`;
+  return dateTime(ts);
+}
+
+/** A length of time in ms: "12s", "4m 12s", "1h 02m", "2d 3h". */
+export function duration(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${String(s % 60).padStart(2, '0')}s`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ${String(m % 60).padStart(2, '0')}m`;
+  return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+/** Coarse time until `to`: "2h 12m", "4m", "12s", "3d 4h"; "–" without a target. */
+export function countdownShort(to: number | null, now = Date.now()): string {
+  if (!to) return '–';
+  const s = Math.max(0, Math.round((to - now) / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ${m % 60}m`;
+  return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+/** "1 run", "3 runs"; pass the plural for irregular words. */
+export function plural(n: number, word: string, many = `${word}s`): string {
+  return `${n} ${n === 1 ? word : many}`;
+}

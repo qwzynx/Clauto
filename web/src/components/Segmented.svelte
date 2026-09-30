@@ -1,29 +1,144 @@
 <script lang="ts" generics="T extends string">
-  // Pill switch with a thumb that slides to the chosen option. Options share one width.
+  // A radiogroup drawn as a pill with a sliding thumb. ←/→ (and ↑/↓) move and select, Home/End jump;
+  // only the selected option is in the tab order (roving tabindex).
   let {
     options,
     value = $bindable(),
     label,
     onchange,
-  }: { options: readonly (readonly [T, string])[]; value: T; label: string; onchange?: (v: T) => void } = $props();
-  const index = $derived(Math.max(0, options.findIndex(([k]) => k === value)));
+    size = 'md',
+    disabled = false,
+  }: {
+    options: readonly (readonly [T, string])[];
+    value: T;
+    label: string;
+    onchange?: (v: T) => void;
+    size?: 'sm' | 'md';
+    disabled?: boolean;
+  } = $props();
+
+  const index = $derived(options.findIndex(([k]) => k === value));
+  let group: HTMLDivElement;
+
+  function pick(i: number, focus: boolean) {
+    const k = options[i][0];
+    if (k !== value) {
+      value = k;
+      onchange?.(k);
+    }
+    if (focus) group.querySelectorAll<HTMLElement>('[role=radio]')[i]?.focus();
+  }
+  function key(e: KeyboardEvent) {
+    const n = options.length;
+    const i = Math.max(0, index);
+    let j = -1;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') j = (i + 1) % n;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') j = (i - 1 + n) % n;
+    else if (e.key === 'Home') j = 0;
+    else if (e.key === 'End') j = n - 1;
+    if (j < 0) return;
+    e.preventDefault();
+    pick(j, true);
+  }
 </script>
 
-<div class="relative inline-grid auto-cols-fr grid-flow-col rounded-full border border-line bg-surface-2 p-0.5 text-xs" role="group" aria-label={label}>
-  <span
-    class="absolute top-0.5 bottom-0.5 left-0.5 rounded-full border border-line bg-surface shadow-sm transition-transform duration-300 ease-[var(--ease-spring)]"
-    style="width: calc((100% - 4px) / {options.length}); transform: translateX({index * 100}%)"
-    aria-hidden="true"
-  ></span>
-  {#each options as [k, l] (k)}
+<div
+  class="seg seg-{size}"
+  class:disabled
+  role="radiogroup"
+  aria-label={label}
+  aria-disabled={disabled || undefined}
+  bind:this={group}
+  onkeydown={key}
+  tabindex="-1"
+  style="--n: {options.length}"
+>
+  {#if index >= 0}
+    <span class="thumb" style="transform: translateX({index * 100}%)" aria-hidden="true"></span>
+  {/if}
+  {#each options as [k, l], i (k)}
     <button
       type="button"
-      class="relative h-7 rounded-full px-3 font-medium whitespace-nowrap transition-colors {value === k ? 'text-ink' : 'text-ink-3 hover:text-ink-2'}"
-      aria-pressed={value === k}
-      onclick={() => {
-        value = k;
-        onchange?.(k);
-      }}>{l}</button
+      role="radio"
+      aria-checked={value === k}
+      tabindex={value === k || (index < 0 && i === 0) ? 0 : -1}
+      class="opt"
+      class:on={value === k}
+      {disabled}
+      onclick={() => pick(i, false)}>{l}</button
     >
   {/each}
 </div>
+
+<style>
+  .seg {
+    position: relative;
+    display: inline-grid;
+    grid-auto-columns: 1fr;
+    grid-auto-flow: column;
+    height: 32px;
+    padding: 2px;
+    border-radius: 999px;
+    background: var(--surface-3);
+    max-width: 100%;
+    outline: none;
+  }
+  .seg-sm {
+    height: 28px;
+  }
+  .seg.disabled {
+    opacity: 0.4;
+  }
+  .thumb {
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    left: 2px;
+    width: calc((100% - 4px) / var(--n));
+    border-radius: 999px;
+    background: var(--surface-raised);
+    box-shadow:
+      0 1px 2px rgb(0 0 0 / 0.08),
+      0 0 0 1px var(--line);
+    transition: transform var(--dur-3) var(--ease-spring);
+  }
+  .opt {
+    position: relative;
+    min-width: 0;
+    padding: 0 12px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 550;
+    color: var(--ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: color var(--dur-2);
+  }
+  .seg-sm .opt {
+    padding: 0 8px;
+    font-size: 12px;
+  }
+  .opt:hover:not(:disabled) {
+    color: var(--ink-2);
+  }
+  .opt.on {
+    color: var(--ink-1);
+  }
+  .opt:focus-visible {
+    outline-offset: 0;
+  }
+  @media (pointer: coarse) {
+    .seg {
+      height: 40px;
+    }
+    .seg-sm {
+      height: 36px;
+    }
+  }
+  @media (forced-colors: active) {
+    .thumb {
+      border: 2px solid Highlight;
+    }
+  }
+</style>

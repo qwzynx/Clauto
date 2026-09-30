@@ -1,55 +1,278 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { RunSummary } from '../../../shared/types.ts';
-  import { api } from '../lib/api.ts';
-  import { app } from '../lib/store.svelte.ts';
-  import { dateTime, pct, range } from '../lib/format.ts';
+  import { api, ApiError } from '../lib/api.ts';
+  import { app, toast } from '../lib/store.svelte.ts';
+  import { copyText } from '../lib/clipboard.ts';
+  import { dateTime, duration, pct, range } from '../lib/format.ts';
+  import { pending, stopRun } from '../lib/actions.ts';
+  import PageHeader from '../ui/PageHeader.svelte';
+  import StatusBadge from '../ui/StatusBadge.svelte';
+  import Panel from '../ui/Panel.svelte';
+  import ErrorState from '../ui/ErrorState.svelte';
+  import RouteSkeleton from '../ui/RouteSkeleton.svelte';
+  import LogView from '../ui/LogView.svelte';
+  import Spinner from '../ui/Spinner.svelte';
   import Icon from '../components/Icon.svelte';
+  import EstimateBar from '../components/EstimateBar.svelte';
+  import RunSection from '../components/runs/RunSection.svelte';
+  import { fitOf } from '../components/runs/fit.ts';
+  import { parseLog } from '../components/runs/parseLog.ts';
+  import { followUp } from '../components/runs/nav.ts';
 
   let { id }: { id: number } = $props();
   type Detail = RunSummary & { log: string; tokens: Record<string, number> | null; appended: string };
+
   let run = $state<Detail | null>(null);
   let error = $state('');
+  let notFound = $state(false);
+  let loading = $state(true);
+  // How many live log lines had already arrived when the stored log was fetched (they are in it).
+  let liveBase = 0;
+  let seq = 0;
 
+  async function load() {
+    const my = ++seq;
+    loading = true;
+    error = '';
+    notFound = false;
+    try {
+      const base = app.logs[id]?.length ?? 0;
+      const r = await api.get<Detail>(`/runs/${id}`);
+      if (my !== seq) return;
+      run = r;
+      liveBase = base;
+    } catch (e) {
+      if (my !== seq) return;
+      if (e instanceof ApiError && e.status === 404) notFound = true;
+      else error = e instanceof Error ? e.message : 'Request failed';
+    } finally {
+      if (my === seq) loading = false;
+    }
+  }
   $effect(() => {
-    void app.finished[id];
-    api.get<Detail>(`/runs/${id}`).then((r) => (run = r)).catch((e) => (error = e.message));
+    void id;
+    untrack(() => {
+      run = null;
+      load();
+    });
+  });
+  // The run finished: show its final status right away, then fetch the stored log and numbers.
+  $effect(() => {
+    const f = app.finished[id];
+    if (!f) return;
+    untrack(() => {
+      if (run) run = { ...run, ...f };
+      load();
+    });
   });
 
-  const live = $derived(app.logs[id] ?? []);
+  const running = $derived(run?.status === 'running');
+  const lines = $derived(run ? (running ? [...parseLog(run.log), ...(app.logs[id] ?? []).slice(liveBase)] : parseLog(run.log)) : []);
+  const fit = $derived(run ? fitOf(run) : null);
+  const project = $derived(run?.projectId ? app.state?.projects.find((p) => p.id === run!.projectId)?.name : undefined);
+  const api$ = $derived(app.state?.usage.source === 'api');
+  // The bar shows usage *now*, so it only reads true for a run that is fresh.
+  const barUsage = $derived(run && (running || Date.now() - run.startedAt < 30 * 60_000) ? app.state?.usage : undefined);
+  const tokens = $derived(
+    run?.tokens
+      ? Object.entries(run.tokens)
+          .filter(([, v]) => v)
+          .map(([k, v]) => `${v.toLocaleString()} ${k.replace(/_/g, ' ')}`)
+      : [],
+  );
+
+  async function copyPrompt() {
+    if (!run) return;
+    if (await copyText(run.prompt)) toast('info', 'Prompt copied');
+    else toast('error', "Couldn't copy", 'Your browser blocked clipboard access.');
+  }
 </script>
 
-<a href="#/runs" class="inline-flex items-center gap-1 text-sm text-ink-2 hover:text-ink"><Icon name="chevron" size={14} class="rotate-180" /> Runs</a>
+<PageHeader title="Run #{id}" back={{ href: '#/runs', label: 'Runs' }}>
+  {#snippet actions()}
+    {#if run}
+      <StatusBadge status={run.status} />
+      <span class="tag">{run.kind}</span>
+      <span class="gap" aria-hidden="true"></span>
+      <button type="button" class="btn btn-secondary btn-sm" onclick={copyPrompt}><Icon name="copy" size={14} />Copy prompt</button>
+      {#if run.kind === 'prompt'}
+        <button type="button" class="btn btn-secondary btn-sm" onclick={() => followUp(run!.id)}><Icon name="arrow" size={14} />Follow up</button>
+      {/if}
+      {#if running}
+        <button type="button" class="btn btn-danger btn-sm" disabled={pending.runs[id]} aria-busy={pending.runs[id] || undefined} onclick={() => stopRun(id)}>
+          {#if pending.runs[id]}<Spinner size={14} />{:else}<Icon name="stop" size={14} />{/if}Stop
+        </button>
+      {/if}
+    {/if}
+  {/snippet}
+</PageHeader>
 
-{#if error}
-  <p class="mt-4 text-critical">{error}</p>
-{:else if run}
-  <h1 class="mt-2 page-title">Run #{run.id}</h1>
-  <div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-    {#each [['Model', run.model], ['Effort', run.effort], ['Used', `${pct(run.actualWindow, 2)} of 5h`], ['Estimated', run.estimate?.window ? range(run.estimate.window.lo, run.estimate.window.hi) : '–']] as [k, v]}
-      <div class="card p-3"><div class="label">{k}</div><div class="tabular mt-1 text-sm font-medium">{v}</div></div>
-    {/each}
-  </div>
-  <div class="mt-3 text-xs text-ink-3">
-    {run.kind} · {run.status} · started {dateTime(run.startedAt)}{run.endedAt ? ` · took ${Math.round((run.endedAt - run.startedAt) / 1000)}s` : ''}{run.costUnits ? ` · ${run.costUnits.toFixed(3)} cost units` : ''}
-    {#if run.tokens}· {Object.entries(run.tokens).filter(([, v]) => v).map(([k, v]) => `${v.toLocaleString()} ${k}`).join(', ')}{/if}
-  </div>
-
-  <h2 class="label mt-6 mb-2">Prompt (sent unchanged)</h2>
-  <pre class="card p-4 font-mono text-[13px] whitespace-pre-wrap">{run.prompt}</pre>
-  {#if run.appended}
-    <h2 class="label mt-4 mb-2">Appended instructions</h2>
-    <pre class="card p-4 font-mono text-[12.5px] whitespace-pre-wrap text-ink-2">{run.appended}</pre>
-  {/if}
-  {#if run.resultText}
-    <h2 class="label mt-4 mb-2">Result</h2>
-    <div class="card p-4 text-[14px] whitespace-pre-wrap">{run.resultText}</div>
-  {/if}
-  {#if run.error}
-    <h2 class="label mt-4 mb-2">Error</h2>
-    <div class="card p-4 text-[13px] text-critical">{run.error}</div>
-  {/if}
-  <h2 class="label mt-4 mb-2">Log</h2>
-  <pre class="card max-h-[480px] overflow-auto p-4 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-ink-2">{run.status === 'running' ? live.map((l) => (l.kind === 'text' ? l.line : `[${l.kind}] ${l.line}`)).join('\n') : run.log || '(empty)'}</pre>
+{#if notFound}
+  <Panel>
+    <ErrorState icon="search" title="Run #{id} not found" description="It may have been deleted, or the link is wrong.">
+      {#snippet action()}<a class="btn btn-sm" href="#/runs">Back to runs</a>{/snippet}
+    </ErrorState>
+  </Panel>
+{:else if error && !run}
+  <Panel><ErrorState title="Couldn't load run #{id}" description={error} onretry={load} retrying={loading} /></Panel>
+{:else if !run}
+  <RouteSkeleton route="run" />
 {:else}
-  <div class="card mt-4 h-40 animate-pulse"></div>
+  <div class="stack">
+    <Panel label="Run facts">
+      <dl class="facts">
+        <div><dt>Model</dt><dd>{run.model}</dd></div>
+        <div><dt>Effort</dt><dd>{run.effort}</dd></div>
+        <div><dt>Used</dt><dd class="tabular">{running ? '–' : pct(run.actualWindow, 2)}<span class="sub"> of 5h</span></dd></div>
+        <div>
+          <dt>Estimated</dt>
+          <dd class="tabular">
+            {run.estimate?.window ? range(run.estimate.window.lo, run.estimate.window.hi) : '–'}
+            {#if fit}<span class="fit" class:ok={fit.ok} title={fit.text}><span aria-hidden="true">{fit.glyph}</span><span class="sr-only">{fit.text}</span></span>{/if}
+          </dd>
+        </div>
+      </dl>
+      {#if run.estimate || run.actualWindow !== null}
+        <div class="bar"><EstimateBar estimate={run.estimate} usage={barUsage} actual={run.actualWindow} /></div>
+      {/if}
+      <div class="info tabular">
+        <span><span class="k">Started</span> {dateTime(run.startedAt)}</span>
+        <span><span class="k">{running ? 'Running for' : 'Took'}</span> {running ? duration(app.now - run.startedAt) : run.endedAt ? duration(run.endedAt - run.startedAt) : '–'}</span>
+        {#if run.costUnits}<span>{api$ ? `$${run.costUnits.toFixed(3)}` : `${run.costUnits.toFixed(3)} cost units`}</span>{/if}
+        {#if project}<span><span class="k">Project</span> {project}</span>{/if}
+      </div>
+      {#if tokens.length}
+        <div class="info tabular"><span class="k">Tokens</span> {#each tokens as t, i (t)}<span>{t}</span>{/each}</div>
+      {/if}
+    </Panel>
+
+    <RunSection title="Prompt" copy={run.prompt} copyLabel="Copy prompt">
+      <pre class="txt mono">{run.prompt}</pre>
+      <p class="hint">Sent unchanged.</p>
+    </RunSection>
+
+    {#if run.appended}
+      <RunSection title="Appended instructions" copy={run.appended}>
+        <pre class="txt mono dim">{run.appended}</pre>
+      </RunSection>
+    {/if}
+
+    {#if run.resultText}
+      <RunSection title="Result" copy={run.resultText}>
+        <div class="txt prose">{run.resultText}</div>
+      </RunSection>
+    {/if}
+
+    {#if run.error}
+      <RunSection title="Error" tone="alert-critical" copy={run.error}>
+        <pre class="txt mono err">{run.error}</pre>
+      </RunSection>
+    {/if}
+
+    <RunSection title="Log" copy={() => lines.map((l) => (l.kind === 'text' ? l.line : `[${l.kind}] ${l.line}`)).join('\n')} copyLabel="Copy log">
+      {#snippet meta()}{#if running}<span class="tag tag-usage">live</span>{/if}{/snippet}
+      <LogView {lines} {running} label="Log of run {id}" empty="(empty)" maxHeight="60dvh" toolbar={false} />
+    </RunSection>
+  </div>
 {/if}
+
+<style>
+  .stack {
+    display: grid;
+    gap: 16px;
+    min-width: 0;
+  }
+  .gap {
+    flex: 1 1 0;
+  }
+  .facts {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px;
+  }
+  .facts dt {
+    font-size: 11px;
+    line-height: 14px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+  .facts dd {
+    margin-top: 4px;
+    font-size: 16px;
+    line-height: 22px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .sub {
+    margin-left: 4px;
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--ink-3);
+  }
+  .fit {
+    margin-left: 4px;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--ink-3);
+  }
+  .fit.ok {
+    color: var(--good-ink);
+  }
+  .bar {
+    margin-top: 18px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line-subtle);
+  }
+  .info {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    margin-top: 12px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--ink-2);
+  }
+  .bar + .info {
+    margin-top: 14px;
+  }
+  .k {
+    color: var(--ink-3);
+  }
+  .txt {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+  .mono {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.6;
+  }
+  .dim {
+    font-size: 12.5px;
+    color: var(--ink-2);
+  }
+  .err {
+    color: var(--critical-ink);
+  }
+  .prose {
+    font-size: 14px;
+    line-height: 1.6;
+    max-width: 75ch;
+  }
+  .hint {
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  @media (max-width: 767.98px) {
+    .facts {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px 16px;
+    }
+  }
+</style>

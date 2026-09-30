@@ -1,85 +1,141 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { app, connect } from '../lib/store.svelte.ts';
   import Icon from '../components/Icon.svelte';
+  import BrandMark from '../ui/BrandMark.svelte';
+  import CopyButton from '../ui/CopyButton.svelte';
+  import Spinner from '../ui/Spinner.svelte';
+  import PinInput from '../shell/PinInput.svelte';
 
   let digits = $state(['', '', '', '', '', '']);
   let error = $state('');
   let busy = $state(false);
-  let inputs: HTMLInputElement[] = [];
+  let shaking = $state(false);
+  let pin: PinInput | undefined = $state();
+  const filled = $derived(digits.filter(Boolean).length);
+
+  function shake() {
+    shaking = false;
+    requestAnimationFrame(() => {
+      shaking = true;
+      setTimeout(() => (shaking = false), 350);
+    });
+  }
 
   async function submit() {
-    const pin = digits.join('');
-    if (pin.length < 4) return;
+    const code = digits.join('');
+    if (code.length < 4 || busy) return;
     busy = true;
     error = '';
-    const res = await fetch('/api/auth/pin', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pin }) });
-    busy = false;
-    if (res.ok) {
-      app.auth = { needed: false, pinSet: true };
-      connect();
-    } else {
-      error = (await res.json().catch(() => ({}))).error ?? 'Wrong PIN';
-      digits = ['', '', '', '', '', ''];
-      inputs[0]?.focus();
+    try {
+      const res = await fetch('/api/auth/pin', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pin: code }) });
+      if (res.ok) {
+        app.auth = { needed: false, pinSet: true };
+        connect();
+        return;
+      }
+      error = res.status === 429 ? 'Too many attempts. Wait a minute.' : ((await res.json().catch(() => ({}))).error ?? 'Wrong PIN');
+    } catch {
+      error = "Can't reach Clauto. Check the connection and try again.";
+    } finally {
+      busy = false;
     }
+    digits = ['', '', '', '', '', ''];
+    shake();
+    pin?.focusFirst();
   }
 
-  function onInput(i: number, e: Event) {
-    const v = (e.target as HTMLInputElement).value.replace(/\D/g, '');
-    if (v.length > 1) {
-      // pasted a whole PIN
-      v.slice(0, 6)
-        .split('')
-        .forEach((d, j) => (digits[j] = d));
-      inputs[Math.min(5, v.length)]?.focus();
-    } else {
-      digits[i] = v;
-      if (v && i < 5) inputs[i + 1]?.focus();
-    }
-    if (digits.every(Boolean)) submit();
-  }
-
-  function onKey(i: number, e: KeyboardEvent) {
-    if (e.key === 'Backspace' && !digits[i] && i > 0) inputs[i - 1]?.focus();
-    if (e.key === 'Enter') submit();
-  }
+  onMount(() => pin?.focusFirst());
 </script>
 
-<div class="flex min-h-dvh items-center justify-center p-4">
-  <div class="card w-full max-w-sm p-7 text-center">
-    <img src="/icon.svg" alt="" class="mx-auto h-11 w-11" />
-    <h1 class="mt-4 text-lg font-semibold">Clauto</h1>
+<div class="backdrop" aria-hidden="true"></div>
+<main class="wrap">
+  <div class="panel card-login">
+    <div class="mark"><BrandMark size={56} animate /></div>
+    <h1 class="t-title">Clauto</h1>
     {#if app.auth.pinSet}
-      <p class="mt-1 text-sm text-ink-2">Enter the PIN you set on your computer.</p>
+      <p class="lead">Enter the PIN you set on your computer.</p>
       <form
-        class="mt-6 flex justify-center gap-2"
         onsubmit={(e) => {
           e.preventDefault();
-          submit();
+          void submit();
         }}
       >
-        {#each digits as d, i}
-          <input
-            bind:this={inputs[i]}
-            value={d}
-            oninput={(e) => onInput(i, e)}
-            onkeydown={(e) => onKey(i, e)}
-            inputmode="numeric"
-            autocomplete={i === 0 ? 'one-time-code' : 'off'}
-            maxlength={6}
-            aria-label="PIN digit {i + 1}"
-            class="input tabular h-12 w-11 p-0 text-center text-lg font-semibold"
-          />
-        {/each}
+        <PinInput bind:this={pin} bind:digits invalid={!!error} disabled={busy} {shaking} onsubmit={submit} />
+        <div class="msg" aria-live="polite">
+          {#if error}<p class="err" role="alert">{error}</p>{/if}
+        </div>
+        <button class="btn btn-primary btn-lg btn-block" type="submit" disabled={busy || filled < 4} aria-busy={busy}>
+          {#if busy}<Spinner size={16} />{:else}<Icon name="lock" size={16} />{/if} Unlock
+        </button>
       </form>
-      <button class="btn btn-primary mt-5 w-full" onclick={submit} disabled={busy || digits.filter(Boolean).length < 4}>
-        <Icon name="lock" size={16} /> Unlock
-      </button>
-      <p class="mt-3 text-xs text-ink-3">4-digit PIN? Press Unlock after the 4th digit.</p>
-      {#if error}<p class="mt-3 text-sm text-critical">{error}</p>{/if}
+      <p class="hint">4-digit PIN? Press Unlock after the 4th digit.</p>
     {:else}
-      <p class="mt-2 text-sm text-ink-2">No PIN is set yet. On the computer running Clauto, open Settings → Access and set one, or run:</p>
-      <code class="mt-3 block rounded-lg bg-surface-2 px-3 py-2 font-mono text-sm">clauto set-pin</code>
+      <p class="lead">No PIN is set yet. On the computer running Clauto, open Settings → Access and set one, or run:</p>
+      <div class="cmd well">
+        <code class="t-mono">clauto set-pin</code>
+        <CopyButton text="clauto set-pin" label="Copy command" />
+      </div>
     {/if}
   </div>
-</div>
+</main>
+
+<style>
+  .wrap {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 100dvh;
+    padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  }
+  .card-login {
+    width: 100%;
+    max-width: 360px;
+    padding: 32px 28px 24px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-2xl);
+    background: linear-gradient(180deg, var(--surface-1-top), var(--surface-1) 80px);
+    box-shadow: var(--e2);
+    text-align: center;
+    animation: rise var(--dur-4) var(--ease-out);
+  }
+  .mark {
+    display: flex;
+    justify-content: center;
+    margin-bottom: 14px;
+  }
+  .lead {
+    margin: 6px auto 22px;
+    max-width: 28ch;
+    color: var(--ink-2);
+    font-size: 14px;
+    line-height: 20px;
+  }
+  .msg {
+    min-height: 40px;
+    padding: 10px 0 8px;
+  }
+  .err {
+    color: var(--critical-ink);
+    font-size: 13.5px;
+    font-weight: 550;
+  }
+  .hint {
+    margin-top: 14px;
+    color: var(--ink-3);
+    font-size: 12.5px;
+  }
+  .cmd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 8px 8px 14px;
+    text-align: left;
+  }
+  @media (max-width: 420px) {
+    .card-login {
+      padding: 28px 18px 20px;
+    }
+  }
+</style>

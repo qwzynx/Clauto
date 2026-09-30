@@ -1,14 +1,21 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
+
+  // Rule list editor: locked defaults (always on), removable custom rules, a text box that adds on
+  // Enter / comma / blur, and suggestion chips filtered by what is being typed.
   let {
     value = $bindable([]),
     locked = [],
     suggestions = [],
     placeholder = 'Add…',
-  }: { value: string[]; locked?: string[]; suggestions?: string[]; placeholder?: string } = $props();
+    id = undefined,
+    label = 'Add a rule',
+  }: { value: string[]; locked?: string[]; suggestions?: string[]; placeholder?: string; id?: string; label?: string } = $props();
 
   let draft = $state('');
-  const open = $derived(suggestions.filter((s) => !value.includes(s) && !locked.includes(s) && s.toLowerCase().includes(draft.toLowerCase())).slice(0, 6));
+  let focused = $state(false);
+  const open = $derived(suggestions.filter((s) => !value.includes(s) && !locked.includes(s) && s.toLowerCase().includes(draft.trim().toLowerCase())).slice(0, 6));
+  const showSuggestions = $derived((focused || !!draft) && open.length > 0);
 
   function add(v = draft) {
     const t = v.trim();
@@ -23,22 +30,164 @@
   }
 </script>
 
-<div class="rounded-xl border border-line bg-surface p-2 focus-within:border-line-strong">
-  <div class="flex flex-wrap gap-1.5">
-    {#each locked as l}
-      <span class="inline-flex h-7 items-center gap-1 rounded-md bg-surface-2 px-2 font-mono text-[12px] text-ink-3" title="Always allowed"><Icon name="lock" size={11} />{l}</span>
+<div class="ci" class:focused>
+  {#if locked.length}
+    <ul class="pills" aria-label="Always allowed">
+      {#each locked as l (l)}
+        <li class="pill locked" title="Always allowed"><Icon name="lock" size={12} /><span class="txt">{l}</span></li>
+      {/each}
+    </ul>
+  {/if}
+  <ul class="pills" aria-label="Custom rules">
+    {#each value as v (v)}
+      <li class="pill">
+        <span class="txt">{v}</span>
+        <button type="button" class="x" onclick={() => (value = value.filter((x) => x !== v))} aria-label="Remove {v}"><Icon name="close" size={12} /></button>
+      </li>
     {/each}
-    {#each value as v}
-      <span class="inline-flex h-7 items-center gap-1 rounded-md border border-line bg-surface px-2 font-mono text-[12px]">
-        {v}
-        <button type="button" class="text-ink-3 hover:text-critical" onclick={() => (value = value.filter((x) => x !== v))} aria-label="Remove {v}"><Icon name="close" size={12} /></button>
-      </span>
-    {/each}
-    <input class="h-7 min-w-40 flex-1 bg-transparent px-1 font-mono text-[12.5px] outline-none placeholder:font-sans placeholder:text-ink-3" bind:value={draft} onkeydown={key} onblur={() => add()} {placeholder} />
-  </div>
-  {#if draft && open.length}
-    <div class="mt-2 flex flex-wrap gap-1.5 border-t border-line pt-2">
-      {#each open as s}<button type="button" class="chip h-7 font-mono text-[12px]" onmousedown={(e) => (e.preventDefault(), add(s))}>+ {s}</button>{/each}
+    <li class="entry">
+      <input
+        {id}
+        class="box"
+        bind:value={draft}
+        onkeydown={key}
+        onfocus={() => (focused = true)}
+        onblur={() => {
+          focused = false;
+          add();
+        }}
+        {placeholder}
+        aria-label={label}
+        autocapitalize="off"
+        autocomplete="off"
+        spellcheck="false"
+      />
+    </li>
+  </ul>
+  {#if showSuggestions}
+    <div class="sugg" role="group" aria-label="Suggestions">
+      {#each open as s (s)}
+        <button type="button" class="chip mono" onmousedown={(e) => (e.preventDefault(), add(s))} onclick={() => add(s)}><Icon name="plus" size={12} />{s}</button>
+      {/each}
     </div>
   {/if}
 </div>
+
+<style>
+  .ci {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    padding: 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--surface-2);
+    box-shadow: var(--e-well);
+  }
+  .ci:hover {
+    border-color: var(--line-strong);
+  }
+  .ci.focused {
+    background: var(--surface-raised);
+    border-color: var(--focus);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 22%, transparent);
+  }
+  .pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    max-width: 100%;
+    height: 28px;
+    padding: 0 4px 0 9px;
+    border-radius: var(--r-xs);
+    border: 1px solid var(--line);
+    background: var(--surface-raised);
+    color: var(--ink-1);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 12px;
+  }
+  .pill.locked {
+    padding-right: 9px;
+    border-color: var(--line-subtle);
+    background: var(--surface-3);
+    color: var(--ink-2);
+  }
+  .pill.locked :global(svg) {
+    flex-shrink: 0;
+    color: var(--ink-3);
+  }
+  .txt {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .x {
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 22px;
+    height: 22px;
+    border-radius: var(--r-xs);
+    color: var(--ink-3);
+  }
+  .x:hover {
+    background: var(--critical-wash);
+    color: var(--critical-ink);
+  }
+  .x:focus-visible {
+    outline: 2px solid var(--focus);
+  }
+  .entry {
+    flex: 1 1 160px;
+    min-width: 0;
+  }
+  .box {
+    width: 100%;
+    height: 28px;
+    padding: 0 4px;
+    background: transparent;
+    border: 0;
+    outline: none;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 12.5px;
+    color: var(--ink-1);
+  }
+  .box::placeholder {
+    font-family: inherit;
+    color: var(--ink-3);
+  }
+  .sugg {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line-subtle);
+  }
+  .sugg :global(.chip) {
+    max-width: 100%;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 12px;
+    gap: 4px;
+  }
+  @media (pointer: coarse) {
+    .pill {
+      height: 36px;
+    }
+    .x {
+      width: 30px;
+      height: 30px;
+    }
+    .box {
+      height: 36px;
+    }
+  }
+</style>

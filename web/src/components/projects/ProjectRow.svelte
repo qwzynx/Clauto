@@ -1,0 +1,362 @@
+<script lang="ts">
+  import type { BoardSummary, Project } from '../../../../shared/types.ts';
+  import { app } from '../../lib/store.svelte.ts';
+  import { media } from '../../lib/media.svelte.ts';
+  import Icon from '../Icon.svelte';
+  import Toggle from '../Toggle.svelte';
+  import Spinner from '../../ui/Spinner.svelte';
+
+  let {
+    p,
+    index,
+    count,
+    board,
+    drag = null,
+    onmove,
+    onreview,
+    ontoggle,
+    ondragarm,
+    draggable = false,
+    ondragstart,
+    ondragenter,
+    ondragend,
+  }: {
+    p: Project;
+    index: number;
+    count: number;
+    board: BoardSummary | undefined;
+    /** Drop indicator while a drag is over this row. */
+    drag?: 'above' | 'below' | 'self' | null;
+    onmove: (delta: number) => void;
+    onreview: () => void;
+    ontoggle: (on: boolean) => void;
+    ondragarm: (armed: boolean) => void;
+    draggable?: boolean;
+    ondragstart?: (e: DragEvent) => void;
+    ondragenter?: (e: DragEvent) => void;
+    ondragend?: (e: DragEvent) => void;
+  } = $props();
+
+  const working = $derived(app.state?.autopilot.current?.projectId === p.id ? app.state.autopilot.current : null);
+  const ready = $derived(board?.ready ?? 0);
+  const counts = $derived(board?.counts ?? {});
+  const n = (k: string) => counts[k] ?? 0;
+  const hasCounts = $derived(Object.keys(counts).length > 0);
+
+  function key(e: KeyboardEvent) {
+    if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault();
+    onmove(e.key === 'ArrowUp' ? -1 : 1);
+  }
+</script>
+
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<li class="prow" class:paused={!p.enabled} class:drag-above={drag === 'above'} class:drag-below={drag === 'below'} class:dragging={drag === 'self'} onkeydown={key} {draggable} {ondragstart} {ondragenter} {ondragend}>
+  <div class="prio-wrap" class:touch={media.coarse}>
+    {#if media.coarse}
+      <button type="button" class="btn btn-ghost btn-icon" aria-label="Move {p.name} up" disabled={index === 0} onclick={() => onmove(-1)}><Icon name="chevron-up" size={18} /></button>
+      <span class="prio tabular" title="Priority {index + 1}" aria-hidden="true">{index + 1}</span>
+      <button type="button" class="btn btn-ghost btn-icon" aria-label="Move {p.name} down" disabled={index === count - 1} onclick={() => onmove(1)}><Icon name="chevron-down" size={18} /></button>
+    {:else}
+      <button
+        type="button"
+        class="grip"
+        aria-label="Reorder {p.name}, position {index + 1} of {count}. Drag, or use Alt with the arrow keys"
+        onpointerdown={() => ondragarm(true)}
+        onpointerup={() => ondragarm(false)}
+        onpointercancel={() => ondragarm(false)}
+        onkeydown={(e) => {
+          if (!e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+            e.preventDefault();
+            onmove(e.key === 'ArrowUp' ? -1 : 1);
+          }
+        }}
+      ><Icon name="grip" size={16} /></button>
+      <span class="prio tabular" title="Priority {index + 1}" aria-hidden="true">{index + 1}</span>
+    {/if}
+  </div>
+
+  <div class="main">
+    <div class="name-line">
+      <a class="name" href="#/projects/{p.id}">{p.name}</a>
+      {#if !p.enabled}<span class="tag">paused</span>{/if}
+    </div>
+    <div class="path" title={p.dir}>{p.dir || 'no folder set'}</div>
+    {#if p.model || p.testCommand || p.pushBranch || p.allowPush || p.autoDone}
+      <div class="tags">
+        {#if p.model}<span class="tag">{p.model}{p.effort ? ` · ${p.effort}` : ''}</span>{/if}
+        {#if p.testCommand}<span class="tag mono" title="Test command">{p.testCommand}</span>{/if}
+        {#if p.pushBranch}<span class="tag mono" title="Push branch">→ {p.pushBranch}</span>{/if}
+        {#if p.allowPush}<span class="tag tag-warning" title="Autopilot may push clauto/* branches"><Icon name="lock-open" size={12} />push allowed</span>{/if}
+        {#if p.autoDone}<span class="tag">auto-Done</span>{/if}
+      </div>
+    {/if}
+    <div class="live">
+      {#if working}
+        <span class="working"><Spinner size={12} label="Working" />working<span class="sep">·</span><span class="step">{working.step}</span></span>
+      {:else if board?.error}
+        <span class="lanes warn" title={board.error}><Icon name="alert" size={13} /><span class="clip">{board.error}</span></span>
+      {:else if hasCounts}
+        <span class="lanes" aria-label="Board: {n('This week')} this week, {n('Doing')} doing, {n('Blocked')} blocked, {n('Testing')} testing">
+          <span title="This week">{n('This week')} this week</span>
+          {#if n('Doing')}<span title="Doing">{n('Doing')} doing</span>{/if}
+          {#if n('Blocked')}<span class="blocked" title="Blocked"><Icon name="block" size={12} />{n('Blocked')} blocked</span>{/if}
+          {#if n('Testing')}<span title="Testing">{n('Testing')} testing</span>{/if}
+        </span>
+      {/if}
+    </div>
+  </div>
+
+  <div class="ship">
+    <button type="button" class="btn btn-secondary btn-sm" onclick={onreview} title="Review and push finished cards">
+      <Icon name="git-merge" size={16} />Review &amp; push{#if ready}<span class="badge" aria-label="{ready} ready">{ready}</span>{/if}
+    </button>
+  </div>
+
+  <div class="side">
+    <Toggle bare checked={p.enabled} label="{p.enabled ? 'Enabled' : 'Paused'}: {p.name}" onchange={ontoggle} />
+    <a href="#/projects/{p.id}" class="btn btn-ghost btn-icon btn-sm" aria-label="Edit {p.name}"><Icon name="chevron" size={18} /></a>
+  </div>
+</li>
+
+<style>
+  .prow {
+    position: relative;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      'prio main side'
+      'prio ship ship';
+    column-gap: 12px;
+    row-gap: 10px;
+    align-items: start;
+    padding: 14px 12px 12px 16px;
+    border-top: 1px solid var(--line-subtle);
+    transition: background var(--dur-2);
+  }
+  .prow:first-child {
+    border-top: 0;
+  }
+  .prow:hover {
+    background: var(--hover);
+  }
+  .prow.dragging {
+    opacity: 0.4;
+  }
+  .prow.drag-above::before,
+  .prow.drag-below::after {
+    content: '';
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--focus);
+    z-index: 2;
+  }
+  .prow.drag-above::before {
+    top: -1px;
+  }
+  .prow.drag-below::after {
+    bottom: -1px;
+  }
+  .prio-wrap {
+    grid-area: prio;
+    grid-row: 1 / span 2;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .prio-wrap.touch {
+    flex-direction: column;
+    gap: 0;
+    margin: -6px 0;
+  }
+  @media (min-width: 768px) {
+    .prio-wrap {
+      grid-row: auto;
+    }
+  }
+  .prio {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--r-sm);
+    background: var(--surface-2);
+    box-shadow: inset 0 0 0 1px var(--line-subtle);
+    font-size: 13px;
+    font-weight: 650;
+    color: var(--ink-2);
+  }
+  .grip {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 28px;
+    border-radius: var(--r-xs);
+    color: var(--ink-3);
+    cursor: grab;
+    touch-action: none;
+  }
+  .grip:hover {
+    color: var(--ink-1);
+    background: var(--hover);
+  }
+  .grip:active {
+    cursor: grabbing;
+  }
+  .grip:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 0;
+  }
+  .main {
+    grid-area: main;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .name-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    min-height: 28px;
+  }
+  .name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 15px;
+    line-height: 22px;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    border-radius: var(--r-xs);
+  }
+  .name:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
+  }
+  .paused .name {
+    color: var(--ink-3);
+    font-weight: 550;
+  }
+  .paused .name-line .tag {
+    flex-shrink: 0;
+  }
+  .path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--ink-3);
+  }
+  .tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 4px;
+  }
+  .tag.mono {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .live {
+    margin-top: 2px;
+    font-size: 12.5px;
+    line-height: 18px;
+    color: var(--ink-2);
+    min-width: 0;
+  }
+  .live:empty {
+    display: none;
+  }
+  /* Counts are separated by spacing only: a text "·" could start a wrapped line. */
+  .lanes {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 14px;
+    min-width: 0;
+  }
+  .working {
+    display: flex;
+    align-items: center;
+    gap: 2px 6px;
+    min-width: 0;
+  }
+  .lanes span {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-variant-numeric: tabular-nums;
+  }
+  .working .sep {
+    color: var(--ink-3);
+  }
+  .blocked {
+    color: var(--critical-ink);
+  }
+  .lanes.warn {
+    flex-wrap: nowrap;
+    color: var(--warning-ink);
+  }
+  .lanes.warn :global(svg) {
+    flex-shrink: 0;
+  }
+  .clip {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .working {
+    flex-wrap: nowrap;
+    color: var(--usage-ink);
+    font-weight: 550;
+  }
+  .working .step {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 450;
+    color: var(--ink-2);
+  }
+  .ship {
+    grid-area: ship;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .ship .btn {
+    gap: 6px;
+  }
+  .side {
+    grid-area: side;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin-right: -4px;
+  }
+  @media (min-width: 768px) {
+    .prow {
+      grid-template-columns: auto minmax(0, 1fr) auto auto;
+      grid-template-areas: 'prio main ship side';
+      align-items: center;
+      column-gap: 16px;
+      padding: 14px 12px 14px 16px;
+    }
+    .side {
+      gap: 8px;
+    }
+  }
+</style>

@@ -1,0 +1,191 @@
+/**
+ * The command palette's commands and the small shell-wide state they drive.
+ * `buildCommands(query)` reads reactive state, so call it inside a $derived.
+ */
+import { tick } from 'svelte';
+import type { Project } from '../../../shared/types.ts';
+import { app, ui, toggleSidebar } from './store.svelte.ts';
+import { route, go } from './router.svelte.ts';
+import { autopilot, refreshUsage, stopRun } from './actions.ts';
+import { PREF, getTheme, setTheme, writePref } from './prefs.svelte.ts';
+import { media } from './media.svelte.ts';
+
+export interface Command {
+  id: string;
+  title: string;
+  group: string;
+  icon: string;
+  /** Shortcut hint, in lib/shortcuts syntax: 'mod+k', 'g d'. */
+  keys?: string;
+  /** Extra words the fuzzy match also searches. */
+  keywords?: string;
+  danger?: boolean;
+  run: () => void;
+}
+
+/** Shell-wide transient state owned by the commands (the shell renders what these ask for). */
+export const shell = $state({
+  /** Review & push dialog target (ShipDialog { project, onclose }). */
+  ship: null as Project | null,
+  /** The tablet/phone navigation overlay. */
+  overlay: false,
+  /** Open the status panel with "Stop now" already asking for confirmation. */
+  armStop: false,
+});
+
+export const SETTINGS_SECTIONS: [string, string][] = [
+  ['account', 'Account & billing'],
+  ['limits', 'Autopilot limits'],
+  ['schedule', 'Active hours'],
+  ['models', 'Models'],
+  ['usage-data', 'Usage data'],
+  ['notifications', 'Notifications'],
+  ['access', 'Access from other devices'],
+  ['service', 'Running 24/7'],
+  ['appearance', 'Appearance'],
+];
+
+/** Go to the dashboard and focus the composer (the `/` key, the New prompt buttons). */
+export async function newPrompt() {
+  ui.paletteOpen = false;
+  shell.overlay = false;
+  if (route.parts.length) {
+    go('/');
+    await tick();
+    await new Promise((r) => setTimeout(r, 140));
+  }
+  ui.focusComposer++;
+}
+
+/** Open the status panel (popover, or sheet on a phone). */
+export function openStatus(armStop = false) {
+  shell.armStop = armStop;
+  ui.statusOpen = true;
+}
+
+/** Ask the composer to use a dial preset. Persisted for a composer that mounts later; the event reaches one that is already mounted. */
+export async function setDialPreset(value: number) {
+  writePref(PREF.dial, value);
+  if (route.parts.length) {
+    go('/');
+    await tick();
+    await new Promise((r) => setTimeout(r, 140));
+  }
+  window.dispatchEvent(new CustomEvent('clauto:dial', { detail: { value } }));
+  ui.focusComposer++;
+}
+
+export function toggleNav() {
+  if (media.desktop) toggleSidebar();
+  else shell.overlay = !shell.overlay;
+}
+
+function activeRunning(): number | null {
+  const id = ui.activeRunId;
+  return id !== null && !(id in app.finished) ? id : null;
+}
+
+export function buildCommands(query: string): Command[] {
+  const s = app.state;
+  const out: Command[] = [];
+  const add = (c: Command) => out.push(c);
+
+  // Navigation
+  const pages: [string, string, string, string, string][] = [
+    ['Go to Dashboard', '/', 'home', 'g d', 'home'],
+    ['Go to Board history', '/history', 'history', 'g h', 'activity events cards'],
+    ['Go to Runs', '/runs', 'runs', 'g r', 'prompts tasks'],
+    ['Go to Projects', '/projects', 'folder', 'g p', 'repos priority'],
+    ['Go to Settings', '/settings', 'settings', 'g s', 'preferences options'],
+  ];
+  for (const [title, path, icon, keys, keywords] of pages) add({ id: `go:${path}`, title, group: 'Navigate', icon, keys, keywords, run: () => go(path) });
+  for (const p of s?.projects ?? []) add({ id: `project:${p.id}`, title: `Open project: ${p.name}`, group: 'Navigate', icon: 'folder', keywords: p.dir, run: () => go(`/projects/${p.id}`) });
+  const m = query.trim().match(/^#?(\d{1,7})$/);
+  if (m) add({ id: `run:${m[1]}`, title: `Open run #${m[1]}`, group: 'Navigate', icon: 'runs', run: () => go(`/runs/${m[1]}`) });
+
+  // Prompt
+  add({ id: 'prompt:new', title: 'New prompt', group: 'Prompt', icon: 'pencil', keys: '/', keywords: 'compose write ask', run: () => void newPrompt() });
+  for (const [name, v, k] of [['Low', 0.1, 'alt+1'], ['Balanced', 0.5, 'alt+2'], ['Max', 0.9, 'alt+3']] as const)
+    add({ id: `dial:${name}`, title: `Set dial: ${name}`, group: 'Prompt', icon: 'sliders', keys: k, keywords: 'effort model', run: () => void setDialPreset(v) });
+  const running = activeRunning();
+  if (running !== null) add({ id: 'prompt:stop', title: 'Stop running prompt', group: 'Prompt', icon: 'stop', keys: 'mod+.', danger: true, run: () => void stopRun(running) });
+
+  // Autopilot
+  if (s) {
+    const a = s.autopilot;
+    const working = a.mode === 'working' || a.mode === 'pausing';
+    if (!a.enabled) add({ id: 'ap:start', title: 'Start autopilot', group: 'Autopilot', icon: 'play', run: () => void autopilot('start') });
+    else add({ id: 'ap:pause', title: a.mode === 'working' ? 'Pause after this task' : 'Pause autopilot', group: 'Autopilot', icon: 'pause', run: () => void autopilot('pause') });
+    if (working) add({ id: 'ap:stop', title: 'Stop the running task now…', group: 'Autopilot', icon: 'stop', danger: true, keywords: 'kill cancel', run: () => openStatus(true) });
+  }
+
+  // Usage
+  add({ id: 'usage:refresh', title: 'Refresh usage from Claude', group: 'Usage', icon: 'refresh', keywords: 'limits check', run: () => void refreshUsage() });
+
+  // Projects
+  add({ id: 'project:add', title: 'Add project', group: 'Projects', icon: 'plus', keywords: 'new folder repo', run: () => go('/projects/new') });
+  const ready = (s?.projects ?? []).map((p) => ({ p, n: s?.boards.find((b) => b.projectId === p.id)?.ready ?? 0 })).sort((a, b) => b.n - a.n);
+  for (const { p, n } of ready)
+    add({ id: `ship:${p.id}`, title: `Review & push: ${p.name}${n ? ` (${n} ready)` : ''}`, group: 'Projects', icon: 'git-merge', keywords: 'merge ship commit', run: () => (shell.ship = p) });
+
+  // Settings
+  for (const [id, label] of SETTINGS_SECTIONS) add({ id: `settings:${id}`, title: `Settings: ${label}`, group: 'Settings', icon: 'settings', run: () => go(`/settings/${id}`) });
+
+  // Appearance
+  const theme = getThemeReactive();
+  for (const [t, label] of [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']] as const)
+    add({ id: `theme:${t}`, title: `Theme: ${label}${theme === t ? ' (current)' : ''}`, group: 'Appearance', icon: t === 'dark' ? 'moon' : t === 'light' ? 'sun' : 'sliders', run: () => applyTheme(t) });
+  add({ id: 'nav:toggle', title: 'Toggle sidebar', group: 'Appearance', icon: 'panel-left', keys: '[', run: toggleNav });
+
+  // Help
+  add({ id: 'help:keys', title: 'Keyboard shortcuts', group: 'Help', icon: 'keyboard', keys: '?', keywords: 'help hotkeys', run: () => (ui.shortcutsOpen = true) });
+  return out;
+}
+
+// The theme lives in localStorage; mirror it in a rune so the sidebar/palette re-render when it changes.
+const themeState = $state({ v: getTheme() });
+export function getThemeReactive() {
+  return themeState.v;
+}
+export function applyTheme(t: 'system' | 'light' | 'dark') {
+  setTheme(t);
+  themeState.v = t;
+}
+
+// ---- fuzzy match: prefix > word start > subsequence --------------------------
+
+export function matchScore(query: string, text: string): number {
+  const q = query.trim().toLowerCase();
+  if (!q) return 0;
+  const t = text.toLowerCase();
+  if (t.startsWith(q)) return 1000 - t.length;
+  const words = t.split(/[\s:·/\-_.#]+/);
+  const at = t.indexOf(q);
+  if (at >= 0 && (at === 0 || /[\s:·/\-_.#]/.test(t[at - 1]))) return 800 - at;
+  // every query word starts some word
+  const qs = q.split(/\s+/);
+  if (qs.length > 1 && qs.every((w) => words.some((x) => x.startsWith(w)))) return 700 - t.length;
+  if (at >= 0) return 500 - at;
+  // subsequence
+  let ti = 0;
+  let gaps = 0;
+  let last = -1;
+  for (const ch of q.replace(/\s+/g, '')) {
+    const f = t.indexOf(ch, ti);
+    if (f < 0) return -1;
+    if (last >= 0 && f !== last + 1) gaps++;
+    last = f;
+    ti = f + 1;
+  }
+  return 300 - gaps * 10 - t.length / 10;
+}
+
+export function filterCommands(all: Command[], query: string): Command[] {
+  const q = query.trim();
+  if (!q) return all;
+  return all
+    .map((c) => ({ c, s: Math.max(matchScore(q, c.title), matchScore(q, `${c.group} ${c.title}`) - 50, c.keywords ? matchScore(q, c.keywords) - 100 : -1) }))
+    .filter((x) => x.s >= 0)
+    .sort((a, b) => b.s - a.s)
+    .map((x) => x.c);
+}

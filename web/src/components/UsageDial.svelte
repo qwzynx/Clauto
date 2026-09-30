@@ -3,6 +3,7 @@
   import { Tween } from 'svelte/motion';
   import { cubicOut } from 'svelte/easing';
   import Segmented from './Segmented.svelte';
+  import { dur } from '../lib/motion.svelte.ts';
 
   let {
     value = $bindable(0.5),
@@ -47,8 +48,9 @@
   // What's drawn: glides along the arc to preset clicks and key presses, follows a drag exactly.
   const shown = new Tween(value, { duration: 450, easing: cubicOut });
   $effect(() => {
-    shown.set(value, { duration: dragging ? 0 : 450 });
+    shown.set(value, { duration: dragging ? 0 : dur(450) });
   });
+  const gradId = `dial-fill-${Math.random().toString(36).slice(2, 8)}`;
   const knob = $derived(pt(shown.current));
 
   let box: DOMRect | null = null;
@@ -141,18 +143,18 @@
     onkeydown={key}
   >
     <defs>
-      <linearGradient id="dial-fill" x1="0" y1="0" x2="1" y2="0">
-        <stop offset="0%" style="stop-color: var(--ink-3)" />
-        <stop offset="100%" style="stop-color: var(--ink)" />
+      <linearGradient id={gradId} x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0%" style="stop-color: var(--usage-hi)" />
+        <stop offset="100%" style="stop-color: var(--usage)" />
       </linearGradient>
     </defs>
     <!-- track -->
-    <path d={track} fill="none" stroke="var(--surface-3)" stroke-width={stroke} stroke-linecap="round" />
+    <path d={track} fill="none" stroke="var(--usage-track)" stroke-width={stroke} stroke-linecap="round" />
     <!-- fill: same path, revealed by a dash; pathLength makes the dash the value itself -->
     <path
       d={track}
       fill="none"
-      stroke="url(#dial-fill)"
+      stroke="url(#{gradId})"
       stroke-width={stroke}
       stroke-linecap="round"
       pathLength="1"
@@ -161,39 +163,40 @@
     />
     <!-- detents -->
     {#each detents as p (p.id)}
-      <line x1={p.a.x} y1={p.a.y} x2={p.b.x} y2={p.b.y} stroke={preset === p.id ? 'var(--ink)' : 'var(--ink-3)'} stroke-width="2" stroke-linecap="round" />
+      <line x1={p.a.x} y1={p.a.y} x2={p.b.x} y2={p.b.y} stroke={preset === p.id ? 'var(--ink-1)' : 'var(--ink-4)'} stroke-width="2" stroke-linecap="round" />
       <text
         x={p.lbl.x}
         y={p.lbl.y}
         text-anchor={p.at < 0.3 ? 'end' : p.at > 0.7 ? 'start' : 'middle'}
         dominant-baseline="middle"
-        style="font-size: 11.5px; font-weight: {preset === p.id ? 650 : 500}; fill: {preset === p.id ? 'var(--ink)' : 'var(--ink-3)'}"
+        style="font-size: 11.5px; font-weight: {preset === p.id ? 650 : 500}; fill: {preset === p.id ? 'var(--ink-1)' : 'var(--ink-3)'}"
       >
         {p.label}
       </text>
     {/each}
     <!-- knob: moved with a transform, grown with a scale, so neither re-lays out the SVG -->
     <g transform="translate({knob.x} {knob.y})" pointer-events="none">
-      <circle r="9.5" fill="var(--surface)" stroke="var(--ink)" stroke-width="2.5" class="knob" class:grab={dragging} />
+      <circle r="9.5" fill="var(--surface-raised)" stroke="var(--ink-1)" stroke-width="2.5" class="knob" class:grab={dragging} />
     </g>
     <!-- centre readout -->
-    <text x={cx} y={cy - r * 0.34} text-anchor="middle" pointer-events="none" style="font-size: 15px; font-weight: 650; fill: var(--ink)">{caption}</text>
+    <text x={cx} y={cy - r * 0.34} text-anchor="middle" pointer-events="none" style="font-size: 15px; font-weight: 650; fill: var(--ink-1)">{caption}</text>
     <text x={cx} y={cy - r * 0.34 + 18} text-anchor="middle" pointer-events="none" style="font-size: 11.5px; fill: var(--ink-3)">{sub}</text>
   </svg>
 
   <div class="mt-1">
-    <Segmented label="Usage presets" options={PRESETS.map((p) => [p.id, p.label] as const)} value={preset} onchange={(id) => (value = PRESETS.find((p) => p.id === id)!.at)} />
+    <Segmented size="sm" label="Usage presets" options={PRESETS.map((p) => [p.id, p.label] as const)} value={preset} onchange={(id) => (value = PRESETS.find((p) => p.id === id)!.at)} />
   </div>
 </div>
 
 <style>
   .knob {
-    transition: transform 0.12s;
+    transition: transform var(--dur-2) var(--ease-out);
   }
   .knob.grab {
     transform: scale(1.16);
   }
   svg:focus-visible .knob {
+    stroke: var(--focus);
     stroke-width: 3.5;
   }
 </style>
