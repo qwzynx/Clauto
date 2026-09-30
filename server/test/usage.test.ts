@@ -8,6 +8,7 @@ import { UsageTracker, WINDOW_MS, WEEK_MS } from '../src/usage/limits.ts';
 import { Estimator, features, ridge, priorUnits, weight, mainModel } from '../src/usage/estimator.ts';
 import { choose, complexity, parseTag, pickRung, presetOf, tagOverride, PRESET_DIAL } from '../src/usage/presets.ts';
 import { inActiveHours, nextActiveStart } from '../src/autopilot/hours.ts';
+import { parseUsage } from '../src/claude/usage-api.ts';
 import type { RateInfo } from '../src/claude/types.ts';
 
 const tmpDb = () => new Db(join(mkdtempSync(join(tmpdir(), 'clauto-db-')), 'c.db'));
@@ -152,6 +153,34 @@ test('rejected rate events set rateLimitedUntil to the reset', () => {
   const u = new UsageTracker(tmpDb(), () => 10);
   u.applyRate({ ...rate(100, 50, 5000), status: 'rejected' });
   assert.equal(u.state().rateLimitedUntil, 5000);
+  // A full week waits for the weekly reset, not the nearer 5-hour one.
+  u.applyRate({ ...rate(40, 100, 5000), status: 'rejected' });
+  assert.equal(u.state().rateLimitedUntil, 50_000);
+  // A usage report under the limits lifts the wait.
+  u.applyRate(rate(0, 20, 5000));
+  assert.equal(u.state().rateLimitedUntil, null);
+});
+
+test("Claude's usage report is read as percentages with reset times", () => {
+  const win = (utilization: number, resets_at: string | null) => ({ utilization, resets_at, limit_dollars: null });
+  const r = parseUsage({
+    five_hour: win(9, '2026-09-30T09:59:59.565648+00:00'),
+    seven_day: win(27.04, '2026-10-02T07:59:59+00:00'),
+    seven_day_opus: null,
+    extra_usage: { is_enabled: false },
+  });
+  assert.deepEqual(r, {
+    status: 'allowed',
+    windowPct: 9,
+    windowResetsAt: Date.parse('2026-09-30T09:59:59.565Z'),
+    weekPct: 27,
+    weekResetsAt: Date.parse('2026-10-02T07:59:59Z'),
+  });
+  // A used-up per-model limit blocks runs too, unless extra usage carries on past it.
+  const full = { five_hour: win(10, null), seven_day: win(50, null), seven_day_opus: win(100, '2026-10-02T07:59:59Z') };
+  assert.equal(parseUsage(full)?.status, 'rejected');
+  assert.equal(parseUsage({ ...full, extra_usage: { is_enabled: true, spend_limit_reached: false } })?.status, 'allowed');
+  assert.equal(parseUsage({ error: 'nope' }), null);
 });
 
 test('complexity separates trivial and large prompts', () => {

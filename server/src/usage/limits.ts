@@ -222,23 +222,33 @@ export class UsageTracker {
     return { window: r.window, week: r.week };
   }
 
-  /** Apply a rate-limit report that arrived without a run (e.g. a probe or a rejection). */
+  /** Apply a rate-limit report that arrived without a run (a usage check or a rejection). */
   applyRate(rate: RateInfo) {
     if (this.budget()) {
       if (rate.status === 'rejected') this.markRateLimited(null);
       return;
     }
     const m = this.load();
+    const now = this.now();
+    const changed = m.source !== 'server' || rate.windowPct !== m.window.usedPct || rate.weekPct !== m.week.usedPct;
     m.source = 'server';
     if (rate.windowPct !== null) m.window = { usedPct: rate.windowPct, resetsAt: rate.windowResetsAt };
     if (rate.weekPct !== null) m.week = { usedPct: rate.weekPct, resetsAt: rate.weekResetsAt };
     if (rate.status === 'rejected') {
-      const resets = [rate.windowResetsAt, rate.weekResetsAt].filter((x): x is number => !!x && x > this.now());
-      m.rateLimitedUntil = resets.length ? Math.min(...resets) : null;
+      const future = (t: number | null): t is number => !!t && t > now;
+      // Wait for the limit that is used up; if none reads 100%, for the nearest reset.
+      const full = [
+        [rate.windowPct, rate.windowResetsAt],
+        [rate.weekPct, rate.weekResetsAt],
+      ].flatMap(([p, t]) => (p !== null && p >= 100 && future(t) ? [t] : []));
+      const resets = [rate.windowResetsAt, rate.weekResetsAt].filter(future);
+      m.rateLimitedUntil = full.length ? Math.max(...full) : resets.length ? Math.min(...resets) : null;
+    } else if (rate.status === 'allowed') {
+      m.rateLimitedUntil = null;
     }
-    m.updatedAt = this.now();
+    m.updatedAt = now;
     this.save(m);
-    this.snapshot(this.state());
+    if (changed) this.snapshot(this.state());
   }
 
   markRateLimited(until: number | null) {

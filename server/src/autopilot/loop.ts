@@ -6,6 +6,8 @@ import { choose, complexity, tagOverride, type Tag } from '../usage/presets.ts';
 import { features } from '../usage/estimator.ts';
 import { resolveBoardFile, isDir } from '../paths.ts';
 import { dataDir } from '../db.ts';
+import { WINDOW_MS } from '../usage/limits.ts';
+import { fetchClaudeUsage } from '../claude/usage-api.ts';
 import { existsSync } from 'node:fs';
 import { isRepo, dirtyFiles, ownPaths } from './git.ts';
 
@@ -14,6 +16,8 @@ const IDLE_POLL_MS = 60_000;
 const CLOCK_CHECK_MS = 60_000;
 /** After an outage the first check comes this soon, then the wait doubles up to the probe interval. */
 const OUTAGE_FIRST_CHECK_MS = 60_000;
+/** Without Claude's usage report, limits older than this are checked with a prompt before work starts. */
+const USAGE_FRESH_MS = 5 * 60_000;
 
 /** Claude could not be reached; kept in meta so a restart keeps waiting instead of failing cards. */
 interface ProviderDown {
@@ -36,7 +40,6 @@ export class Autopilot {
   private busy = false;
   private pauseAfter = false;
   private abort: AbortController | null = null;
-  private lastProbe = 0;
   private checking = false;
   /** Waiting on a known reset time, so the return is announced once. */
   private awaitingReset = false;
@@ -161,7 +164,11 @@ export class Autopilot {
     const pending = this.tasks.pending();
     if (pending) {
       if (this.held.has(pending.project_id)) return this.sleepUntil(Date.now() + 5000, 'waiting for a merge to finish');
-      const gate = this.gate(0);
+      let gate = this.gate(0);
+      if (!gate) {
+        await this.checkUsage();
+        gate = this.gate(0);
+      }
       if (gate) return this.sleepUntil(gate.until, gate.reason);
       return this.runExclusive(() => this.tasks.resume(pending, this.abort!.signal), pending);
     }
@@ -169,6 +176,7 @@ export class Autopilot {
     // 2. Otherwise the top card of This week, projects in priority order.
     let earliest = Date.now() + IDLE_POLL_MS;
     const reasons: string[] = [];
+    let checked = false;
     for (const p of this.c.db.listProjects()) {
       if (!p.enabled || this.held.has(p.id)) continue;
       const file = this.boardFile(p);
@@ -217,6 +225,12 @@ export class Autopilot {
       const { prompt, tag } = taskPrompt(card, this.c.settings().ladder, file);
       const choice = this.choiceFor(p, prompt, tag);
       const est = this.c.estimator.estimate(features(prompt, choice, 'task', p.id), choice.model);
+      // About to start work: first make sure the limits are current (this also confirms a reset that just passed).
+      if (!checked) {
+        checked = true;
+        await this.checkUsage();
+        if (this.held.has(p.id) || !this.status.enabled) continue;
+      }
       const gate = this.gate(est.window?.hi ?? 0);
       if (gate) {
         reasons.push(`${p.name}: ${gate.reason}`);
@@ -300,10 +314,16 @@ export class Autopilot {
       this.awaitingReset = true;
       return { reason: `Claude usage limit hit, resets ${fmtWhen(st.rateLimitedUntil)}`, until: st.rateLimitedUntil };
     }
-    if (this.c.db.getMeta<number | null>('limitHitUnknown', null)) {
-      // Limit was hit and Claude didn't say when it resets: probe every few minutes.
-      void this.probe();
-      return { reason: `Claude usage limit hit, checking every ${s.probeIntervalMin} min`, until: now + s.probeIntervalMin * 60_000 };
+    const hitAt = this.c.db.getMeta<number | null>('limitHitUnknown', null);
+    if (hitAt) {
+      // Claude didn't say when the limit resets. A 5-hour window ends at most 5 hours after the hit, so check then
+      // (Claude's usage report, when readable, lifts the wait sooner).
+      const at = hitAt + WINDOW_MS;
+      if (now < at) {
+        this.awaitingReset = true;
+        return { reason: `Claude usage limit hit, checking again ${fmtWhen(at)}`, until: at };
+      }
+      this.c.db.setMeta('limitHitUnknown', null);
     }
     if (this.awaitingReset) {
       this.awaitingReset = false;
@@ -320,17 +340,40 @@ export class Autopilot {
     return null;
   }
 
-  /** Cheapest possible run, only to learn whether the limit has reset. */
-  async probe() {
-    const s = this.c.settings();
-    if (Date.now() - this.lastProbe < s.probeIntervalMin * 60_000 * 0.9 || this.busy) return;
-    this.lastProbe = Date.now();
-    const r = await this.probeRun();
-    if (r && r.result.ok && !r.result.rateLimited) {
-      this.c.db.setMeta('limitHitUnknown', null);
-      this.c.usage.clearRateLimited();
-      this.c.notifier.send('limits', 'Usage limit reset', 'Claude is available again.');
-      this.wake(1000);
+  /**
+   * Read the limits from Claude's usage report. Costs no usage, so it runs every few minutes regardless.
+   * False when it can't be read (no Claude login on this machine, or API billing).
+   */
+  async syncUsage(): Promise<boolean> {
+    if (this.c.settings().billing === 'api') return false;
+    const rate = await fetchClaudeUsage();
+    if (!rate) return false;
+    const wait = () => `${this.c.usage.state().rateLimitedUntil}:${this.c.db.getMeta<number | null>('limitHitUnknown', null)}`;
+    const before = wait();
+    this.c.usage.applyRate(rate);
+    if (rate.status === 'allowed' || this.c.usage.state().rateLimitedUntil) this.c.db.setMeta('limitHitUnknown', null);
+    // Free again, or the reset time is known now: let autopilot re-plan instead of sleeping on the old guess.
+    if (wait() !== before && this.status.enabled && !this.busy) this.wake(1000);
+    return true;
+  }
+
+  /**
+   * Right before work starts: current limits from Claude's usage report, or, when that can't be read,
+   * from the cheapest possible prompt, but only if the numbers are stale (a run just now reported them).
+   */
+  private async checkUsage() {
+    this.busy = true;
+    try {
+      if (await this.syncUsage()) return;
+      if (this.c.settings().billing === 'api') return;
+      const st = this.c.usage.state();
+      if (st.updatedAt && Date.now() - st.updatedAt < USAGE_FRESH_MS) return;
+      const r = await this.probeRun();
+      if (!r) return;
+      if (r.result.unavailable) this.markDown(r.result.error);
+      else if (r.result.rateLimited && !this.c.usage.state().rateLimitedUntil) this.c.db.setMeta('limitHitUnknown', Date.now());
+    } finally {
+      this.busy = false;
     }
   }
 

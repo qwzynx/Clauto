@@ -72,7 +72,7 @@
   }
 
   async function refresh() {
-    toast('info', 'Checking usage…', 'Sending the cheapest possible prompt.');
+    toast('info', 'Checking usage…', 'Asking Claude for its current limits.');
     const r = await api.post<{ ok: boolean; error: string | null }>('/usage/refresh', {}).catch((e) => ({ ok: false, error: e.message }));
     if (!r.ok) toast('error', 'Usage check failed', r.error ?? '');
   }
@@ -195,7 +195,7 @@
       <p class="tabular mt-3 text-sm">${u.spentUsd?.window.toFixed(2)} this 5-hour window · ${u.spentUsd?.week.toFixed(2)} this week</p>
     {:else}
     <p class="mt-1 text-[13px] text-ink-3">
-      Claude reports its real 5-hour and weekly percentages after every run. Until it has, Clauto counts usage itself; enter what Claude's own usage screen shows to calibrate it.
+      Clauto reads your real 5-hour and weekly percentages from Claude every few minutes and after every run. Until it can, it counts usage itself; enter what Claude's own usage screen shows to calibrate it.
     </p>
     <div class="mt-3 rounded-xl border border-line p-3">
       <div class="flex items-center gap-2 text-sm font-medium">

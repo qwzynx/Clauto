@@ -14,6 +14,8 @@ const root = mkdtempSync(join(tmpdir(), 'clauto-e2e-'));
 process.env.CLAUTO_DATA_DIR = join(root, 'data');
 process.env.CLAUTO_CLAUDE_BIN = FAKE;
 process.env.CLAUTO_NO_DESKTOP = '1';
+// No Claude login here, so usage checks go through the fake CLI instead of Claude's real usage report.
+process.env.CLAUDE_CONFIG_DIR = join(root, 'claude');
 process.env.FAKE_SLOW_MS = '2500';
 
 const { createApp } = await import('../src/app.ts');
@@ -112,8 +114,11 @@ function stop(f: ReturnType<typeof fixture>) {
   f.inst.close();
 }
 
-const fakeCalls = (log: string) =>
+const PROBE = 'Reply with just: ok';
+const allCalls = (log: string) =>
   existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+/** The runs for cards, without the usage checks sent before work starts. */
+const fakeCalls = (log: string) => allCalls(log).filter((c) => c.prompt !== PROBE);
 
 before(() => mkdirSync(process.env.CLAUTO_DATA_DIR!, { recursive: true }));
 
@@ -350,10 +355,10 @@ test('Claude down: cards wait instead of being blocked, checks back off, then th
     start(f);
     await until(() => /unavailable/.test(f.inst.autopilot.status.reason), 10000, 'waiting on the outage');
     assert.equal(f.inst.autopilot.status.mode, 'waiting');
+    // The usage check before the first card already found the outage, so no card was touched.
     const l = lanes(f.boardFile);
-    assert.deepEqual([l.Doing, l['This week'], l.Blocked], [['First job'], ['Second job'], []]);
-    const task = f.db.sql.prepare('SELECT attempts, state FROM tasks').get() as { attempts: number; state: string };
-    assert.equal(task.attempts, 0, 'the outage did not use up an attempt');
+    assert.deepEqual([l.Doing, l['This week'], l.Blocked], [[], ['First job', 'Second job'], []]);
+    assert.equal(f.db.sql.prepare('SELECT COUNT(*) AS n FROM tasks').get()!.n, 0);
     type Down = { checks: number; nextCheckAt: number } | null;
     const down = () => f.db.getMeta<Down>('providerDown', null);
     assert.ok(down()!.nextCheckAt > Date.now() + 50_000, 'first check about a minute out');
@@ -371,13 +376,49 @@ test('Claude down: cards wait instead of being blocked, checks back off, then th
     await until(() => lanes(f.boardFile).Testing.length === 2, 20000, 'both cards done after recovery');
     assert.equal(down(), null);
     stop(f);
-    const calls = fakeCalls(f.log).filter((c) => c.prompt !== 'Reply with just: ok');
-    // The first card resumed its own session; nothing ran twice from scratch.
+    const calls = fakeCalls(f.log);
+    // Nothing ran twice from scratch.
     assert.equal(calls.filter((c) => !c.resume && c.prompt.startsWith('First job')).length, 1);
-    assert.ok(calls.some((c) => c.resume === calls[0].session));
+    assert.equal(calls.filter((c) => !c.resume && c.prompt.startsWith('Second job')).length, 1);
   } finally {
     delete process.env.FAKE_DOWN;
   }
+});
+
+test('without Claude\'s usage report, limits are checked with a prompt only right before work, and only when stale', async () => {
+  const f = fixture([]);
+  start(f);
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(allCalls(f.log).length, 0, 'no checks while there is nothing to do');
+
+  // A card arrives and no limits are known yet: one check, then the card.
+  const b = parseBoard(readFileSync(f.boardFile, 'utf8'));
+  insertCardTop(findLane(b, 'This week')!, { kind: 'card', lines: ['- [ ] First'] });
+  writeFileSync(f.boardFile, serializeBoard(b));
+  await until(() => lanes(f.boardFile).Testing.length === 1, 10000, 'first card done');
+  assert.deepEqual(allCalls(f.log).map((c) => c.prompt.split('\n')[0]).slice(0, 2), [PROBE, 'First']);
+
+  // The run just reported the limits, so the next card starts without another check.
+  const b2 = parseBoard(readFileSync(f.boardFile, 'utf8'));
+  insertCardTop(findLane(b2, 'This week')!, { kind: 'card', lines: ['- [ ] Second'] });
+  writeFileSync(f.boardFile, serializeBoard(b2));
+  await until(() => lanes(f.boardFile).Testing.length === 2, 10000, 'second card done');
+  stop(f);
+  assert.equal(allCalls(f.log).filter((c) => c.prompt === PROBE).length, 1);
+});
+
+test('a limit hit with no known reset waits out the 5-hour window, then checks before resuming', async () => {
+  const f = fixture(['Later']);
+  f.db.setMeta('limitHitUnknown', Date.now() - 60_000);
+  start(f);
+  await until(() => /checking again/.test(f.inst.autopilot.status.reason), 10000, 'waiting on the guessed reset');
+  assert.equal(allCalls(f.log).length, 0, 'no checks while waiting');
+  // The window has passed.
+  f.db.setMeta('limitHitUnknown', Date.now() - 5 * 3600_000 - 1);
+  f.inst.autopilot.wake();
+  await until(() => lanes(f.boardFile).Testing.length === 1, 10000, 'card done after the reset');
+  stop(f);
+  assert.deepEqual(allCalls(f.log).map((c) => c.prompt.split('\n')[0]).slice(0, 2), [PROBE, 'Later']);
 });
 
 test('a card the user moves back to This week is logged and runs as a new round', async () => {

@@ -36,6 +36,7 @@ import type {
 } from '../../shared/types.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const USAGE_POLL_MS = 5 * 60_000;
 const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version as string;
 
 export function createApp(opts: { db?: Db } = {}) {
@@ -85,6 +86,12 @@ export function createApp(opts: { db?: Db } = {}) {
   hub.subscribe((e) => {
     if (e.type === 'run-done' || e.type === 'board' || (e.type === 'ship' && e.job.state !== 'running')) pushState();
   });
+
+  async function syncUsage(): Promise<boolean> {
+    const ok = await autopilot.syncUsage();
+    if (ok) pushState();
+    return ok;
+  }
 
   function refreshProjects() {
     const projects = db.listProjects();
@@ -256,6 +263,8 @@ export function createApp(opts: { db?: Db } = {}) {
   app.post('/api/usage/refresh', async (c) => {
     // API spend is counted locally and always current; a check would only cost money.
     if (settings().billing === 'api') return c.json({ ok: true, usage: usage.state(), error: null });
+    if (await syncUsage()) return c.json({ ok: true, usage: usage.state(), error: null });
+    // Without a readable Claude login, the cheapest prompt still reports the limits.
     const rung = settings().ladder[0];
     const r = await runner.run({
       kind: 'probe',
@@ -500,13 +509,19 @@ export function createApp(opts: { db?: Db } = {}) {
     return { ok: problems.length === 0, problems, board, missingLanes: missing };
   }
 
+  let usageTimer: NodeJS.Timeout | null = null;
   function boot() {
     refreshProjects();
     autopilot.boot();
+    // Claude's usage report is free to read: keep the limits current, including use from outside Clauto.
+    void syncUsage();
+    usageTimer = setInterval(() => void syncUsage(), USAGE_POLL_MS);
+    usageTimer.unref();
   }
 
   function close() {
     watcher.close();
+    if (usageTimer) clearInterval(usageTimer);
   }
 
   // For a restart on code changes: let running work finish and start nothing new.

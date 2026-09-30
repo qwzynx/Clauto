@@ -109,7 +109,7 @@ Projects are an ordered list, and autopilot goes through them by priority (drag 
 - **Budgets:**
   - Autopilot uses up to *Budget per 5-hour window*, then waits for the window to reset.
   - Reaching the *Weekly cap* stops it completely until you change the limits (optionally, until the weekly reset).
-  - Clauto remembers the 5-hour and weekly reset times, checks the clock every minute while it waits, and continues once a reset has passed. If a limit is hit and the reset time is unknown, it checks every 12 minutes with the cheapest possible prompt.
+  - Clauto remembers the 5-hour and weekly reset times, checks the clock every minute while it waits, and continues once a reset has passed. If a limit is hit and the reset time is unknown, Claude's usage report (read every 5 minutes) shows when it's lifted. Without the report, Clauto waits 5 hours, the longest a window lasts, and then checks.
 - **Crash safety:**
   - Every step is written to SQLite before it happens.
   - After a crash or restart, an interrupted task resumes its saved CLI session (`--resume`). Finished work is never run again.
@@ -137,7 +137,7 @@ By default runs use the Claude plan that `claude` is logged in to. In **Settings
 
 ## Where the usage numbers come from
 
-`claude -p --output-format stream-json` reports the real server-side utilization of the 5-hour and 7-day windows after every run. Clauto shows those numbers as they are, and learns how cost units convert to % from how they move.
+Clauto reads the 5-hour and weekly utilization every 5 minutes from the same endpoint Claude Code's `/usage` screen uses, signed in with Claude Code's own login (`~/.claude/.credentials.json`, or the Keychain on macOS). This costs no usage and includes use from outside Clauto. `claude -p --output-format stream-json` also reports the numbers after every run. Clauto shows them as they are, and learns how cost units convert to % from how they move. If the login can't be read (for example, the token has expired and no run has renewed it yet), Clauto doesn't poll. It sends the cheapest possible prompt only right before autopilot starts a card, and only if no run has reported the limits in the last 5 minutes. That also covers checking a reset once it has passed. The refresh button does the same when you click it.
 
 Estimates start from built-in priors. After 10 runs they switch to a regression fitted on your own runs. The dashboard shows how often actual usage lands inside the estimated range.
 

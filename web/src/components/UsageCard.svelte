@@ -35,7 +35,7 @@
         <a href="#/settings" class="py-0.5 pr-2 text-xs text-ink-3" title="Billed to an Anthropic API key; % of the spending budgets set in Settings">API key · budgets</a>
       {:else if usage.source === 'server'}
         <span class="relative mr-0.5 flex h-1.5 w-1.5"><span class="absolute inset-0 animate-ping rounded-full bg-good opacity-60"></span><span class="relative h-1.5 w-1.5 rounded-full bg-good"></span></span>
-        <span class="text-xs text-ink-3" title="Percentages reported by Claude, updated after every run">live · {ago(usage.updatedAt, app.now)}</span>
+        <span class="text-xs text-ink-3" title="Percentages reported by Claude, updated every few minutes and after every run">live · {ago(usage.updatedAt, app.now)}</span>
       {:else if usage.source === 'local'}
         <a href="#/settings" class="text-xs text-ink-3 underline decoration-dotted underline-offset-2" title="Claude hasn't reported its limits yet, so Clauto counts usage itself">
           estimated{usage.calibrated ? '' : ' · calibrate'}
@@ -44,7 +44,7 @@
         <span class="text-xs text-ink-3">no runs yet</span>
       {/if}
       {#if usage.source !== 'api'}
-      <button type="button" class="flex h-6 w-6 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-surface-3 hover:text-ink disabled:opacity-50" onclick={refresh} disabled={refreshing} aria-label="Update usage" title="Update usage (sends the cheapest possible prompt)">
+      <button type="button" class="flex h-6 w-6 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-surface-3 hover:text-ink disabled:opacity-50" onclick={refresh} disabled={refreshing} aria-label="Update usage" title="Update usage from Claude">
         <span class="block" class:animate-spin={refreshing}><Icon name="refresh" size={15} /></span>
       </button>
       {/if}
