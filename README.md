@@ -127,6 +127,14 @@ Every project has a **Review & push** button (on the Projects list and the proje
   - If the push fails (e.g. the remote moved on), the merge stays local and the dialog offers to push again.
 - Merging is refused while autopilot or a prompt is working in the project, or while the repo has uncommitted changes. Autopilot leaves the project alone while a merge runs.
 
+## Subscription or API key
+
+By default runs use the Claude plan that `claude` is logged in to. In **Settings → Claude account** you can switch to **API key**, and runs will bill an Anthropic API key per token instead. Everything still goes through Claude Code, so tools, permissions and resuming work the same way.
+
+- The key is stored in `clauto.db` and never sent to the web UI. It can only be set from this computer or your tailnet. If you don't enter a key, Clauto uses `ANTHROPIC_API_KEY` from its own environment. With the subscription selected, `ANTHROPIC_API_KEY` is removed from each run's environment so the plan is always the one that pays.
+- An API key has no 5-hour or weekly limits, so you set dollar budgets for both. They count as 100%, and autopilot's budget and weekly cap are shares of them. Spend is the cost Claude Code reports for each run, and estimates are also shown in dollars.
+- A 429 from the API is a per-minute rate limit, so autopilot waits a minute and continues.
+
 ## Where the usage numbers come from
 
 `claude -p --output-format stream-json` reports the real server-side utilization of the 5-hour and 7-day windows after every run. Clauto shows those numbers as they are, and learns how cost units convert to % from how they move.

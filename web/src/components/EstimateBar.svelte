@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Estimate, UsageState } from '../../../shared/types.ts';
-  import { pct, range } from '../lib/format.ts';
+  import { pct, range, usdRange } from '../lib/format.ts';
 
   let { estimate, usage, actual = null }: { estimate: Estimate | null; usage: UsageState | undefined; actual?: number | null } = $props();
 
@@ -8,6 +8,8 @@
   const lo = $derived(estimate?.window ? Math.min(100 - used, estimate.window.lo) : 0);
   const hi = $derived(estimate?.window ? Math.min(100 - used, estimate.window.hi) : 0);
   const color = 'var(--series-1)';
+  // With API billing, cost units are the dollars the key is billed.
+  const api = $derived(usage?.source === 'api');
   const inRange = $derived(actual !== null && estimate?.window ? actual >= estimate.window.lo && actual <= estimate.window.hi : null);
 </script>
 
@@ -16,7 +18,7 @@
     {#if actual !== null}
       <span class="text-sm">
         <span class="font-semibold">Used {pct(actual, 2)}</span>
-        <span class="text-ink-3">of the 5h window</span>
+        <span class="text-ink-3">of the 5h {api ? 'budget' : 'window'}</span>
         {#if estimate?.window}
           <span class="text-ink-3">· est {range(estimate.window.lo, estimate.window.hi)}</span>
           <span class="ml-1 text-xs font-medium {inRange ? 'text-good-ink' : 'text-ink-2'}">{inRange ? '✓ in range' : actual > estimate.window.hi ? '↑ above estimate' : '↓ below estimate'}</span>
@@ -24,8 +26,9 @@
       </span>
     {:else if estimate?.window}
       <span class="text-sm">
-        <span class="tabular font-semibold">{range(estimate.window.lo, estimate.window.hi)}</span>
-        <span class="text-ink-3">of 5h window</span>
+        {#if api}<span class="tabular font-semibold">{usdRange(estimate.units.lo, estimate.units.hi)}</span> <span class="text-ink-3">·</span>{/if}
+        <span class="tabular {api ? 'text-ink-2' : 'font-semibold'}">{range(estimate.window.lo, estimate.window.hi)}</span>
+        <span class="text-ink-3">of 5h {api ? 'budget' : 'window'}</span>
         {#if estimate.week}<span class="tabular text-ink-3"> · {range(estimate.week.lo, estimate.week.hi)} of week</span>{/if}
       </span>
     {:else}

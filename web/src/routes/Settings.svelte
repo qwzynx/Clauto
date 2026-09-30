@@ -7,6 +7,7 @@
   import LimitSlider from '../components/LimitSlider.svelte';
   import HoursClock from '../components/HoursClock.svelte';
   import Icon from '../components/Icon.svelte';
+  import Segmented from '../components/Segmented.svelte';
 
   let s = $state<Settings>(structuredClone($state.snapshot(app.state!.settings)));
   let system = $state<{
@@ -14,6 +15,7 @@
     service: { kind: 'systemd' | 'launchd' | 'startup'; bootSupported: boolean; description: string; installCommand: string };
     dataDir: string; addresses: { address: string; tailnet: boolean }[]; port: number; trusted: boolean } | null>(null);
   let pin = $state('');
+  let key = $state('');
   let calib = $state({ window: '', week: '' });
   let saving = $state(false);
   let notifPerm = $state(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported');
@@ -45,6 +47,16 @@
       toast('info', 'PIN set', 'Devices on your LAN will ask for it once.');
     } catch (e) {
       toast('error', 'Could not set PIN', (e as Error).message);
+    }
+  }
+
+  async function saveKey(value: string | null) {
+    try {
+      await api.put('/api-key', { key: value });
+      key = '';
+      toast('info', value ? 'API key saved' : 'API key removed', '');
+    } catch (e) {
+      toast('error', 'Could not save the key', (e as Error).message);
     }
   }
 
@@ -89,6 +101,52 @@
 </div>
 
 <div class="mt-5 grid gap-4 lg:grid-cols-2">
+  <section class="card p-5 lg:col-span-2">
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h2 class="font-semibold">Claude account</h2>
+        <p class="mt-1 max-w-2xl text-[13px] text-ink-3">
+          {#if s.billing === 'api'}
+            Runs still go through Claude Code, but bill an Anthropic API key per token instead of your plan. Plans have no say here, so the 5-hour and weekly limits below are spending budgets you set.
+          {:else}
+            Runs use the Claude plan that <code class="mono">claude</code> is logged in to, within its 5-hour and weekly limits.
+          {/if}
+        </p>
+      </div>
+      <Segmented options={[['subscription', 'Subscription'], ['api', 'API key']] as const} bind:value={s.billing} label="Billing" />
+    </div>
+    {#if s.billing === 'api'}
+      <div class="mt-4 grid gap-4 md:grid-cols-2">
+        <div>
+          <span class="text-sm font-medium">API key</span>
+          <p class="mt-0.5 text-xs text-ink-3">
+            {#if app.state!.apiKeyHint === 'env'}Using ANTHROPIC_API_KEY from Clauto's environment. Enter a key to use another one.
+            {:else if app.state!.apiKeyHint}Saved key ending {app.state!.apiKeyHint}. Stored only in clauto.db on this computer.
+            {:else}No key yet. Create one in the Anthropic Console. It's stored only in clauto.db on this computer.{/if}
+          </p>
+          {#if system?.trusted}
+            <div class="mt-2 flex gap-2">
+              <input class="input mono h-9 min-w-0 flex-1 text-[13px]" type="password" autocomplete="off" placeholder="sk-ant-…" bind:value={key} />
+              <button class="btn h-9" onclick={() => saveKey(key)} disabled={!key.trim()}>Save key</button>
+              {#if app.state!.apiKeyHint && app.state!.apiKeyHint !== 'env'}<button class="btn btn-ghost h-9" onclick={() => saveKey(null)}>Remove</button>{/if}
+            </div>
+          {:else}
+            <p class="mt-2 text-[13px] text-ink-2">The key can only be changed from this computer or your tailnet.</p>
+          {/if}
+        </div>
+        <div class="flex flex-wrap gap-4">
+          <label class="text-sm font-medium">Per 5-hour window
+            <span class="mt-1.5 flex items-center gap-1.5 font-normal text-ink-3">$<input class="input tabular h-9 w-28" type="number" min="0.1" step="0.5" bind:value={s.apiWindowUsd} /></span>
+          </label>
+          <label class="text-sm font-medium">Per week
+            <span class="mt-1.5 flex items-center gap-1.5 font-normal text-ink-3">$<input class="input tabular h-9 w-28" type="number" min="0.1" step="1" bind:value={s.apiWeekUsd} /></span>
+          </label>
+          <p class="w-full text-xs text-ink-3">These count as 100%. Autopilot's budget and weekly cap are shares of them. Costs are Claude Code's list-price figures for each run.</p>
+        </div>
+      </div>
+    {/if}
+  </section>
+
   <section class="card p-5">
     <h2 class="font-semibold">Usage limits for autopilot</h2>
     <p class="mt-1 text-[13px] text-ink-3">Autopilot runs cards while there's budget left in the current 5-hour window, and stops completely once the week reaches the cap.</p>
@@ -132,6 +190,10 @@
 
   <section class="card p-5">
     <h2 class="font-semibold">Usage data</h2>
+    {#if u.source === 'api'}
+      <p class="mt-1 text-[13px] text-ink-3">With an API key Clauto adds up what each run costs, so there's nothing to calibrate.</p>
+      <p class="tabular mt-3 text-sm">${u.spentUsd?.window.toFixed(2)} this 5-hour window · ${u.spentUsd?.week.toFixed(2)} this week</p>
+    {:else}
     <p class="mt-1 text-[13px] text-ink-3">
       Claude reports its real 5-hour and weekly percentages after every run. Until it has, Clauto counts usage itself; enter what Claude's own usage screen shows to calibrate it.
     </p>
@@ -147,6 +209,7 @@
         <button class="btn btn-ghost h-8 text-[13px]" onclick={refresh}><Icon name="refresh" size={14} /> Check now</button>
       </div>
     </div>
+    {/if}
   </section>
 
   <section class="card p-5 lg:col-span-2">

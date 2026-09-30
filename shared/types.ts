@@ -37,7 +37,14 @@ export interface Project extends ProjectConfig {
   priority: number;
 }
 
+export type Billing = 'subscription' | 'api';
+
 export interface Settings {
+  /** 'subscription' runs on the logged-in Claude plan; 'api' bills an Anthropic API key per token. */
+  billing: Billing;
+  /** With API billing, the spend (USD) that counts as 100% of a 5-hour window and of a week. */
+  apiWindowUsd: number;
+  apiWeekUsd: number;
   /** % of each 5-hour window autopilot may use. */
   windowBudgetPct: number;
   /** Autopilot stops completely once weekly usage reaches this %. */
@@ -70,8 +77,10 @@ export interface WindowState {
 export interface UsageState {
   window: WindowState;
   week: WindowState;
-  /** 'server' = reported by the CLI; 'local' = Clauto's own accounting; 'none' = no data yet. */
-  source: 'server' | 'local' | 'none';
+  /** 'server' = reported by the CLI; 'local' = Clauto's own accounting; 'api' = spend against the API budgets; 'none' = no data yet. */
+  source: 'server' | 'local' | 'api' | 'none';
+  /** With API billing, USD spent in the current window and week. */
+  spentUsd: { window: number; week: number } | null;
   calibrated: boolean;
   updatedAt: number | null;
   rateLimitedUntil: number | null;
@@ -198,6 +207,8 @@ export interface AppState {
   lastEvent: BoardEvent | null;
   stats: Stats;
   pinSet: boolean;
+  /** How the stored API key ends ("…a1b2"), 'env' when it comes from ANTHROPIC_API_KEY, null when there is none. */
+  apiKeyHint: string | null;
   version: string;
 }
 

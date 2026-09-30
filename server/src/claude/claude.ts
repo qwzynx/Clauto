@@ -51,10 +51,15 @@ export async function runClaude(opts: RunOptions): Promise<RunResult> {
   const emit = opts.onEvent ?? (() => {});
   let sawResult = false;
 
+  // Claude Code bills ANTHROPIC_API_KEY whenever it is set, so it is set only when API billing is chosen.
+  const { ANTHROPIC_API_KEY: _inherited, ...env } = process.env;
+  if (opts.apiKey) env.ANTHROPIC_API_KEY = opts.apiKey;
+
   const out = await spawnJsonLines({
     bin: bin(),
     args,
     cwd: opts.cwd,
+    env,
     // The prompt goes over stdin untouched, so no argument parsing or length limits can alter it.
     stdin: opts.prompt,
     signal: opts.signal,

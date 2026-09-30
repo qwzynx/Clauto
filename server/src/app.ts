@@ -23,6 +23,7 @@ import { allowedToolsFor, DEFAULT_CLAUDE_TOOLS } from './autopilot/task.ts';
 import { isRepo } from './autopilot/git.ts';
 import { MODELS } from './claude/claude.ts';
 import { computeStats } from './stats.ts';
+import { apiKeyHint, setApiKey } from './billing.ts';
 import { setStartOnBoot, serviceInstalled, serviceInfo } from './service.ts';
 import type {
   AppState,
@@ -42,10 +43,13 @@ export function createApp(opts: { db?: Db } = {}) {
   const auth = new Auth(db);
   const guard = new PathGuard(db.listProjects(), [dataDir()]);
   const store = new BoardStore(guard);
-  const usage = new UsageTracker(db);
+  const settings = () => db.getSettings();
+  const usage = new UsageTracker(db, Date.now, () => {
+    const s = settings();
+    return s.billing === 'api' ? { windowUsd: s.apiWindowUsd, weekUsd: s.apiWeekUsd } : null;
+  });
   const estimator = new Estimator(db, usage);
   const runner = new Runner(db, hub, usage, estimator);
-  const settings = () => db.getSettings();
   const notifier = new Notifier(hub, settings);
 
   const watcher = new BoardWatcher(db, store, guard, (m) => {
@@ -121,6 +125,7 @@ export function createApp(opts: { db?: Db } = {}) {
       lastEvent: lastEvent(),
       stats: computeStats(db, usage.ratio('window').value),
       pinSet: auth.pinSet(),
+      apiKeyHint: apiKeyHint(db),
       version: VERSION,
     };
   }
@@ -163,6 +168,15 @@ export function createApp(opts: { db?: Db } = {}) {
     pushState();
     return c.json({ ok: true });
   });
+  app.put('/api/api-key', async (c) => {
+    // Same rule as the PIN: a LAN device can't swap which account gets billed.
+    if (!isTrustedAddress(remoteAddr(c))) return c.json({ error: 'Set the API key from this computer or your tailnet.' }, 403);
+    const { key } = await c.req.json<{ key: string | null }>();
+    if (key && !/^sk-ant-[\w-]{10,}$/.test(key.trim())) return c.json({ error: 'That doesn\'t look like an Anthropic API key (sk-ant-…).' }, 400);
+    setApiKey(db, key);
+    pushState();
+    return c.json({ apiKeyHint: apiKeyHint(db) });
+  });
 
   // state + events
   app.get('/api/state', (c) => c.json(appState()));
@@ -203,6 +217,9 @@ export function createApp(opts: { db?: Db } = {}) {
     next.windowBudgetPct = clamp(next.windowBudgetPct, 1, 100);
     next.weeklyCapPct = clamp(next.weeklyCapPct, 1, 100);
     next.probeIntervalMin = clamp(next.probeIntervalMin, 10, 15);
+    next.billing = next.billing === 'api' ? 'api' : 'subscription';
+    next.apiWindowUsd = clamp(Number(next.apiWindowUsd) || prev.apiWindowUsd, 0.1, 100_000);
+    next.apiWeekUsd = clamp(Number(next.apiWeekUsd) || prev.apiWeekUsd, 0.1, 100_000);
     if (!Array.isArray(next.ladder) || !next.ladder.length) next.ladder = prev.ladder;
     let bootMsg: string | null = null;
     if (next.startOnBoot !== prev.startOnBoot) {
@@ -215,8 +232,12 @@ export function createApp(opts: { db?: Db } = {}) {
     }
     db.saveSettings(next);
     // Changing the limits is what lifts a reached weekly cap.
-    if (next.weeklyCapPct !== prev.weeklyCapPct || next.windowBudgetPct !== prev.windowBudgetPct) {
-      usage.setWeeklyCapHit(false);
+    const limitsChanged = (['weeklyCapPct', 'windowBudgetPct', 'billing', 'apiWindowUsd', 'apiWeekUsd'] as const).some((k) => next[k] !== prev[k]);
+    if (limitsChanged) usage.setWeeklyCapHit(false);
+    // A limit hit on one kind of billing says nothing about the other.
+    if (next.billing !== prev.billing) {
+      usage.clearRateLimited();
+      db.setMeta('limitHitUnknown', null);
     }
     autopilot.wake(200);
     pushState();
@@ -232,6 +253,8 @@ export function createApp(opts: { db?: Db } = {}) {
     return c.json(usage.state());
   });
   app.post('/api/usage/refresh', async (c) => {
+    // API spend is counted locally and always current; a check would only cost money.
+    if (settings().billing === 'api') return c.json({ ok: true, usage: usage.state(), error: null });
     const rung = settings().ladder[0];
     const r = await runner.run({
       kind: 'probe',

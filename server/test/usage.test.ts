@@ -56,6 +56,38 @@ test('a limit hit without a reset time waits for the remembered reset of the ful
   assert.equal(v.state().rateLimitedUntil, 5000);
 });
 
+test('with API billing, usage is spend against the budgets and ignores plan limits', () => {
+  let now = 1000;
+  let api = true;
+  const u = new UsageTracker(tmpDb(), () => now, () => (api ? { windowUsd: 5, weekUsd: 40 } : null));
+  const r = u.recordRun(1, rate(70, 50));
+  assert.deepEqual(r, { window: 20, week: 2.5 });
+  let s = u.state();
+  assert.equal(s.source, 'api');
+  assert.equal(s.window.usedPct, 20);
+  assert.equal(s.week.usedPct, 2.5);
+  assert.equal(s.window.resetsAt, 1000 + WINDOW_MS);
+  assert.deepEqual(s.spentUsd, { window: 1, week: 1 });
+  assert.deepEqual(u.ratio('window'), { value: 20, learned: true });
+
+  now += WINDOW_MS;
+  s = u.state();
+  assert.equal(s.window.usedPct, 0);
+  assert.equal(s.week.usedPct, 2.5);
+
+  // A 429 on the API is a per-minute limit.
+  u.markRateLimited(null);
+  assert.equal(u.state().rateLimitedUntil, now + 60_000);
+
+  // Back on the plan, API spend and plan limits stay apart.
+  api = false;
+  u.recordRun(0.5, rate(12, 4, now + WINDOW_MS));
+  s = u.state();
+  assert.equal(s.source, 'server');
+  assert.equal(s.window.usedPct, 12);
+  assert.equal(s.spentUsd, null);
+});
+
 test('learns the unit→% ratio from utilization moves', () => {
   const u = new UsageTracker(tmpDb(), () => 1);
   assert.equal(u.ratio('window').learned, false);

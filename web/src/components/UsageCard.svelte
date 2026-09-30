@@ -8,8 +8,12 @@
 
   let { usage, settings }: { usage: UsageState; settings: Settings } = $props();
   const color = 'var(--series-1)';
-  const windowSub = $derived(usage.window.resetsAt ? `resets in ${countdown(usage.window.resetsAt, app.now)}` : 'no active window');
-  const weekSub = $derived(usage.week.resetsAt ? `resets in ${countdown(usage.week.resetsAt, app.now)}` : '');
+  const resets = (t: number | null, none: string) => (t ? `resets in ${countdown(t, app.now)}` : none);
+  const usd = (n: number, of: number) => `$${n.toFixed(2)} of $${of}`;
+  const windowSub = $derived(
+    usage.spentUsd ? `${usd(usage.spentUsd.window, settings.apiWindowUsd)} · ${resets(usage.window.resetsAt, 'no active window')}` : resets(usage.window.resetsAt, 'no active window'),
+  );
+  const weekSub = $derived(usage.spentUsd ? `${usd(usage.spentUsd.week, settings.apiWeekUsd)} · ${resets(usage.week.resetsAt, 'none yet')}` : resets(usage.week.resetsAt, ''));
 
   let refreshing = $state(false);
   async function refresh() {
@@ -27,7 +31,9 @@
       Claude usage
     </h2>
     <div class="flex items-center gap-1 rounded-full border border-line bg-surface-2/60 py-0.5 pr-0.5 pl-2.5">
-      {#if usage.source === 'server'}
+      {#if usage.source === 'api'}
+        <a href="#/settings" class="py-0.5 pr-2 text-xs text-ink-3" title="Billed to an Anthropic API key; % of the spending budgets set in Settings">API key · budgets</a>
+      {:else if usage.source === 'server'}
         <span class="relative mr-0.5 flex h-1.5 w-1.5"><span class="absolute inset-0 animate-ping rounded-full bg-good opacity-60"></span><span class="relative h-1.5 w-1.5 rounded-full bg-good"></span></span>
         <span class="text-xs text-ink-3" title="Percentages reported by Claude, updated after every run">live · {ago(usage.updatedAt, app.now)}</span>
       {:else if usage.source === 'local'}
@@ -37,9 +43,11 @@
       {:else}
         <span class="text-xs text-ink-3">no runs yet</span>
       {/if}
+      {#if usage.source !== 'api'}
       <button type="button" class="flex h-6 w-6 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-surface-3 hover:text-ink disabled:opacity-50" onclick={refresh} disabled={refreshing} aria-label="Update usage" title="Update usage (sends the cheapest possible prompt)">
         <span class="block" class:animate-spin={refreshing}><Icon name="refresh" size={15} /></span>
       </button>
+      {/if}
     </div>
   </header>
 

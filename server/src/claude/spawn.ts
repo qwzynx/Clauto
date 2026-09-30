@@ -8,6 +8,8 @@ export interface SpawnJsonOptions {
   args: string[];
   cwd: string;
   stdin?: string;
+  /** Replaces the inherited environment when given. */
+  env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   onJson: (obj: Record<string, unknown>) => void;
 }
@@ -27,7 +29,7 @@ export function spawnJsonLines(opts: SpawnJsonOptions): Promise<SpawnJsonResult>
   return new Promise((resolve) => {
     const child = spawn(opts.bin, opts.args, {
       cwd: opts.cwd,
-      env: { ...process.env, CLAUTO: '1' },
+      env: { ...(opts.env ?? process.env), CLAUTO: '1' },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     }) as ChildProcessWithoutNullStreams;

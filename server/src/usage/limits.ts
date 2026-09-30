@@ -34,8 +34,26 @@ interface Meta {
   /** Bumped when the way ratios are learned changes, so ratios learned the old way are dropped. */
   v?: number;
   /** Clauto's own accounting, used when the CLI hasn't reported limits. */
-  local: { windowStart: number | null; windowUnits: number; weekStart: number | null; weekUnits: number };
+  local: Spend;
+  /** What API-billed runs spent (USD), kept apart from subscription use. */
+  api?: Spend;
 }
+
+interface Spend {
+  windowStart: number | null;
+  windowUnits: number;
+  weekStart: number | null;
+  weekUnits: number;
+}
+
+/** With API billing: the spend (USD) that counts as 100% of each window. */
+export interface ApiBudget {
+  windowUsd: number;
+  weekUsd: number;
+}
+
+/** API rate limits are per minute; after a 429 wait about this long. */
+const API_BACKOFF_MS = 60_000;
 
 /** Starting guesses (percent per cost unit) until real data arrives. */
 const PRIOR_RATIO: Record<Kind, number> = { window: 2.5, week: 0.25 };
@@ -59,17 +77,25 @@ function fresh(): Meta {
     acc: { window: { resetsAt: null, startPct: null, units: 0 }, week: { resetsAt: null, startPct: null, units: 0 } },
     obs: { window: [], week: [] },
     v: VERSION,
-    local: { windowStart: null, windowUnits: 0, weekStart: null, weekUnits: 0 },
+    local: noSpend(),
+    api: noSpend(),
   };
+}
+
+function noSpend(): Spend {
+  return { windowStart: null, windowUnits: 0, weekStart: null, weekUnits: 0 };
 }
 
 export class UsageTracker {
   private db: Db;
   now: () => number;
+  /** Non-null while runs bill an API key: usage is then exact spend against these budgets. */
+  private budget: () => ApiBudget | null;
 
-  constructor(db: Db, now: () => number = Date.now) {
+  constructor(db: Db, now: () => number = Date.now, budget: () => ApiBudget | null = () => null) {
     this.db = db;
     this.now = now;
+    this.budget = budget;
   }
 
   private load(): Meta {
@@ -95,6 +121,8 @@ export class UsageTracker {
   state(): UsageState {
     const m = this.load();
     const now = this.now();
+    const b = this.budget();
+    if (b) return this.apiState(m, b);
     const roll = (w: WindowState, kind: Kind): WindowState => {
       if (w.resetsAt === null || w.resetsAt > now) return w;
       return { usedPct: 0, resetsAt: kind === 'week' ? w.resetsAt + (Math.floor((now - w.resetsAt) / WEEK_MS) + 1) * WEEK_MS : null };
@@ -112,10 +140,31 @@ export class UsageTracker {
       updatedAt: m.updatedAt,
       rateLimitedUntil: m.rateLimitedUntil && m.rateLimitedUntil > now ? m.rateLimitedUntil : null,
       weeklyCapHit: m.weeklyCapHit,
+      spentUsd: null,
+    };
+  }
+
+  private apiState(m: Meta, b: ApiBudget): UsageState {
+    const now = this.now();
+    const spend = this.rolled(m.api ?? noSpend());
+    const win = (start: number | null, units: number, usd: number, span: number): WindowState =>
+      start === null ? { usedPct: 0, resetsAt: null } : { usedPct: Math.round((units / usd) * 1000) / 10, resetsAt: start + span };
+    return {
+      window: win(spend.windowStart, spend.windowUnits, b.windowUsd, WINDOW_MS),
+      week: win(spend.weekStart, spend.weekUnits, b.weekUsd, WEEK_MS),
+      source: 'api',
+      calibrated: true,
+      updatedAt: m.updatedAt,
+      rateLimitedUntil: m.rateLimitedUntil && m.rateLimitedUntil > now ? m.rateLimitedUntil : null,
+      weeklyCapHit: m.weeklyCapHit,
+      spentUsd: { window: spend.windowUnits, week: spend.weekUnits },
     };
   }
 
   ratio(kind: Kind): { value: number; learned: boolean } {
+    // Cost units are USD at list price, which is exactly what an API key is billed.
+    const b = this.budget();
+    if (b) return { value: 100 / (kind === 'window' ? b.windowUsd : b.weekUsd), learned: true };
     const r = this.load().ratio[kind];
     return r ? { value: r, learned: true } : { value: PRIOR_RATIO[kind], learned: false };
   }
@@ -134,6 +183,21 @@ export class UsageTracker {
   recordRun(units: number, rate: RateInfo | null): { window: number; week: number } {
     const m = this.load();
     const now = this.now();
+    if (this.budget()) {
+      // Rate info under an API key describes no plan limits, so only the spend counts.
+      const spend = this.rolled(m.api ?? noSpend());
+      spend.windowStart ??= now;
+      spend.weekStart ??= now;
+      spend.windowUnits += units;
+      spend.weekUnits += units;
+      m.api = spend;
+      if (rate?.status === 'allowed') m.rateLimitedUntil = null;
+      m.updatedAt = now;
+      this.save(m);
+      this.snapshot(this.state());
+      const r = this.unitsToPct(units);
+      return { window: r.window, week: r.week };
+    }
     this.rollLocal(m);
     if (m.local.windowStart === null) m.local.windowStart = now;
     if (m.local.weekStart === null) m.local.weekStart = now;
@@ -160,6 +224,10 @@ export class UsageTracker {
 
   /** Apply a rate-limit report that arrived without a run (e.g. a probe or a rejection). */
   applyRate(rate: RateInfo) {
+    if (this.budget()) {
+      if (rate.status === 'rejected') this.markRateLimited(null);
+      return;
+    }
     const m = this.load();
     m.source = 'server';
     if (rate.windowPct !== null) m.window = { usedPct: rate.windowPct, resetsAt: rate.windowResetsAt };
@@ -176,6 +244,12 @@ export class UsageTracker {
   markRateLimited(until: number | null) {
     const m = this.load();
     const now = this.now();
+    if (this.budget()) {
+      m.rateLimitedUntil = until ?? now + API_BACKOFF_MS;
+      m.updatedAt = now;
+      this.save(m);
+      return;
+    }
     // Unknown reset: wait for the weekly reset if the week is used up, else for the 5-hour window; or check back later.
     const st = this.state();
     const future = (t: number | null) => (t !== null && t > now ? t : null);
@@ -198,6 +272,7 @@ export class UsageTracker {
 
   /** The user types in what Claude's own usage screen shows. */
   calibrate(windowPct: number | null, weekPct: number | null) {
+    if (this.budget()) return;
     const m = this.load();
     this.rollLocal(m);
     // With live limits the typed % includes outside use too, so it's one more stretch rather than the answer.
@@ -254,16 +329,17 @@ export class UsageTracker {
     m.ratio.week = week !== null && m.ratio.window !== null ? Math.min(week, m.ratio.window) : week;
   }
 
-  private rollLocal(m: Meta) {
+  /** A copy of `s` with windows that have run their course emptied. */
+  private rolled(s: Spend): Spend {
     const now = this.now();
-    if (m.local.windowStart !== null && now - m.local.windowStart >= WINDOW_MS) {
-      m.local.windowStart = null;
-      m.local.windowUnits = 0;
-    }
-    if (m.local.weekStart !== null && now - m.local.weekStart >= WEEK_MS) {
-      m.local.weekStart = null;
-      m.local.weekUnits = 0;
-    }
+    const r = { ...s };
+    if (r.windowStart !== null && now - r.windowStart >= WINDOW_MS) Object.assign(r, { windowStart: null, windowUnits: 0 });
+    if (r.weekStart !== null && now - r.weekStart >= WEEK_MS) Object.assign(r, { weekStart: null, weekUnits: 0 });
+    return r;
+  }
+
+  private rollLocal(m: Meta) {
+    m.local = this.rolled(m.local);
   }
 
   private localWindow(m: Meta, kind: Kind): WindowState {

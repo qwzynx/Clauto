@@ -70,6 +70,9 @@ const MIGRATIONS: string[] = [
 ];
 
 export const DEFAULT_SETTINGS: Settings = {
+  billing: 'subscription',
+  apiWindowUsd: 5,
+  apiWeekUsd: 40,
   windowBudgetPct: 60,
   weeklyCapPct: 80,
   resumeOnWeeklyReset: false,

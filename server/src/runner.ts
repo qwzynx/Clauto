@@ -6,6 +6,7 @@ import type { Choice, Estimate, RunSummary } from '../../shared/types.ts';
 import type { RunResult } from './claude/types.ts';
 import { runClaude } from './claude/claude.ts';
 import { vaultDenyRules } from './kanban/links.ts';
+import { apiKey } from './billing.ts';
 
 export interface ExecuteParams {
   kind: 'prompt' | 'task' | 'probe';
@@ -108,6 +109,9 @@ export class Runner {
 
     let result: RunResult;
     try {
+      const api = this.db.getSettings().billing === 'api';
+      const key = api ? apiKey(this.db) : null;
+      if (api && !key) throw new Error('API billing is on but no API key is set (Settings → Claude account)');
       result = await runClaude({
         cwd: p.cwd,
         prompt: p.prompt,
@@ -123,6 +127,7 @@ export class Runner {
         ),
         jsonSchema: p.jsonSchema,
         resumeId: p.resumeId,
+        apiKey: key,
         signal: controller.signal,
         onEvent: (e) => {
           if (e.kind === 'session') {

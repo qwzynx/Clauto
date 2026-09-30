@@ -9,6 +9,11 @@ export function range(lo: number, hi: number): string {
   return f(lo) === f(hi) ? `~${f(lo)}%` : `~${f(lo)}–${f(hi)}%`;
 }
 
+export function usdRange(lo: number, hi: number): string {
+  const f = (n: number) => (n < 1 ? n.toFixed(2) : n < 10 ? n.toFixed(1) : Math.round(n).toString());
+  return f(lo) === f(hi) ? `~$${f(lo)}` : `~$${f(lo)}–${f(hi)}`;
+}
+
 export function countdown(to: number | null, now = Date.now()): string {
   if (!to) return '–';
   let s = Math.max(0, Math.round((to - now) / 1000));

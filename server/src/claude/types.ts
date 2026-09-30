@@ -28,6 +28,8 @@ export interface RunOptions {
   deny?: string[];
   jsonSchema?: object;
   resumeId?: string | null;
+  /** Bill this Anthropic API key. Without one the run uses the logged-in subscription, even if ANTHROPIC_API_KEY is set. */
+  apiKey?: string | null;
   signal?: AbortSignal;
   onEvent?: (e: RunEvent) => void;
 }
