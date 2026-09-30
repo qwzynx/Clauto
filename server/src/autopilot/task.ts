@@ -80,7 +80,7 @@ export const RESULT_SCHEMA = {
   required: ['status', 'summary'],
 };
 
-export type Outcome = 'finished' | 'blocked' | 'rate-limited';
+export type Outcome = 'finished' | 'blocked' | 'rate-limited' | 'unavailable';
 
 export const DEFAULT_CLAUDE_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'TodoWrite', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(ls:*)'];
 
@@ -167,6 +167,8 @@ export function runTests(dir: string, cmd: string, signal?: AbortSignal): Promis
 export class TaskRunner {
   private c: Ctx;
   onStep: (task: TaskRow, step: string) => void = () => {};
+  /** The error from the last run that found Claude unavailable. */
+  unavailableError: string | null = null;
 
   constructor(ctx: Ctx) {
     this.c = ctx;
@@ -345,6 +347,12 @@ export class TaskRunner {
         if (r.rateLimited) {
           this.onStep(this.get(task.id), 'waiting for usage limit reset');
           return 'rate-limited';
+        }
+        if (r.unavailable) {
+          // Not the task's fault: it stays unfinished, without using up an attempt, and resumes once Claude is back.
+          this.unavailableError = r.error;
+          this.onStep(this.get(task.id), 'waiting for Claude to come back');
+          return 'unavailable';
         }
         const structured = r.structured ?? tryJson(r.text);
         if (!r.ok) {

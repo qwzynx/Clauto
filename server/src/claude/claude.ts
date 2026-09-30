@@ -1,5 +1,5 @@
 import type { RunOptions, RunResult, RateInfo } from './types.ts';
-import { emptyTokens, RATE_LIMIT_RE } from './types.ts';
+import { emptyTokens, RATE_LIMIT_RE, OUTAGE_RE } from './types.ts';
 import { spawnJsonLines } from './spawn.ts';
 
 const bin = () => process.env.CLAUTO_CLAUDE_BIN ?? 'claude';
@@ -45,6 +45,7 @@ export async function runClaude(opts: RunOptions): Promise<RunResult> {
     rate: null,
     denials: [],
     rateLimited: false,
+    unavailable: false,
     error: null,
     killed: false,
   };
@@ -106,6 +107,7 @@ export async function runClaude(opts: RunOptions): Promise<RunResult> {
           if (!res.ok) {
             res.error = res.text || String(d.subtype ?? 'error');
             if (d.api_error_status === 429 || RATE_LIMIT_RE.test(res.error)) res.rateLimited = true;
+            else if (Number(d.api_error_status) >= 500 || OUTAGE_RE.test(res.error)) res.unavailable = true;
           }
           break;
         }
@@ -118,6 +120,8 @@ export async function runClaude(opts: RunOptions): Promise<RunResult> {
     res.ok = false;
     res.error = out.killed ? 'stopped' : out.stderrTail || out.nonJson.join('\n') || `claude exited with code ${out.code}`;
     if (RATE_LIMIT_RE.test(res.error)) res.rateLimited = true;
+    // A missing `claude` binary would fail every card the same way, so it waits like an outage.
+    else if (!out.killed && (OUTAGE_RE.test(res.error) || /\bENOENT\b|command not found/i.test(out.stderrTail))) res.unavailable = true;
   }
   return res;
 }

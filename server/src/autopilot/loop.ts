@@ -12,6 +12,16 @@ import { isRepo, dirtyFiles, ownPaths } from './git.ts';
 const IDLE_POLL_MS = 60_000;
 /** Long waits are re-checked against the clock this often: timers stall while the computer sleeps, reset times don't. */
 const CLOCK_CHECK_MS = 60_000;
+/** After an outage the first check comes this soon, then the wait doubles up to the probe interval. */
+const OUTAGE_FIRST_CHECK_MS = 60_000;
+
+/** Claude could not be reached; kept in meta so a restart keeps waiting instead of failing cards. */
+interface ProviderDown {
+  since: number;
+  error: string;
+  checks: number;
+  nextCheckAt: number;
+}
 
 /**
  * Single worker that takes the top card of *This week* (projects in priority
@@ -27,6 +37,7 @@ export class Autopilot {
   private pauseAfter = false;
   private abort: AbortController | null = null;
   private lastProbe = 0;
+  private checking = false;
   /** Waiting on a known reset time, so the return is announced once. */
   private awaitingReset = false;
   /** Project problems already notified about, so each is announced once. */
@@ -59,6 +70,9 @@ export class Autopilot {
 
   start() {
     this.pauseAfter = false;
+    // Starting again is a good moment to see whether Claude is back.
+    const down = this.down();
+    if (down) this.c.db.setMeta('providerDown', { ...down, nextCheckAt: Date.now() });
     this.c.db.setMeta('autopilotEnabled', true);
     this.set({ enabled: true, mode: this.busy ? 'working' : 'idle', reason: this.busy ? this.status.reason : 'starting' });
     this.wake();
@@ -276,6 +290,12 @@ export class Autopilot {
       this.c.notifier.send('limits', 'Weekly cap reached', `Claude is at ${fmtPct(st.week.usedPct)} of the week. Autopilot stops until ${until}.`);
       return capped();
     }
+    const down = this.down();
+    if (down) {
+      if (now >= down.nextCheckAt) void this.checkProvider();
+      const next = down.nextCheckAt > now ? `next check ${fmtWhen(down.nextCheckAt)}` : 'checking now';
+      return { reason: `Claude is unavailable (${down.error.slice(0, 80)}) · ${next}`, until: down.nextCheckAt };
+    }
     if (st.rateLimitedUntil) {
       this.awaitingReset = true;
       return { reason: `Claude usage limit hit, resets ${fmtWhen(st.rateLimitedUntil)}`, until: st.rateLimitedUntil };
@@ -305,10 +325,53 @@ export class Autopilot {
     const s = this.c.settings();
     if (Date.now() - this.lastProbe < s.probeIntervalMin * 60_000 * 0.9 || this.busy) return;
     this.lastProbe = Date.now();
-    const rung = s.ladder[0];
+    const r = await this.probeRun();
+    if (r && r.result.ok && !r.result.rateLimited) {
+      this.c.db.setMeta('limitHitUnknown', null);
+      this.c.usage.clearRateLimited();
+      this.c.notifier.send('limits', 'Usage limit reset', 'Claude is available again.');
+      this.wake(1000);
+    }
+  }
+
+  private down(): ProviderDown | null {
+    return this.c.db.getMeta<ProviderDown | null>('providerDown', null);
+  }
+
+  /** Remember that Claude is unreachable and when to check again, backing off each time it still is. */
+  private markDown(error: string | null) {
+    const prev = this.down();
+    const checks = prev ? prev.checks + 1 : 0;
+    const wait = Math.min(OUTAGE_FIRST_CHECK_MS * 2 ** checks, this.c.settings().probeIntervalMin * 60_000);
+    const now = Date.now();
+    const text = (error ?? 'no response').replace(/\s+/g, ' ').trim();
+    this.c.db.setMeta('providerDown', { since: prev?.since ?? now, error: text, checks, nextCheckAt: now + wait });
+    if (!prev) this.c.notifier.send('errors', 'Claude is unavailable', `Autopilot pauses without blocking cards and checks again every few minutes. ${text}`);
+  }
+
+  /** Cheapest possible run, only to learn whether Claude answers again after an outage. */
+  private async checkProvider() {
+    if (this.checking || this.busy) return;
+    this.checking = true;
+    let r;
+    try {
+      r = await this.probeRun();
+    } finally {
+      this.checking = false;
+    }
+    if (!r) return;
+    if (r.result.unavailable) return this.markDown(r.result.error);
+    // Any other answer, even a usage limit, means Claude is reachable; the usual limit checks take it from here.
+    this.c.db.setMeta('providerDown', null);
+    this.c.notifier.send('info', 'Claude is back', 'Autopilot continues.');
+    this.wake(1000);
+  }
+
+  private async probeRun() {
+    const rung = this.c.settings().ladder[0];
     const cwd = dataDir();
-    if (!existsSync(cwd)) return;
-    const r = await this.c.runner.run({
+    if (!existsSync(cwd)) return null;
+    return this.c.runner.run({
       kind: 'probe',
       projectId: null,
       taskId: null,
@@ -319,12 +382,6 @@ export class Autopilot {
       estimate: null,
       features: null,
     });
-    if (r.result.ok && !r.result.rateLimited) {
-      this.c.db.setMeta('limitHitUnknown', null);
-      this.c.usage.clearRateLimited();
-      this.c.notifier.send('limits', 'Usage limit reset', 'Claude is available again.');
-      this.wake(1000);
-    }
   }
 
   private async runExclusive(fn: () => Promise<string>, resumed?: TaskRow) {
@@ -334,6 +391,7 @@ export class Autopilot {
     try {
       const outcome = await fn();
       const waiting = this.tasks.pending();
+      if (outcome === 'unavailable') this.markDown(this.tasks.unavailableError);
       if (outcome === 'rate-limited' && waiting) {
         if (!this.c.usage.state().rateLimitedUntil) this.c.db.setMeta('limitHitUnknown', Date.now());
         this.c.notifier.send('limits', 'Usage limit hit', 'Autopilot will continue this task after the limit resets.');

@@ -9,6 +9,7 @@
 //   [slow]         -> sleeps FAKE_SLOW_MS (default 4000) before finishing
 //   [error]        -> exits with an error result
 //   [ratelimit]    -> rejected rate limit event
+//   $FAKE_DOWN     -> while that file exists, every run (probes too) fails with a 529 overloaded error
 //   [split]        -> writes a.txt and b.txt and proposes two commits (one with a co-author line to strip)
 //   [own-file]     -> writes its work to <session>.txt instead of work.txt, so branches don't conflict
 //   [needs-input] also leaves partial work in partial.txt
@@ -41,6 +42,11 @@ if (counterFile) {
 out({ type: 'system', subtype: 'init', cwd: process.cwd(), session_id: session, model: val('--model'), permissionMode: val('--permission-mode') });
 
 const has = (m) => prompt.includes(m) || original.includes(m);
+
+if (process.env.FAKE_DOWN && existsSync(process.env.FAKE_DOWN)) {
+  out({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', session_id: session, total_cost_usd: 0, usage: {}, permission_denials: [], api_error_status: 529 });
+  process.exit(1);
+}
 
 if (has('[slow]')) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_SLOW_MS ?? 4000)));
 

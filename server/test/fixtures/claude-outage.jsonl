@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","cwd":"/tmp","session_id":"5b1c0f3e-0000-4000-8000-000000000529","model":"claude-sonnet-5-5"}
+{"type":"result","subtype":"success","is_error":true,"api_error_status":529,"result":"API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}","session_id":"5b1c0f3e-0000-4000-8000-000000000529","total_cost_usd":0,"usage":{},"permission_denials":[]}

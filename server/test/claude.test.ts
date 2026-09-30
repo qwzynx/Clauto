@@ -60,3 +60,19 @@ test('rate info conversion', () => {
   const r = parseClaudeRate({ status: 'rejected', unifiedWindows: { five_hour: { utilization: 1, resetsAt: 10 } } });
   assert.deepEqual([r.status, r.windowPct, r.windowResetsAt, r.weekPct], ['rejected', 100, 10000, null]);
 });
+
+test('an overloaded or unreachable Claude is an outage, not a failed task', async () => {
+  process.env.CLAUTO_CLAUDE_BIN = replay('claude-outage.jsonl').bin;
+  const down = await runClaude({ cwd: tmpdir(), prompt: 'x', model: 'haiku', effort: 'low' });
+  assert.deepEqual([down.ok, down.unavailable, down.rateLimited], [false, true, false]);
+  assert.equal(down.sessionId, '5b1c0f3e-0000-4000-8000-000000000529');
+
+  process.env.CLAUTO_CLAUDE_BIN = join(tmpdir(), 'no-such-claude-binary');
+  const missing = await runClaude({ cwd: tmpdir(), prompt: 'x', model: 'haiku', effort: 'low' });
+  assert.deepEqual([missing.ok, missing.unavailable], [false, true]);
+
+  // An ordinary failure stays a failure.
+  process.env.CLAUTO_CLAUDE_BIN = fileURLToPath(new URL('./fake-cli/fake-claude.mjs', import.meta.url));
+  const failed = await runClaude({ cwd: mkdtempSync(join(tmpdir(), 'clauto-cli-')), prompt: '[error] x', model: 'haiku', effort: 'low' });
+  assert.deepEqual([failed.ok, failed.unavailable, failed.rateLimited], [false, false, false]);
+});

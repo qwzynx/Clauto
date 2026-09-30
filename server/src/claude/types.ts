@@ -55,6 +55,8 @@ export interface RunResult {
   rate: RateInfo | null;
   denials: string[];
   rateLimited: boolean;
+  /** Claude could not be reached or answered with a server error: an outage, not a problem with the task. */
+  unavailable: boolean;
   error: string | null;
   killed: boolean;
 }
@@ -64,3 +66,7 @@ export function emptyTokens(): Tokens {
 }
 
 export const RATE_LIMIT_RE = /rate.?limit|usage limit|quota|RESOURCE_EXHAUSTED|\b429\b|limit reached|exhausted/i;
+
+/** Server errors and connection failures, as Claude Code reports them once its own retries are used up. */
+export const OUTAGE_RE =
+  /overloaded|API Error: (5\d\d|Connection error|Request timed out)|internal server error|service unavailable|bad gateway|gateway time-?out|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|fetch failed|socket hang up/i;

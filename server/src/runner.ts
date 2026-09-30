@@ -150,6 +150,7 @@ export class Runner {
         rate: null,
         denials: [],
         rateLimited: false,
+        unavailable: false,
         error: (err as Error).message,
         killed: false,
       };

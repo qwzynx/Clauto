@@ -1,6 +1,6 @@
 import { test, before, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, realpathSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, realpathSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -339,6 +339,45 @@ test('usage limit mid-task: remembers the reset, waits, then resumes the same se
   const calls = fakeCalls(f.log);
   assert.equal(calls.length, 2);
   assert.equal(calls[1].resume, calls[0].session);
+});
+
+test('Claude down: cards wait instead of being blocked, checks back off, then the task resumes', async () => {
+  const f = fixture(['First job', 'Second job']);
+  const downFile = join(f.base, 'down');
+  writeFileSync(downFile, '');
+  process.env.FAKE_DOWN = downFile;
+  try {
+    start(f);
+    await until(() => /unavailable/.test(f.inst.autopilot.status.reason), 10000, 'waiting on the outage');
+    assert.equal(f.inst.autopilot.status.mode, 'waiting');
+    const l = lanes(f.boardFile);
+    assert.deepEqual([l.Doing, l['This week'], l.Blocked], [['First job'], ['Second job'], []]);
+    const task = f.db.sql.prepare('SELECT attempts, state FROM tasks').get() as { attempts: number; state: string };
+    assert.equal(task.attempts, 0, 'the outage did not use up an attempt');
+    type Down = { checks: number; nextCheckAt: number } | null;
+    const down = () => f.db.getMeta<Down>('providerDown', null);
+    assert.ok(down()!.nextCheckAt > Date.now() + 50_000, 'first check about a minute out');
+
+    // A check while still down backs off further.
+    f.db.setMeta('providerDown', { ...down(), nextCheckAt: Date.now() });
+    f.inst.autopilot.wake();
+    await until(() => down()?.checks === 1, 10000, 'second check');
+    assert.ok(down()!.nextCheckAt > Date.now() + 110_000, 'wait doubled');
+
+    // Claude comes back.
+    unlinkSync(downFile);
+    f.db.setMeta('providerDown', { ...down(), nextCheckAt: Date.now() });
+    f.inst.autopilot.wake();
+    await until(() => lanes(f.boardFile).Testing.length === 2, 20000, 'both cards done after recovery');
+    assert.equal(down(), null);
+    stop(f);
+    const calls = fakeCalls(f.log).filter((c) => c.prompt !== 'Reply with just: ok');
+    // The first card resumed its own session; nothing ran twice from scratch.
+    assert.equal(calls.filter((c) => !c.resume && c.prompt.startsWith('First job')).length, 1);
+    assert.ok(calls.some((c) => c.resume === calls[0].session));
+  } finally {
+    delete process.env.FAKE_DOWN;
+  }
 });
 
 test('a card the user moves back to This week is logged and runs as a new round', async () => {
