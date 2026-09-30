@@ -38,6 +38,24 @@
   let confirmDelete = $state(false);
   let reviewing = $state(false);
   let browsing = $state<'dir' | 'kanbanPath' | null>(null);
+
+  // Open the device's own file dialog; fall back to the in-app browser when the server can't show one
+  // (e.g. Clauto is opened from a phone, or the server has no display).
+  async function browse(field: 'dir' | 'kanbanPath') {
+    const title = field === 'dir' ? 'Choose the project folder' : 'Choose the Kanban board file';
+    try {
+      const r = await api.post<{ path?: string; cancelled?: boolean; unsupported?: boolean }>('/api/pick-path', {
+        kind: field === 'dir' ? 'dir' : 'file',
+        title,
+        start: form[field],
+      });
+      if (r.path) form[field] = r.path;
+      if (r.path || r.cancelled) return;
+    } catch {
+      // fall through to the in-app browser
+    }
+    browsing = field;
+  }
   const project = $derived(id === null ? undefined : app.state?.projects.find((p) => p.id === id));
   const ready = $derived(app.state?.boards.find((b) => b.projectId === id)?.ready ?? 0);
 
@@ -138,7 +156,7 @@
           <span class="block text-[13px] text-ink-3">Absolute path to the git repository. The AI works only here.</span>
           <div class="mt-1.5 flex gap-2">
             <input class="input mono flex-1" bind:value={form.dir} placeholder="/home/you/code/my-app" required spellcheck="false" />
-            <button type="button" class="btn" onclick={() => (browsing = 'dir')}><Icon name="folder" size={16} /> Browse</button>
+            <button type="button" class="btn" onclick={() => browse('dir')}><Icon name="folder" size={16} /> Browse</button>
           </div>
         </label>
         <label class="block">
@@ -146,7 +164,7 @@
           <span class="block text-[13px] text-ink-3">The Obsidian Kanban .md file, or the folder it's in. Clauto reads and writes only this file in your vault.</span>
           <div class="mt-1.5 flex gap-2">
             <input class="input mono flex-1" bind:value={form.kanbanPath} placeholder="/home/you/Vault/Projects/My app/Board.md" required spellcheck="false" />
-            <button type="button" class="btn" onclick={() => (browsing = 'kanbanPath')}><Icon name="folder" size={16} /> Browse</button>
+            <button type="button" class="btn" onclick={() => browse('kanbanPath')}><Icon name="folder" size={16} /> Browse</button>
           </div>
         </label>
       </div>

@@ -8,6 +8,7 @@ import { join, resolve, dirname, isAbsolute, parse } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Db, DEFAULT_PROJECT, dataDir } from './db.ts';
 import { Auth, COOKIE, isTrustedAddress } from './auth.ts';
+import { pickPath } from './pick.ts';
 import { PathGuard, resolveBoardFile, isDir } from './paths.ts';
 import { BoardStore } from './kanban/board.ts';
 import { BoardWatcher } from './kanban/watcher.ts';
@@ -350,6 +351,15 @@ export function createApp(opts: { db?: Db } = {}) {
         : db.sql.prepare('SELECT e.*, p.config AS pconfig FROM board_events e LEFT JOIN projects p ON p.id = e.project_id ORDER BY e.id DESC LIMIT ?').all(limit)
     ) as Record<string, any>[];
     return c.json(rows.map(toEvent));
+  });
+
+  // the OS's own file/folder dialog, shown on the machine running Clauto (so only for requests from it)
+  app.post('/api/pick-path', async (c) => {
+    const addr = (remoteAddr(c) ?? '').replace(/^::ffff:/, '');
+    if (addr !== '::1' && !addr.startsWith('127.')) return c.json({ unsupported: true });
+    const body = (await c.req.json().catch(() => ({}))) as { kind?: string; start?: string; title?: string };
+    const start = (body.start ?? '').trim().replace(/^~(?=[\\/]|$)/, homedir());
+    return c.json(await pickPath(body.kind === 'file' ? 'file' : 'dir', body.title || 'Choose a folder', isAbsolute(start) ? start : '', homedir()));
   });
 
   // folder browser for the path pickers in project settings
