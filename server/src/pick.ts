@@ -69,7 +69,9 @@ function commandFor(kind: PickKind, title: string, start: string): { cmd: string
     const args = ['--file-selection', '--title', title, '--filename', dir];
     if (kind === 'dir') args.push('--directory');
     else args.push('--file-filter', 'Markdown | *.md', '--file-filter', 'All files | *');
-    return { cmd: 'zenity', args };
+    // GTK hands the dialog to the desktop portal, which refuses a caller running as a background
+    // service (zenity then exits at once as if cancelled), so draw GTK's own dialog instead.
+    return { cmd: 'zenity', args, env: { ...process.env, GDK_DEBUG: 'no-portals', GTK_USE_PORTAL: '0' } };
   }
   if (which('kdialog')) {
     const args = kind === 'dir' ? ['--title', title, '--getexistingdirectory', dir] : ['--title', title, '--getopenfilename', dir, '*.md|Markdown'];
