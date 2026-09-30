@@ -2,6 +2,7 @@
 
 export type PresetId = 'low' | 'balanced' | 'max';
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 export const LANES = ['Icebox', 'Backlog', 'This week', 'Doing', 'Blocked', 'Testing', 'Done'] as const;
 export type LaneName = (typeof LANES)[number];
@@ -61,6 +62,8 @@ export interface Settings {
     errors: boolean;
   };
   ladder: Rung[];
+  /** Model and effort for the runs that fill a project's Icebox with ideas. */
+  ideas: Rung;
   /** Appended (never prepended) to prompts sent in the Low region of the dial. */
   economyNote: string;
   probeIntervalMin: number;

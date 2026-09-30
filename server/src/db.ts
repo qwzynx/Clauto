@@ -89,6 +89,7 @@ export const DEFAULT_SETTINGS: Settings = {
     { model: 'opus', effort: 'xhigh' },
     { model: 'opus', effort: 'max' },
   ],
+  ideas: { model: 'sonnet', effort: 'medium' },
   economyNote:
     'Work economically: read only the files you need, avoid re-reading files, skip optional exploration, and keep your final reply short.',
   probeIntervalMin: 12,
@@ -166,6 +167,7 @@ export class Db {
       activeHours: { ...DEFAULT_SETTINGS.activeHours, ...stored.activeHours },
       notifications: { ...DEFAULT_SETTINGS.notifications, ...stored.notifications },
       ladder: stored.ladder?.length ? stored.ladder : DEFAULT_SETTINGS.ladder,
+      ideas: { ...DEFAULT_SETTINGS.ideas, ...stored.ideas },
     };
   }
 

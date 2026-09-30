@@ -20,8 +20,12 @@
   let saving = $state(false);
   let notifPerm = $state(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported');
 
+  let models = $state<string[]>([]);
+  const ideaModels = $derived([...new Set([...s.ladder.map((r) => r.model), ...models])]);
+
   onMount(() => {
     api.get<typeof system>('/system').then((r) => (system = r)).catch(() => {});
+    api.get<string[]>('/models').then((m) => (models = m)).catch(() => {});
   });
 
   const saved = $derived(JSON.stringify(app.state!.settings));
@@ -154,6 +158,22 @@
       <LimitSlider bind:value={s.windowBudgetPct} label="Budget per 5-hour window" hint="Autopilot waits for the next window once this much is used." current={current('window')} />
       <LimitSlider bind:value={s.weeklyCapPct} label="Weekly cap" hint="Reaching it stops autopilot until you change these limits." current={current('week')} />
       <Toggle bind:checked={s.resumeOnWeeklyReset} label="Resume automatically after the weekly reset" hint="Off: a reached cap waits for you." />
+    </div>
+  </section>
+
+  <section class="card p-5">
+    <h2 class="font-semibold">Icebox ideas</h2>
+    <p class="mt-1 text-[13px] text-ink-3">Before a card starts, autopilot tops each project's Icebox up to 5 ideas of its own. These runs always use this model and effort.</p>
+    <label class="mt-3 block">
+      <span class="text-sm font-medium">Model</span>
+      <input class="input mono mt-1.5 h-9" list="idea-models" bind:value={s.ideas.model} aria-label="Model for Icebox ideas" />
+      <datalist id="idea-models">{#each ideaModels as m}<option value={m}></option>{/each}</datalist>
+    </label>
+    <div class="mt-3">
+      <span class="text-sm font-medium">Effort</span>
+      <div class="mt-1.5 flex flex-wrap gap-1.5">
+        {#each EFFORTS as e}<button type="button" class="chip" aria-pressed={s.ideas.effort === e} onclick={() => (s.ideas.effort = e)}>{e}</button>{/each}
+      </div>
     </div>
   </section>
 

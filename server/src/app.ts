@@ -34,6 +34,7 @@ import type {
   ProjectConfig,
   Settings,
 } from '../../shared/types.ts';
+import { EFFORTS } from '../../shared/types.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const USAGE_POLL_MS = 5 * 60_000;
@@ -229,6 +230,8 @@ export function createApp(opts: { db?: Db } = {}) {
     next.apiWindowUsd = clamp(Number(next.apiWindowUsd) || prev.apiWindowUsd, 0.1, 100_000);
     next.apiWeekUsd = clamp(Number(next.apiWeekUsd) || prev.apiWeekUsd, 0.1, 100_000);
     if (!Array.isArray(next.ladder) || !next.ladder.length) next.ladder = prev.ladder;
+    const ideaModel = typeof next.ideas?.model === 'string' ? next.ideas.model.trim() : '';
+    next.ideas = ideaModel && EFFORTS.includes(next.ideas.effort) ? { model: ideaModel, effort: next.ideas.effort } : prev.ideas;
     let bootMsg: string | null = null;
     if (next.startOnBoot !== prev.startOnBoot) {
       try {

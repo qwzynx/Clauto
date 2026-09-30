@@ -523,19 +523,26 @@ test('before a card starts, the Icebox is topped up to exactly 5 of the AI\'s ow
   assert.equal(after.Backlog.length, 1);
 });
 
-test('ideas run on a cheap model even when the card runs on Opus', async () => {
+test('ideas run on the model and effort chosen in Settings, not the card\'s', async () => {
   const f = fixture(['Expensive card']);
   addProject(f, { model: 'opus', effort: 'max' });
   // An Opus/max estimate would otherwise not fit the default 5-hour budget.
   f.db.saveSettings({ ...f.db.getSettings(), windowBudgetPct: 100 });
+  assert.deepEqual(f.db.getSettings().ideas, { model: 'sonnet', effort: 'medium' });
+  const put = (body: unknown) =>
+    f.inst.app.request('/api/settings', { method: 'PUT', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }, { incoming: { socket: { remoteAddress: '127.0.0.1' } } });
+  assert.equal((await put({ ideas: { model: 'haiku', effort: 'high' } })).status, 200);
+  // A bad pick keeps the previous one.
+  await put({ ideas: { model: '', effort: 'huge' } });
+  assert.deepEqual(f.db.getSettings().ideas, { model: 'haiku', effort: 'high' });
   start(f);
   await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'card done');
   stop(f);
   const flags = (c: { args: string[] }) => [c.args[c.args.indexOf('--model') + 1], c.args[c.args.indexOf('--effort') + 1]];
-  assert.deepEqual(flags(ideaCalls(f.log)[0]), ['sonnet', 'medium']);
+  assert.deepEqual(flags(ideaCalls(f.log)[0]), ['haiku', 'high']);
   assert.deepEqual(flags(fakeCalls(f.log)[0]), ['opus', 'max']);
   const run = f.db.sql.prepare("SELECT model, effort FROM runs WHERE kind = 'ideas'").get() as { model: string; effort: string };
-  assert.deepEqual([run.model, run.effort], ['sonnet', 'medium']);
+  assert.deepEqual([run.model, run.effort], ['haiku', 'high']);
 });
 
 test('a run that returns no usable ideas doesn\'t hold up the card', async () => {

@@ -1,4 +1,4 @@
-import type { Choice, Effort, Project } from '../../../shared/types.ts';
+import type { Choice, Project, Rung } from '../../../shared/types.ts';
 import type { Ctx, Outcome, TaskRunner } from './task.ts';
 import { stamp, tryJson } from './task.ts';
 import { features } from '../usage/estimator.ts';
@@ -13,16 +13,9 @@ export const IDEA_TOOLS = ['Read', 'Glob', 'Grep', 'Bash(git log:*)', 'Bash(ls:*
 /** Titles of cards already on the board that go into the prompt, so ideas aren't repeated. */
 const MAX_TAKEN = 200;
 
-/** Brainstorming doesn't need the top models: ideas run on Haiku or Sonnet, at medium effort at most. */
-const CHEAP_MODEL_RE = /haiku|sonnet/i;
-const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-const MAX_IDEA_EFFORT: Effort = 'medium';
-
-/** The card's model choice, brought down to a cheap model for the idea run. */
-export function ideaChoice(c: Choice): Choice {
-  const model = CHEAP_MODEL_RE.test(c.model) ? c.model : 'sonnet';
-  const effort = EFFORTS.indexOf(c.effort) > EFFORTS.indexOf(MAX_IDEA_EFFORT) ? MAX_IDEA_EFFORT : c.effort;
-  return { ...c, model, effort };
+/** Idea runs use the model and effort picked in Settings, never the dial or a project's pinned model. */
+export function ideaChoice(r: Rung): Choice {
+  return { model: r.model, effort: r.effort, appendNote: '', complexity: 0, preset: 'balanced' };
 }
 
 export function ideasSchema(n: number) {
@@ -119,10 +112,10 @@ export class IdeaKeeper {
   }
 
   /** Ask the AI for the missing ideas and add them to the bottom of the Icebox. */
-  async fill(p: Project, file: string, cardChoice: Choice, signal: AbortSignal): Promise<Outcome> {
+  async fill(p: Project, file: string, signal: AbortSignal): Promise<Outcome> {
     const n = this.missing(p, file);
     if (!n) return 'finished';
-    const choice = ideaChoice(cardChoice);
+    const choice = ideaChoice(this.c.settings().ideas);
     const taken = this.titles(file);
     const prompt = ideasPrompt(n, taken);
     const feats = features(prompt, choice, 'prompt', p.id);

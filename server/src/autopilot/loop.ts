@@ -248,7 +248,7 @@ export class Autopilot {
         const step = `adding ideas to the ${IDEA_LANE}`;
         this.set({ mode: 'working', reason: step, current: { taskId: 0, projectId: p.id, title: `${p.name} ${IDEA_LANE}`, step, startedAt: Date.now() } });
         return this.runExclusive(async () => {
-          const outcome = await this.ideas.fill(p, file, choice, this.abort!.signal);
+          const outcome = await this.ideas.fill(p, file, this.abort!.signal);
           if (outcome === 'finished' || outcome === 'blocked') this.ideasTried.add(p.id);
           return outcome;
         });
