@@ -79,9 +79,18 @@ function webBuiltAtHead(): boolean {
   }
 }
 
+/**
+ * Environment for npm: the npm next to this node first. The installer may have put a private Node in
+ * .runtime/node, which isn't on PATH when Clauto starts from the app launcher or the service.
+ */
+export function npmEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+  return { ...env, [key]: [dirname(process.execPath), env[key]].filter(Boolean).join(delimiter) };
+}
+
 function buildWeb() {
   say('Building the web UI…');
-  const r = crossSpawn.sync('npm', ['run', 'build', '--silent'], { cwd: repoRoot(), stdio: 'inherit' });
+  const r = crossSpawn.sync('npm', ['run', 'build', '--silent'], { cwd: repoRoot(), stdio: 'inherit', env: npmEnv() });
   if (r.status !== 0) throw new Error('web build failed (run `npm install` first?)');
   markBuilt();
 }
@@ -460,7 +469,7 @@ export async function update(port: number): Promise<void> {
   const run = (cmd: string, args: string[]) => {
     say(`$ ${cmd} ${args.join(' ')}`);
     // cross-spawn: npm is npm.cmd on Windows
-    const r = crossSpawn.sync(cmd, args, { cwd: root, stdio: 'inherit' });
+    const r = crossSpawn.sync(cmd, args, { cwd: root, stdio: 'inherit', env: npmEnv() });
     if (r.status !== 0) throw new Error(`${cmd} ${args.join(' ')} failed`);
   };
   const before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();

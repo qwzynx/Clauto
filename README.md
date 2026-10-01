@@ -13,26 +13,34 @@ Everything runs locally: one Node process, one SQLite file, and the `claude` CLI
 - `claude` (Claude Code) on your `PATH`, already logged in
 - git
 
+Only git has to be there beforehand (`winget install Git.Git` on Windows, `xcode-select --install` on macOS, your package manager on Linux). If Node or Claude Code is missing, the installer offers to install it for you.
+
 ## Install
+
+One command:
 
 **Linux and macOS**
 
 ```sh
-git clone https://github.com/qwzynx/Clauto.git && cd Clauto
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/qwzynx/Clauto/main/install.sh | bash
 ```
 
 **Windows** (PowerShell or Command Prompt)
 
 ```bat
-git clone https://github.com/qwzynx/Clauto.git && cd Clauto
-install.cmd
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/qwzynx/Clauto/main/install.ps1 | iex"
 ```
 
-No Node yet? `brew install node` on macOS, `winget install OpenJS.NodeJS.LTS` on Windows. The installer tells you what's missing.
+This clones Clauto into `~/.clauto` (Windows: `%LOCALAPPDATA%\Programs\Clauto`; set `CLAUTO_DIR` to choose another folder) and runs the installer from there. Running it again updates that copy.
+
+If you already have a checkout, run `./install.sh` (Linux, macOS) or `install.cmd` (Windows, or double-click it) in it instead.
 
 That's it. The installer:
-- checks Node, installs dependencies and builds the UI
+- checks for git, and stops with how to install it if it's missing (it never installs git itself)
+- asks before installing anything else, and installs nothing if you say no (Enter means no; pass `--yes` to agree up front):
+  - **Node.js**: only offered if there's no Node ≥ 24.12 already. It downloads the official build from nodejs.org, checks its checksum and unpacks it into `.runtime/node` in the checkout, so no admin rights are needed and your system Node stays as it is. The `clauto` command and the service use it from there.
+  - **Claude Code**: with its official installer. Run `claude` once afterwards to log in.
+- installs dependencies and builds the UI
 - adds a `clauto` command in `~/.local/bin` (on Windows it also puts that folder on your `PATH`)
 - adds **Clauto** to your app launcher: the app menu on Linux, `~/Applications` (Spotlight, Launchpad) on macOS, the Start menu on Windows
 - sets up a background service, so Clauto runs 24/7, restarts if it crashes or its server code changes (after the running task finishes) and starts when you log in:
@@ -46,7 +54,7 @@ That's it. The installer:
 - asks for a PIN for phones on your LAN (and on Linux, whether to start on boot)
 - opens the app
 
-Flags: `--boot` / `--no-boot` skip the start-on-boot question (Linux), `--no-service` starts Clauto only on demand, and `--port 4711` picks the port. Pass them to `install.cmd` the same way on Windows.
+Flags: `--boot` / `--no-boot` skip the start-on-boot question (Linux), `--no-service` starts Clauto only on demand, `--port 4711` picks the port, and `--yes` installs a missing Node or Claude Code without asking. Pass them to `install.cmd` the same way on Windows, or to the one-liner with `curl … | bash -s -- --no-service`.
 
 ## Everyday use
 

@@ -7,4 +7,9 @@ while [ -L "$self" ]; do
   case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
 done
 here=$(cd "$(dirname "$self")" && pwd)
+# the Node the installer downloaded, when the system had none new enough
+if [ -x "$here/../.runtime/node/bin/node" ]; then
+  PATH="$here/../.runtime/node/bin:$PATH"
+  export PATH
+fi
 exec node "$here/../server/src/cli.ts" "$@"
