@@ -5,6 +5,7 @@
   import StatusDot, { type Tone } from '../../ui/StatusDot.svelte';
   import Spinner from '../../ui/Spinner.svelte';
   import Icon from '../Icon.svelte';
+  import AutopilotDial from '../AutopilotDial.svelte';
   import LaneTable from './LaneTable.svelte';
   import ShipDialog from '../ShipDialog.svelte';
   import { app } from '../../lib/store.svelte.ts';
@@ -73,64 +74,69 @@
     {/snippet}
   </PanelHeader>
 
-  <div class="head">
-    <div class="title">
-      <StatusDot tone={TONE[ap.mode]} size="lg" ping={ap.mode} label="Autopilot {headline}" />
-      {#key headline}<span class="headline xfade">{headline}</span>{/key}
-      {#if nextCheck}<span class="next tabular">{nextCheck}</span>{/if}
-    </div>
-    <div class="ctl">
-      {#if !ap.enabled}
-        <button
-          bind:this={primary}
-          type="button"
-          class="btn btn-primary btn-sm"
-          disabled={enabled.length === 0}
-          aria-busy={pending.autopilot === 'start' || undefined}
-          onclick={() => autopilot('start')}
-        >
-          {#if pending.autopilot === 'start'}<Spinner size={16} />{:else}<Icon name="play" size={14} fill />{/if}
-          {ap.mode === 'paused' ? 'Resume' : 'Start autopilot'}
-        </button>
-      {:else}
-        <button bind:this={primary} type="button" class="btn btn-secondary btn-sm" aria-busy={pending.autopilot === 'pause' || undefined} onclick={() => autopilot('pause')}>
-          {#if pending.autopilot === 'pause'}<Spinner size={16} />{:else}<Icon name="pause" size={14} />{/if} Pause
-        </button>
+  <div class="az-top">
+    <div class="az-main">
+      <div class="head">
+        <div class="title">
+          <StatusDot tone={TONE[ap.mode]} size="lg" ping={ap.mode} label="Autopilot {headline}" />
+          {#key headline}<span class="headline xfade">{headline}</span>{/key}
+          {#if nextCheck}<span class="next tabular">{nextCheck}</span>{/if}
+        </div>
+        <div class="ctl">
+          {#if !ap.enabled}
+            <button
+              bind:this={primary}
+              type="button"
+              class="btn btn-primary btn-sm"
+              disabled={enabled.length === 0}
+              aria-busy={pending.autopilot === 'start' || undefined}
+              onclick={() => autopilot('start')}
+            >
+              {#if pending.autopilot === 'start'}<Spinner size={16} />{:else}<Icon name="play" size={14} fill />{/if}
+              {ap.mode === 'paused' ? 'Resume' : 'Start autopilot'}
+            </button>
+          {:else}
+            <button bind:this={primary} type="button" class="btn btn-secondary btn-sm" aria-busy={pending.autopilot === 'pause' || undefined} onclick={() => autopilot('pause')}>
+              {#if pending.autopilot === 'pause'}<Spinner size={16} />{:else}<Icon name="pause" size={14} />{/if} Pause
+            </button>
+          {/if}
+          {#if stoppable && !confirming}
+            <button type="button" class="btn btn-danger btn-sm" use:tooltip={working ? 'Kill the running task now' : 'Give up on the paused task'} onclick={ask}><Icon name="stop" size={13} /> Stop now</button>
+          {/if}
+        </div>
+      </div>
+      {#if enabled.length === 0 && s.projects.length > 0}
+        <p class="hint"><a href="#/projects" class="link">Enable a project</a> to start.</p>
       {/if}
-      {#if stoppable && !confirming}
-        <button type="button" class="btn btn-danger btn-sm" use:tooltip={working ? 'Kill the running task now' : 'Give up on the paused task'} onclick={ask}><Icon name="stop" size={13} /> Stop now</button>
+
+      {#if confirming}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Esc cancels the confirm) -->
+        <div class="confirm" role="alertdialog" aria-label="Stop the running task now?" tabindex="-1" onkeydown={(e) => e.key === 'Escape' && (e.stopPropagation(), cancel())}>
+          <p>Stop now? The card goes to Blocked.</p>
+          <div class="cbtns">
+            <button type="button" class="btn btn-danger-solid btn-sm" aria-busy={pending.autopilot === 'stop' || undefined} onclick={stopNow}>Stop now</button>
+            <button bind:this={cancelBtn} type="button" class="btn btn-ghost btn-sm" onclick={() => cancel()}>Cancel</button>
+          </div>
+        </div>
+      {/if}
+
+      {#if reason}<p class="reason">{reason}</p>{/if}
+
+      {#if current}
+        <div class="well task">
+          {#if working}<span class="scan" aria-hidden="true"><span class="bar"></span></span>{/if}
+          <div class="t-label step">
+            <span class="ellip">{currentProject?.name ?? 'Task'}</span>
+            <span aria-hidden="true">·</span>
+            {#key current.step}<span class="ellip xfade">{current.step}</span>{/key}
+          </div>
+          <div class="ttl clamp-2" title={current.title}>{current.title}</div>
+          <div class="tmeta tabular">{elapsed(current.startedAt, app.now)}</div>
+        </div>
       {/if}
     </div>
+    <div class="az-dial"><AutopilotDial size={140} /></div>
   </div>
-  {#if enabled.length === 0 && s.projects.length > 0}
-    <p class="hint"><a href="#/projects" class="link">Enable a project</a> to start.</p>
-  {/if}
-
-  {#if confirming}
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Esc cancels the confirm) -->
-    <div class="confirm" role="alertdialog" aria-label="Stop the running task now?" tabindex="-1" onkeydown={(e) => e.key === 'Escape' && (e.stopPropagation(), cancel())}>
-      <p>Stop now? The card goes to Blocked.</p>
-      <div class="cbtns">
-        <button type="button" class="btn btn-danger-solid btn-sm" aria-busy={pending.autopilot === 'stop' || undefined} onclick={stopNow}>Stop now</button>
-        <button bind:this={cancelBtn} type="button" class="btn btn-ghost btn-sm" onclick={() => cancel()}>Cancel</button>
-      </div>
-    </div>
-  {/if}
-
-  {#if reason}<p class="reason">{reason}</p>{/if}
-
-  {#if current}
-    <div class="well task">
-      {#if working}<span class="scan" aria-hidden="true"><span class="bar"></span></span>{/if}
-      <div class="t-label step">
-        <span class="ellip">{currentProject?.name ?? 'Task'}</span>
-        <span aria-hidden="true">·</span>
-        {#key current.step}<span class="ellip xfade">{current.step}</span>{/key}
-      </div>
-      <div class="ttl clamp-2" title={current.title}>{current.title}</div>
-      <div class="tmeta tabular">{elapsed(current.startedAt, app.now)}</div>
-    </div>
-  {/if}
 
   {#if shown.length}
     <div class="lanes"><LaneTable projects={shown} boards={s.boards} more={enabled.length - shown.length} onship={(p) => (shipFor = p)} /></div>
@@ -146,6 +152,27 @@
 <style>
   .az {
     min-width: 0;
+  }
+  .az-top {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .az-main {
+    flex: 1;
+    min-width: 0;
+  }
+  .az-dial {
+    display: flex;
+    flex-shrink: 0;
+    justify-content: center;
+  }
+  @media (min-width: 768px) {
+    .az-top {
+      flex-direction: row;
+      align-items: flex-start;
+      gap: 20px;
+    }
   }
   .plink {
     margin-right: 6px;

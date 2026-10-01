@@ -3,6 +3,7 @@
   import Icon from '../components/Icon.svelte';
   import Gauge from '../ui/Gauge.svelte';
   import StatusDot from '../ui/StatusDot.svelte';
+  import AutopilotDial from '../components/AutopilotDial.svelte';
   import { app } from '../lib/store.svelte.ts';
   import { autopilot, pending, refreshUsage } from '../lib/actions.ts';
   import { ago, clockTime, countdownShort } from '../lib/format.ts';
@@ -10,7 +11,7 @@
   import { shell } from '../lib/commands.svelte.ts';
   import { autopilotView, gauges, isOver } from './status.svelte.ts';
 
-  // The remote control: autopilot headline, reason and current task, Start / Pause / Stop now, both gauges.
+  // The remote control: autopilot headline, reason and current task, Start / Pause / Stop now, effort, both gauges.
   // Shown in the status popover (≥768) and the status sheet (phone).
   let { onclose }: { onclose: () => void } = $props();
 
@@ -137,6 +138,7 @@
       {#if enabledCount === 0 && !s?.autopilot.enabled}
         <p class="hint"><a class="link" href="#/projects/new" onclick={onclose}>Add a project</a> to start.</p>
       {/if}
+      <div class="effort"><AutopilotDial size={140} /></div>
     </section>
   {/if}
 
@@ -210,6 +212,11 @@
     font-size: 14px;
     line-height: 20px;
     font-weight: 550;
+  }
+  .effort {
+    display: flex;
+    justify-content: center;
+    margin-top: 14px;
   }
   .ctl {
     display: flex;

@@ -11,7 +11,22 @@
     sub = '',
     size = 220,
     labels = {},
-  }: { value: number; caption?: string; sub?: string; size?: number; labels?: Partial<Record<PresetId, string>> } = $props();
+    label = 'Usage level',
+    stepPresets = false,
+    onchange,
+  }: {
+    value: number;
+    caption?: string;
+    sub?: string;
+    size?: number;
+    labels?: Partial<Record<PresetId, string>>;
+    /** Accessible name of the slider. */
+    label?: string;
+    /** Arrow keys step from preset to preset instead of nudging the value. */
+    stepPresets?: boolean;
+    /** The user settled on a value: a drag ended, a key was pressed or a preset picked. */
+    onchange?: (value: number) => void;
+  } = $props();
 
   const PRESETS: { id: PresetId; label: string; at: number }[] = $derived([
     { id: 'low', label: labels.low ?? 'Low', at: 0.15 },
@@ -105,11 +120,14 @@
     flush();
     dragging = false;
     box = null;
+    onchange?.(value);
   }
   function key(e: KeyboardEvent) {
     const step = e.shiftKey ? 0.1 : 0.02;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') value = Math.min(1, +(value + step).toFixed(2));
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') value = Math.max(0, +(value - step).toFixed(2));
+    const dir = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0;
+    const at = PRESETS.findIndex((p) => p.id === preset);
+    if (dir && stepPresets) value = PRESETS[Math.min(PRESETS.length - 1, Math.max(0, at + dir))].at;
+    else if (dir) value = Math.min(1, Math.max(0, +(value + dir * step).toFixed(2)));
     else if (e.key === 'Home') value = 0;
     else if (e.key === 'End') value = 1;
     else if (e.key === '1') value = 0.15;
@@ -117,6 +135,7 @@
     else if (e.key === '3') value = 0.9;
     else return;
     e.preventDefault();
+    onchange?.(value);
   }
 
   $effect(() => () => cancelAnimationFrame(frame));
@@ -131,7 +150,7 @@
     class="touch-none overflow-visible outline-none {dragging ? 'cursor-grabbing' : 'cursor-grab'}"
     role="slider"
     tabindex="0"
-    aria-label="Usage level"
+    aria-label={label}
     aria-valuemin={0}
     aria-valuemax={100}
     aria-valuenow={Math.round(value * 100)}
@@ -184,7 +203,16 @@
   </svg>
 
   <div class="mt-1">
-    <Segmented size="sm" label="Usage presets" options={PRESETS.map((p) => [p.id, p.label] as const)} value={preset} onchange={(id) => (value = PRESETS.find((p) => p.id === id)!.at)} />
+    <Segmented
+      size="sm"
+      label="{label} presets"
+      options={PRESETS.map((p) => [p.id, p.label] as const)}
+      value={preset}
+      onchange={(id) => {
+        value = PRESETS.find((p) => p.id === id)!.at;
+        onchange?.(value);
+      }}
+    />
   </div>
 </div>
 

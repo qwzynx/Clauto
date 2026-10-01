@@ -28,13 +28,14 @@ import { apiKeyHint, setApiKey } from './billing.ts';
 import { setStartOnBoot, serviceInstalled, serviceInfo } from './service.ts';
 import type {
   AppState,
+  AutopilotEffort,
   BoardEvent,
   ManualOverride,
   Project,
   ProjectConfig,
   Settings,
 } from '../../shared/types.ts';
-import { EFFORTS } from '../../shared/types.ts';
+import { AUTOPILOT_EFFORTS, EFFORTS } from '../../shared/types.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const USAGE_POLL_MS = 5 * 60_000;
@@ -493,6 +494,13 @@ export function createApp(opts: { db?: Db } = {}) {
     else if (action === 'pause') autopilot.pause();
     else if (action === 'pause-after') autopilot.pauseAfterTask();
     else if (action === 'stop') await autopilot.stopNow();
+    return c.json(autopilot.status);
+  });
+
+  app.post('/api/autopilot/effort', async (c) => {
+    const { effort } = await c.req.json<{ effort: AutopilotEffort }>();
+    if (!AUTOPILOT_EFFORTS.includes(effort)) return c.json({ error: `unknown effort: ${effort}` }, 400);
+    autopilot.setEffort(effort);
     return c.json(autopilot.status);
   });
 

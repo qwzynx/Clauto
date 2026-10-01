@@ -178,7 +178,12 @@ export interface AutopilotStatus {
   reason: string;
   nextWakeAt: number | null;
   current: { taskId: number; projectId: number; title: string; step: string; startedAt: number } | null;
+  effort: AutopilotEffort;
 }
+
+/** How hard autopilot works: 'auto' follows each project's dial; 'fast' and 'thorough' lean every project cheaper or stronger, and each card's size still picks the model. */
+export type AutopilotEffort = 'fast' | 'auto' | 'thorough';
+export const AUTOPILOT_EFFORTS: AutopilotEffort[] = ['fast', 'auto', 'thorough'];
 
 export interface CardView {
   id: string | null;

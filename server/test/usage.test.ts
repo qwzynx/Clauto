@@ -8,6 +8,9 @@ import { UsageTracker, WINDOW_MS, WEEK_MS } from '../src/usage/limits.ts';
 import { Estimator, features, ridge, priorUnits, weight, mainModel } from '../src/usage/estimator.ts';
 import { autoRung, choose, complexity, isAuto, parseTag, pickRung, presetOf, tagOverride, PRESET_DIAL } from '../src/usage/presets.ts';
 import { inActiveHours, nextActiveStart, nextMidnight } from '../src/autopilot/hours.ts';
+import { Autopilot } from '../src/autopilot/loop.ts';
+import type { Ctx } from '../src/autopilot/task.ts';
+import type { Project } from '../../shared/types.ts';
 import { weekCapToday } from '../../shared/limits.ts';
 import { parseUsage } from '../src/claude/usage-api.ts';
 import type { RateInfo } from '../src/claude/types.ts';
@@ -375,4 +378,38 @@ test('subagents on other models count toward the run but not toward which model 
   assert.equal(est.resolve('opus'), 'opus');
   insertRun(db, pick('opus'), 0.5, 'opus', 'high', { 'claude-opus-5': 0.45, 'claude-haiku-4-5': 0.05 });
   assert.equal(est.resolve('opus'), 'claude-opus-5');
+});
+
+test('autopilot effort: Auto follows the project, Fast and Thorough lean every project while the card size still moves the pick', () => {
+  const db = tmpDb();
+  const ap = new Autopilot({ db, settings: () => DEFAULT_SETTINGS } as unknown as Ctx);
+  const ladder = DEFAULT_SETTINGS.ladder;
+  const rank = (c: { model: string; effort: string }) => ladder.findIndex((r) => r.model === c.model && r.effort === c.effort);
+  const project = (extra: Partial<Project> = {}) => ({ id: 1, dial: PRESET_DIAL.balanced, model: undefined, effort: undefined, ...extra }) as Project;
+  const small = 'Fix a typo in README.md';
+  const big = 'Refactor the whole sync engine end-to-end: redesign the storage layer, migrate the schema, and optimize performance across every module.';
+
+  assert.equal(ap.status.effort, 'auto');
+  const auto = ap.choiceFor(project(), small, null);
+  assert.deepEqual(auto, choose(DEFAULT_SETTINGS, PRESET_DIAL.balanced, small, { model: undefined, effort: undefined }, true));
+  // Auto keeps a project's own pin.
+  assert.deepEqual(ap.choiceFor(project({ model: 'opus', effort: 'high' }), small, null), { ...auto, model: 'opus', effort: 'high' });
+
+  ap.setEffort('fast');
+  const fast = ap.choiceFor(project(), small, null);
+  assert.equal(fast.preset, 'low');
+  assert.ok(rank(fast) < rank(auto));
+  assert.ok(rank(ap.choiceFor(project(), big, null)) > rank(fast), 'a big card still gets a stronger rung');
+  // The lean replaces the project's dial and pinned effort; a pinned model stays.
+  assert.equal(ap.choiceFor(project({ dial: PRESET_DIAL.max }), small, null).preset, 'low');
+  assert.deepEqual(ap.choiceFor(project({ model: 'opus', effort: 'max' }), small, null), { ...fast, model: 'opus' });
+
+  ap.setEffort('thorough');
+  const thorough = ap.choiceFor(project(), small, null);
+  assert.equal(thorough.preset, 'max');
+  assert.ok(rank(thorough) > rank(auto));
+
+  // A card's tag still wins, and the setting survives a restart.
+  assert.deepEqual(ap.choiceFor(project(), small, { model: 'haiku', effort: 'low' }), { ...thorough, model: 'haiku', effort: 'low' });
+  assert.equal(new Autopilot({ db, settings: () => DEFAULT_SETTINGS } as unknown as Ctx).status.effort, 'thorough');
 });

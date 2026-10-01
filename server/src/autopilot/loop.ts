@@ -1,10 +1,10 @@
-import type { AutopilotStatus, Choice, Project } from '../../../shared/types.ts';
+import { AUTOPILOT_EFFORTS, type AutopilotEffort, type AutopilotStatus, type Choice, type Project } from '../../../shared/types.ts';
 import type { Ctx, Outcome, TaskRow } from './task.ts';
 import { TaskRunner, taskPrompt, fmtPct } from './task.ts';
 import { IdeaKeeper, IDEA_LANE } from './ideas.ts';
 import { inActiveHours, nextActiveStart, nextMidnight } from './hours.ts';
 import { WEEKDAYS, weekCapToday, weekdayIndex } from '../../../shared/limits.ts';
-import { choose, complexity, isAuto, tagOverride, type Tag } from '../usage/presets.ts';
+import { choose, complexity, isAuto, tagOverride, PRESET_DIAL, type Tag } from '../usage/presets.ts';
 import { features } from '../usage/estimator.ts';
 import { resolveBoardFile, isDir } from '../paths.ts';
 import { dataDir } from '../db.ts';
@@ -20,6 +20,8 @@ const CLOCK_CHECK_MS = 60_000;
 const OUTAGE_FIRST_CHECK_MS = 60_000;
 /** Without Claude's usage report, limits older than this are checked with a prompt before work starts. */
 const USAGE_FRESH_MS = 5 * 60_000;
+/** Where Fast and Thorough set every project's dial. */
+const EFFORT_DIAL = { fast: PRESET_DIAL.low, thorough: PRESET_DIAL.max };
 
 /** Claude could not be reached; kept in meta so a restart keeps waiting instead of failing cards. */
 interface ProviderDown {
@@ -65,7 +67,9 @@ export class Autopilot {
     const enabled = ctx.db.getMeta<boolean>('autopilotEnabled', false);
     this.paused = !enabled && ctx.db.getMeta<boolean>('autopilotPaused', false);
     const mode = enabled ? 'idle' : this.paused ? 'paused' : 'off';
-    this.status = { enabled, mode, reason: enabled ? 'starting' : this.paused ? 'paused' : 'stopped', nextWakeAt: null, current: null };
+    const saved = ctx.db.getMeta<AutopilotEffort>('autopilotEffort', 'auto');
+    const effort = AUTOPILOT_EFFORTS.includes(saved) ? saved : 'auto';
+    this.status = { enabled, mode, reason: enabled ? 'starting' : this.paused ? 'paused' : 'stopped', nextWakeAt: null, current: null, effort };
     this.tasks.onStep = (t, step) => {
       this.set({
         mode: this.status.enabled ? 'working' : this.paused ? 'paused' : 'pausing',
@@ -156,6 +160,12 @@ export class Autopilot {
     } else {
       this.set({ mode: 'off', reason: task ? 'an interrupted task will resume when autopilot starts' : 'stopped', nextWakeAt: null, current: null });
     }
+  }
+
+  /** Applies from the next card on; a running task keeps the model it started with. */
+  setEffort(effort: AutopilotEffort) {
+    this.c.db.setMeta('autopilotEffort', effort);
+    this.set({ effort });
   }
 
   hold(projectId: number) {
@@ -337,14 +347,19 @@ export class Autopilot {
     }
   }
 
-  /** A card's tag wins over the project's pinned model, which wins over the dial. */
+  /**
+   * A card's tag wins over the project's pinned model, which wins over the dial.
+   * Fast and Thorough replace the project's dial (and its pinned effort) with a lean that the card's size still moves.
+   */
   choiceFor(p: Project, prompt: string, tag: Tag | null): Choice {
     const settings = this.c.settings();
-    const auto = isAuto(p.dial);
+    const effort = this.status.effort;
+    const dial = effort === 'auto' ? p.dial : EFFORT_DIAL[effort];
+    const auto = effort !== 'auto' || isAuto(p.dial);
     const manual = tag
-      ? tagOverride(settings.ladder, tag, p.dial, complexity(prompt), auto)
-      : { model: p.model || undefined, effort: p.effort };
-    return choose(settings, p.dial, prompt, manual, auto);
+      ? tagOverride(settings.ladder, tag, dial, complexity(prompt), auto)
+      : { model: p.model || undefined, effort: effort === 'auto' ? p.effort : undefined };
+    return choose(settings, dial, prompt, manual, auto);
   }
 
   /**
