@@ -8,13 +8,15 @@ import type { AutopilotMode } from '../../../shared/types.ts';
 export interface AutopilotView {
   mode: AutopilotMode;
   tone: Tone;
-  /** "Autopilot off", "Idle", "Waiting", "Working", "Finishing up" */
+  /** "Autopilot off", "Idle", "Waiting", "Working", "Finishing up", "Paused" */
   headline: string;
   /** Phone pill word: "Off", "Idle", … */
   short: string;
   /** "next 4m 08s" / "46m 58s" / "4m 34s" or null */
   time: string | null;
   working: boolean;
+  /** A task is running, or paused and waiting: Stop now can block it. */
+  stoppable: boolean;
   reason: string;
 }
 
@@ -24,6 +26,7 @@ const LOOK: Record<AutopilotMode, { tone: Tone; headline: string; short: string 
   waiting: { tone: 'waiting', headline: 'Waiting', short: 'Waiting' },
   working: { tone: 'working', headline: 'Working', short: 'Working' },
   pausing: { tone: 'pausing', headline: 'Finishing up', short: 'Finishing' },
+  paused: { tone: 'warning', headline: 'Paused', short: 'Paused' },
 };
 
 export function autopilotView(): AutopilotView | null {
@@ -36,7 +39,8 @@ export function autopilotView(): AutopilotView | null {
   if (working && a.current) time = elapsed(a.current.startedAt, app.now);
   else if (a.mode === 'idle' && a.nextWakeAt) time = `next ${countdown(a.nextWakeAt, app.now)}`;
   else if (a.mode === 'waiting' && a.nextWakeAt) time = countdown(a.nextWakeAt, app.now);
-  return { mode: a.mode, ...look, time, working, reason: a.reason };
+  const stoppable = working || (a.mode === 'paused' && !!a.current);
+  return { mode: a.mode, ...look, time, working, stoppable, reason: a.reason };
 }
 
 export interface GaugeView {

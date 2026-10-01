@@ -211,16 +211,71 @@ test('a board inside the repo is never committed as the AI’s work, and autoDon
   assert.match(readFileSync(f.boardFile, 'utf8'), /\*\*Complete\*\*\n- \[x\] Inside card/);
 });
 
-test('pause stops after the current task finishes', async () => {
+test('pause after task lets the current task finish, then stops', async () => {
   const f = fixture(['[slow] First', 'Second']);
   start(f);
   await until(() => f.inst.autopilot.status.current?.title === '[slow] First', 5000, 'working on the card');
-  f.inst.autopilot.pause();
+  f.inst.autopilot.pauseAfterTask();
   assert.equal(f.inst.autopilot.status.mode, 'pausing');
   await until(() => f.inst.autopilot.status.mode === 'off', 15000, 'off');
   f.inst.close();
   assert.deepEqual(lanes(f.boardFile).Testing, ['[slow] First']);
   assert.deepEqual(lanes(f.boardFile)['This week'], ['Second']);
+});
+
+/** Start the slow card and pause once its run has a session to come back to. */
+async function pauseMidTask(f: ReturnType<typeof fixture>) {
+  start(f);
+  await until(() => fakeCalls(f.log).length === 1 && !!f.inst.autopilot.tasks.pending()?.session_id, 5000, 'AI working on the card');
+  f.inst.autopilot.pause();
+  assert.equal(f.inst.autopilot.status.mode, 'paused');
+  await until(() => !f.inst.autopilot.working, 5000, 'run killed');
+}
+
+test('pause kills the run at once without blocking the card; start continues the same session', async () => {
+  const f = fixture(['[slow] First', 'Second']);
+  await pauseMidTask(f);
+  const a = f.inst.autopilot.status;
+  assert.equal(a.mode, 'paused');
+  assert.equal(a.enabled, false);
+  assert.equal(a.current?.title, '[slow] First');
+  assert.deepEqual(lanes(f.boardFile).Doing, ['[slow] First']);
+  assert.deepEqual(lanes(f.boardFile).Blocked, []);
+  assert.equal(f.inst.autopilot.tasks.pending()?.state, 'running');
+
+  f.inst.autopilot.start();
+  await until(() => lanes(f.boardFile).Testing.length === 2, 20000, 'both cards in Testing');
+  stop(f);
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.filter((c) => !c.resume && c.prompt === '[slow] First').length, 1);
+  assert.equal(calls[1].resume, calls[0].session);
+});
+
+test('stop while paused blocks the paused card', async () => {
+  const f = fixture(['[slow] Stop me']);
+  await pauseMidTask(f);
+  await f.inst.autopilot.stopNow();
+  assert.equal(f.inst.autopilot.status.mode, 'off');
+  assert.equal(f.inst.autopilot.status.current, null);
+  assert.equal(f.inst.autopilot.tasks.pending(), undefined);
+  stop(f);
+  assert.deepEqual(lanes(f.boardFile).Blocked, ['[slow] Stop me']);
+});
+
+test('a restart while paused stays paused and keeps the task for later', async () => {
+  const f = fixture(['[slow] Remember me']);
+  await pauseMidTask(f);
+  f.inst.close();
+
+  const inst = createApp({ db: f.db });
+  live.push({ inst });
+  inst.boot();
+  assert.equal(inst.autopilot.status.mode, 'paused');
+  assert.equal(inst.autopilot.status.current?.title, '[slow] Remember me');
+  inst.autopilot.start();
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'card finished after resume');
+  const calls = fakeCalls(f.log);
+  assert.equal(calls[1].resume, calls[0].session);
 });
 
 test('weekly cap stops all prompting until the limits change', async () => {
@@ -502,7 +557,7 @@ test('before a card starts, the Icebox is topped up to exactly 5 of the AI\'s ow
   f.inst.autopilot.start();
   await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'first card done');
   f.inst.autopilot.pause();
-  await until(() => f.inst.autopilot.status.mode === 'off', 15000, 'off');
+  await until(() => !f.inst.autopilot.working, 15000, 'paused');
 
   const icebox = lanes(f.boardFile).Icebox;
   assert.equal(icebox.length, 6);

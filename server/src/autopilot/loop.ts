@@ -42,6 +42,8 @@ export class Autopilot {
   private wakeAt = 0;
   private busy = false;
   private pauseAfter = false;
+  /** Paused by the user: kept in meta so a restart stays paused, with any unfinished task held for later. */
+  private paused: boolean;
   private abort: AbortController | null = null;
   private checking = false;
   /** Waiting on a known reset time, so the return is announced once. */
@@ -61,10 +63,12 @@ export class Autopilot {
     this.tasks = new TaskRunner(ctx);
     this.ideas = new IdeaKeeper(ctx, this.tasks);
     const enabled = ctx.db.getMeta<boolean>('autopilotEnabled', false);
-    this.status = { enabled, mode: enabled ? 'idle' : 'off', reason: enabled ? 'starting' : 'stopped', nextWakeAt: null, current: null };
+    this.paused = !enabled && ctx.db.getMeta<boolean>('autopilotPaused', false);
+    const mode = enabled ? 'idle' : this.paused ? 'paused' : 'off';
+    this.status = { enabled, mode, reason: enabled ? 'starting' : this.paused ? 'paused' : 'stopped', nextWakeAt: null, current: null };
     this.tasks.onStep = (t, step) => {
       this.set({
-        mode: this.pauseAfter ? 'pausing' : 'working',
+        mode: this.status.enabled ? 'working' : this.paused ? 'paused' : 'pausing',
         reason: step,
         current: { taskId: t.id, projectId: t.project_id, title: t.title, step, startedAt: this.status.current?.startedAt ?? Date.now() },
       });
@@ -74,35 +78,84 @@ export class Autopilot {
   /** Called once at boot: continue where we stopped (an unfinished task is resumed first). */
   boot() {
     if (this.status.enabled) this.wake(1500);
-    else if (this.tasks.pending()) this.set({ reason: 'an interrupted task will resume when autopilot starts' });
+    else this.rest();
   }
 
+  /** Start, or resume after a pause: an unfinished task continues first. */
   start() {
     this.pauseAfter = false;
+    this.setPaused(false);
     // Starting again is a good moment to see whether Claude is back.
     const down = this.down();
     if (down) this.c.db.setMeta('providerDown', { ...down, nextCheckAt: Date.now() });
     this.c.db.setMeta('autopilotEnabled', true);
     this.set({ enabled: true, mode: this.busy ? 'working' : 'idle', reason: this.busy ? this.status.reason : 'starting' });
-    this.wake();
+    // A paused run that is still winding down wakes autopilot itself when it ends.
+    if (!this.busy) this.wake();
+  }
+
+  /** Stop what is running right away without failing it: the task stays unfinished and continues on start. */
+  pause() {
+    this.pauseAfter = false;
+    this.setPaused(true);
+    this.c.db.setMeta('autopilotEnabled', false);
+    this.clearTimer();
+    this.set({ enabled: false, mode: 'paused', reason: 'paused', nextWakeAt: null });
+    if (this.busy) this.abort?.abort('pause');
+    else this.rest();
   }
 
   /** Stop after the current task finishes. */
-  pause() {
+  pauseAfterTask() {
     this.c.db.setMeta('autopilotEnabled', false);
     if (this.busy) {
       this.pauseAfter = true;
       this.set({ enabled: false, mode: 'pausing', reason: 'will stop after the current task' });
     } else {
-      this.set({ enabled: false, mode: 'off', reason: 'stopped', nextWakeAt: null });
+      this.set({ enabled: false });
       this.clearTimer();
+      this.rest();
     }
   }
 
-  /** Kill the running task now; the card goes to Blocked. */
-  stopNow() {
-    this.pause();
-    this.abort?.abort();
+  /** Kill the running (or paused) task now; the card goes to Blocked. */
+  async stopNow() {
+    this.pauseAfter = false;
+    this.setPaused(false);
+    this.c.db.setMeta('autopilotEnabled', false);
+    this.clearTimer();
+    if (this.busy) {
+      this.set({ enabled: false, mode: 'pausing', reason: 'stopping the current task', nextWakeAt: null });
+      this.abort?.abort('stop');
+      return;
+    }
+    this.set({ enabled: false });
+    const task = this.tasks.pending();
+    const p = task && this.c.db.getProject(task.project_id);
+    const file = p && this.boardFile(p);
+    if (task && p && file) await this.tasks.block(p, file, task, 'Stopped by user.');
+    this.rest();
+  }
+
+  private setPaused(paused: boolean) {
+    this.paused = paused;
+    this.c.db.setMeta('autopilotPaused', paused);
+  }
+
+  /** Autopilot is off or paused: say so, and show the task waiting to continue. */
+  private rest() {
+    this.pauseAfter = false;
+    const task = this.tasks.pending();
+    if (this.paused) {
+      this.set({
+        mode: 'paused',
+        reason: task ? 'paused · the task continues on resume' : 'paused',
+        nextWakeAt: null,
+        current: task ? { taskId: task.id, projectId: task.project_id, title: task.title, step: 'paused', startedAt: task.created_at } : null,
+      });
+    } else {
+      this.set({ mode: 'off', reason: task ? 'an interrupted task will resume when autopilot starts' : 'stopped', nextWakeAt: null, current: null });
+    }
   }
 
   hold(projectId: number) {
@@ -157,10 +210,7 @@ export class Autopilot {
 
   private async tick() {
     if (this.busy || this.draining) return;
-    if (!this.status.enabled) {
-      this.set({ mode: 'off', reason: this.tasks.pending() ? 'an interrupted task will resume when autopilot starts' : 'stopped', nextWakeAt: null });
-      return;
-    }
+    if (!this.status.enabled) return this.rest();
     const settings = this.c.settings();
     if (!inActiveHours(settings.activeHours)) {
       return this.sleepUntil(nextActiveStart(settings.activeHours), `outside active hours (${settings.activeHours.start}–${settings.activeHours.end})`);
@@ -173,6 +223,8 @@ export class Autopilot {
       let gate = this.gate(0);
       if (!gate) {
         await this.checkUsage();
+        // Paused or stopped while the limits were being read.
+        if (!this.status.enabled) return this.rest();
         gate = this.gate(0);
       }
       if (gate) return this.sleepUntil(gate.until, gate.reason);
@@ -235,7 +287,8 @@ export class Autopilot {
       if (!checked) {
         checked = true;
         await this.checkUsage();
-        if (this.held.has(p.id) || !this.status.enabled) continue;
+        if (!this.status.enabled) return this.rest();
+        if (this.held.has(p.id)) continue;
       }
       const gate = this.gate(est.window?.hi ?? 0);
       if (gate) {
@@ -472,9 +525,10 @@ export class Autopilot {
       this.abort = null;
       this.set({ current: null });
     }
-    if (this.pauseAfter) {
-      this.pauseAfter = false;
-      this.set({ enabled: false, mode: 'off', reason: 'paused after finishing the task', nextWakeAt: null });
+    if (!this.status.enabled) {
+      const finished = this.pauseAfter;
+      this.rest();
+      if (finished) this.set({ reason: 'paused after finishing the task' });
       return;
     }
     this.wake(2000);

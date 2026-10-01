@@ -135,7 +135,7 @@ export class IdeaKeeper {
       signal,
     });
     const r = exec.result;
-    if (r.killed) return 'finished';
+    if (r.killed) return signal.reason === 'pause' ? 'paused' : 'finished';
     if (r.rateLimited) return 'rate-limited';
     if (r.unavailable) {
       this.unavailableError = r.error;

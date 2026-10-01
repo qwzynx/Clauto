@@ -5,19 +5,21 @@
  */
 import type { Project } from '../../../shared/types.ts';
 import { api } from './api.ts';
-import { pending, toast } from './store.svelte.ts';
+import { app, pending, toast } from './store.svelte.ts';
 
 export { pending };
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** Start, pause (after the current task) or stop autopilot now. */
-export async function autopilot(action: 'start' | 'pause' | 'stop'): Promise<boolean> {
+/** Start (or resume), pause now, pause after the current task, or stop the task now. */
+export async function autopilot(action: 'start' | 'pause' | 'pause-after' | 'stop'): Promise<boolean> {
   if (pending.autopilot) return false;
+  const resuming = action === 'start' && app.state?.autopilot.mode === 'paused';
   pending.autopilot = action;
   try {
     await api.post('/autopilot', { action });
-    if (action === 'start') toast('info', 'Autopilot started', 'Taking the top card of This week when the budget allows.');
+    if (resuming) toast('info', 'Autopilot resumed', 'Picking up where it left off.');
+    else if (action === 'start') toast('info', 'Autopilot started', 'Taking the top card of This week when the budget allows.');
     else if (action === 'stop') toast('info', 'Stopping the current task');
     return true;
   } catch (e) {

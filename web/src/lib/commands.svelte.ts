@@ -114,9 +114,10 @@ export function buildCommands(query: string): Command[] {
   if (s) {
     const a = s.autopilot;
     const working = a.mode === 'working' || a.mode === 'pausing';
-    if (!a.enabled) add({ id: 'ap:start', title: 'Start autopilot', group: 'Autopilot', icon: 'play', run: () => void autopilot('start') });
-    else add({ id: 'ap:pause', title: a.mode === 'working' ? 'Pause after this task' : 'Pause autopilot', group: 'Autopilot', icon: 'pause', run: () => void autopilot('pause') });
-    if (working) add({ id: 'ap:stop', title: 'Stop the running task now…', group: 'Autopilot', icon: 'stop', danger: true, keywords: 'kill cancel', run: () => openStatus(true) });
+    if (!a.enabled) add({ id: 'ap:start', title: a.mode === 'paused' ? 'Resume autopilot' : 'Start autopilot', group: 'Autopilot', icon: 'play', run: () => void autopilot('start') });
+    else add({ id: 'ap:pause', title: 'Pause autopilot', group: 'Autopilot', icon: 'pause', run: () => void autopilot('pause') });
+    if (a.mode === 'working') add({ id: 'ap:pause-after', title: 'Pause after this task', group: 'Autopilot', icon: 'pause', run: () => void autopilot('pause-after') });
+    if (working || (a.mode === 'paused' && a.current)) add({ id: 'ap:stop', title: 'Stop the running task now…', group: 'Autopilot', icon: 'stop', danger: true, keywords: 'kill cancel', run: () => openStatus(true) });
   }
 
   // Usage

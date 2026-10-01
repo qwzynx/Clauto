@@ -488,10 +488,11 @@ export function createApp(opts: { db?: Db } = {}) {
 
   // autopilot
   app.post('/api/autopilot', async (c) => {
-    const { action } = await c.req.json<{ action: 'start' | 'pause' | 'stop' }>();
+    const { action } = await c.req.json<{ action: 'start' | 'pause' | 'pause-after' | 'stop' }>();
     if (action === 'start') autopilot.start();
     else if (action === 'pause') autopilot.pause();
-    else if (action === 'stop') autopilot.stopNow();
+    else if (action === 'pause-after') autopilot.pauseAfterTask();
+    else if (action === 'stop') await autopilot.stopNow();
     return c.json(autopilot.status);
   });
 

@@ -19,9 +19,10 @@
   const current = $derived(ap.current && ap.current.taskId ? ap.current : null);
   const currentProject = $derived(current ? s.projects.find((p) => p.id === current.projectId) : null);
   const working = $derived(ap.mode === 'working' || ap.mode === 'pausing');
+  const stoppable = $derived(working || (ap.mode === 'paused' && !!current));
 
-  const HEAD: Record<AutopilotMode, string> = { off: 'Off', idle: 'Idle', waiting: 'Waiting', working: 'Working', pausing: 'Finishing up' };
-  const TONE: Record<AutopilotMode, Tone> = { off: 'off', idle: 'idle', waiting: 'waiting', working: 'working', pausing: 'pausing' };
+  const HEAD: Record<AutopilotMode, string> = { off: 'Off', idle: 'Idle', waiting: 'Waiting', working: 'Working', pausing: 'Finishing up', paused: 'Paused' };
+  const TONE: Record<AutopilotMode, Tone> = { off: 'off', idle: 'idle', waiting: 'waiting', working: 'working', pausing: 'pausing', paused: 'warning' };
   const headline = $derived(HEAD[ap.mode]);
   const nextCheck = $derived(
     ap.nextWakeAt && (ap.mode === 'waiting' || ap.mode === 'idle') ? (ap.nextWakeAt <= app.now ? 'checking…' : `next in ${countdown(ap.nextWakeAt, app.now)}`) : '',
@@ -51,7 +52,7 @@
     tick().then(() => primary?.focus());
   }
   $effect(() => {
-    if (!working) confirming = false;
+    if (!stoppable) confirming = false;
   });
   $effect(() => () => {
     if (revert) clearTimeout(revert);
@@ -88,16 +89,16 @@
           aria-busy={pending.autopilot === 'start' || undefined}
           onclick={() => autopilot('start')}
         >
-          {#if pending.autopilot === 'start'}<Spinner size={16} />{:else}<Icon name="play" size={14} fill />{/if} Start autopilot
+          {#if pending.autopilot === 'start'}<Spinner size={16} />{:else}<Icon name="play" size={14} fill />{/if}
+          {ap.mode === 'paused' ? 'Resume' : 'Start autopilot'}
         </button>
       {:else}
         <button bind:this={primary} type="button" class="btn btn-secondary btn-sm" aria-busy={pending.autopilot === 'pause' || undefined} onclick={() => autopilot('pause')}>
-          {#if pending.autopilot === 'pause'}<Spinner size={16} />{:else}<Icon name="pause" size={14} />{/if}
-          {ap.mode === 'working' ? (media.phone ? 'Pause after task' : 'Pause after this task') : 'Pause'}
+          {#if pending.autopilot === 'pause'}<Spinner size={16} />{:else}<Icon name="pause" size={14} />{/if} Pause
         </button>
       {/if}
-      {#if working && !confirming}
-        <button type="button" class="btn btn-danger btn-sm" use:tooltip={'Kill the running task now'} onclick={ask}><Icon name="stop" size={13} /> Stop now</button>
+      {#if stoppable && !confirming}
+        <button type="button" class="btn btn-danger btn-sm" use:tooltip={working ? 'Kill the running task now' : 'Give up on the paused task'} onclick={ask}><Icon name="stop" size={13} /> Stop now</button>
       {/if}
     </div>
   </div>

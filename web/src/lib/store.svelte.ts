@@ -60,7 +60,7 @@ export const ui = $state({
 
 /** In-flight mutations from lib/actions.ts (re-exported there as `pending`). */
 export const pending = $state({
-  autopilot: null as null | 'start' | 'pause' | 'stop',
+  autopilot: null as null | 'start' | 'pause' | 'pause-after' | 'stop',
   usage: false,
   /** run id → a stop request is in flight */
   runs: {} as Record<number, boolean>,

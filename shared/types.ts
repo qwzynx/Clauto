@@ -169,7 +169,8 @@ export interface BoardEvent {
   usagePct: number | null;
 }
 
-export type AutopilotMode = 'off' | 'idle' | 'waiting' | 'working' | 'pausing';
+/** 'pausing': finishing (or stopping) the current task before turning off. 'paused': paused by the user; an unfinished task continues on start. */
+export type AutopilotMode = 'off' | 'idle' | 'waiting' | 'working' | 'pausing' | 'paused';
 
 export interface AutopilotStatus {
   enabled: boolean;

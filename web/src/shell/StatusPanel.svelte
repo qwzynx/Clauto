@@ -21,7 +21,7 @@
   const current = $derived(s?.autopilot.current && s.autopilot.current.taskId ? s.autopilot.current : null);
   const currentProject = $derived(current ? s?.projects.find((p) => p.id === current.projectId) : null);
   const enabledCount = $derived(s?.projects.filter((p) => p.enabled).length ?? 0);
-  const canStop = $derived(ap?.working === true);
+  const canStop = $derived(ap?.stoppable === true);
   const busy = $derived(pending.autopilot !== null);
   const isApi = $derived(s?.settings.billing === 'api');
   const source = $derived(
@@ -116,11 +116,11 @@
       <div class="ctl" use:tooltip={offline ? 'Offline — reconnecting' : ''}>
         {#if !s?.autopilot.enabled}
           <button bind:this={mainBtn} class="btn btn-primary" type="button" onclick={() => act('start')} disabled={offline || busy || enabledCount === 0} aria-busy={pending.autopilot === 'start'}>
-            <Icon name="play" size={15} fill /> Start autopilot
+            <Icon name="play" size={15} fill /> {ap.mode === 'paused' ? 'Resume' : 'Start autopilot'}
           </button>
         {:else}
           <button bind:this={mainBtn} class="btn" type="button" onclick={() => act('pause')} disabled={offline || busy} aria-busy={pending.autopilot === 'pause'}>
-            <Icon name="pause" size={15} /> {ap.mode === 'working' ? 'Pause after this task' : 'Pause'}
+            <Icon name="pause" size={15} /> Pause
           </button>
         {/if}
         {#if canStop}

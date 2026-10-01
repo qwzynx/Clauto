@@ -80,7 +80,8 @@ export const RESULT_SCHEMA = {
   required: ['status', 'summary'],
 };
 
-export type Outcome = 'finished' | 'blocked' | 'rate-limited' | 'unavailable';
+/** 'paused': the user paused autopilot mid-run; the task stays unfinished and continues on resume. */
+export type Outcome = 'finished' | 'blocked' | 'rate-limited' | 'unavailable' | 'paused';
 
 export const DEFAULT_CLAUDE_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'TodoWrite', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(ls:*)'];
 
@@ -320,6 +321,7 @@ export class TaskRunner {
     let skipRun = !!opts.verifyOnly;
 
     for (;;) {
+      if (signal.aborted) return this.halt(p, file, task, signal);
       if (!skipRun) {
         const append = taskInstructions(p, choice);
         const exec = await this.c.runner.run({
@@ -343,7 +345,7 @@ export class TaskRunner {
         const t = this.get(task.id);
         this.update(task.id, { usage_pct: t.usage_pct + (exec.actual.window || 0) });
 
-        if (r.killed) return this.block(p, file, this.get(task.id), 'Stopped by user.');
+        if (r.killed) return this.halt(p, file, task, signal);
         if (r.rateLimited) {
           this.onStep(this.get(task.id), 'waiting for usage limit reset');
           return 'rate-limited';
@@ -382,7 +384,7 @@ export class TaskRunner {
       skipRun = false;
 
       const test = await runTests(p.dir, p.testCommand, signal);
-      if (signal.aborted) return this.block(p, file, this.get(task.id), 'Stopped by user.');
+      if (signal.aborted) return this.halt(p, file, task, signal);
       if (test.ok) {
         this.update(task.id, { tests_passed: test.skipped ? null : 1 });
         break;
@@ -397,6 +399,12 @@ export class TaskRunner {
     }
     const t = this.get(task.id);
     return this.finish(p, file, t, t.tests_passed === 1);
+  }
+
+  /** The user cut the task short: a pause leaves it unfinished (branch and changes intact) to continue later; a stop blocks it. */
+  private async halt(p: Project, file: string, task: TaskRow, signal: AbortSignal): Promise<Outcome> {
+    if (signal.reason === 'pause') return 'paused';
+    return this.block(p, file, this.get(task.id), 'Stopped by user.');
   }
 
   private async finish(p: Project, file: string, task: TaskRow, testsPassed: boolean): Promise<Outcome> {

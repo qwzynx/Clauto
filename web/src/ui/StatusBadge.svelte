@@ -14,6 +14,7 @@
     waiting: { tone: 'waiting', cls: '', text: 'waiting' },
     working: { tone: 'working', cls: 'tag-usage', text: 'working' },
     pausing: { tone: 'pausing', cls: 'tag-warning', text: 'finishing up' },
+    paused: { tone: 'warning', cls: 'tag-warning', text: 'paused' },
   };
   const m = $derived(map[status] ?? { tone: 'neutral' as Tone, cls: '', text: status });
 </script>
