@@ -61,6 +61,37 @@ public static class FolderPick {
   }
   [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
   static extern void SHCreateItemFromParsingName(string path, IntPtr pbc, ref Guid riid, out IShellItem item);
+  delegate bool EnumCb(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumCb cb, IntPtr l);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  // A background process may not take the foreground, so a bare dialog opens hidden behind the browser:
+  // find it once it shows, make it topmost and claim the foreground (a tap of Alt allows that).
+  public static void Raise() {
+    var me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+    var t = new System.Threading.Thread(() => {
+      for (int i = 0; i < 100; i++) {
+        System.Threading.Thread.Sleep(100);
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, l) => {
+          uint p; GetWindowThreadProcessId(h, out p);
+          var cls = new System.Text.StringBuilder(64); GetClassName(h, cls, 64);
+          if (p == me && IsWindowVisible(h) && cls.ToString() == "#32770") found = h;
+          return true;
+        }, IntPtr.Zero);
+        if (found == IntPtr.Zero) continue;
+        SetWindowPos(found, new IntPtr(-1), 0, 0, 0, 0, 0x13); // HWND_TOPMOST, no move/size/activate
+        keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
+        SetForegroundWindow(found);
+        return;
+      }
+    });
+    t.IsBackground = true; t.Start();
+  }
   public static string Pick(IntPtr owner, string title, string start) {
     var dlg = (IFileDialog)new FileOpenDialogCom();
     uint opts; dlg.GetOptions(out opts);
@@ -73,6 +104,7 @@ public static class FolderPick {
         dlg.SetFolder(folder);
       } catch {}
     }
+    Raise();
     if (dlg.Show(owner) != 0) return null; // cancelled
     IShellItem res; dlg.GetResult(out res);
     string path; res.GetDisplayName(0x80058000u, out path); // SIGDN_FILESYSPATH
@@ -80,25 +112,16 @@ public static class FolderPick {
   }
 }
 '@
-# A background process may not take the foreground, so a bare dialog opens hidden behind the browser.
-# A topmost, invisible owner window brings it to the front.
-$o = New-Object System.Windows.Forms.Form
-$o.TopMost = $true
-$o.ShowInTaskbar = $false
-$o.StartPosition = 'Manual'
-$o.Location = New-Object System.Drawing.Point(-32000, -32000)
-$o.Size = New-Object System.Drawing.Size(1, 1)
-$o.Show()
-$o.Activate()
 if ($env:PICK_KIND -eq 'dir') {
-  $p = [FolderPick]::Pick($o.Handle, $env:PICK_TITLE, $env:PICK_START)
+  $p = [FolderPick]::Pick([IntPtr]::Zero, $env:PICK_TITLE, $env:PICK_START)
   if ($p) { [Console]::Out.Write($p) }
 } else {
   $d = New-Object System.Windows.Forms.OpenFileDialog
   $d.Title = $env:PICK_TITLE
   $d.Filter = 'Markdown (*.md)|*.md|All files (*.*)|*.*'
   if ($env:PICK_START) { $d.InitialDirectory = $env:PICK_START }
-  if ($d.ShowDialog($o) -eq 'OK') { [Console]::Out.Write($d.FileName) }
+  [FolderPick]::Raise()
+  if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.FileName) }
 }`;
 
 /** The nearest existing folder at or above `start`, so the dialog opens somewhere useful. */
