@@ -223,6 +223,10 @@
   .knob.grab {
     transform: scale(1.16);
   }
+  /* No box around the whole dial; keyboard focus shows as a ring on the knob instead. */
+  svg:focus-visible {
+    outline: none;
+  }
   svg:focus-visible .knob {
     stroke: var(--focus);
     stroke-width: 3.5;
