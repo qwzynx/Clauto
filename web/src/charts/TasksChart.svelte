@@ -57,7 +57,7 @@
   bind:width
 >
   {#if !any}
-    <EmptyState compact icon="board" title="No cards moved yet" description="Cards Clauto moves to Done, Testing or Blocked show up here, per day." />
+    <EmptyState compact icon="board" title="No cards moved yet" />
   {:else if chartTable.get('cards')}
     <div class="tbl" style="max-height: {height}px">
       <table class="table tabular">

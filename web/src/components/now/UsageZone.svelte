@@ -10,7 +10,7 @@
   import { refreshUsage, pending } from '../../lib/actions.ts';
   import { media } from '../../lib/media.svelte.ts';
   import { tooltip } from '../../lib/tooltip.ts';
-  import { ago, countdown, clockTime, pct } from '../../lib/format.ts';
+  import { ago, countdown, clockTime } from '../../lib/format.ts';
   import { composerState } from '../composer/state.svelte.ts';
 
   let { s }: { s: AppState } = $props();
@@ -18,18 +18,17 @@
   const settings = $derived(s.settings);
 
   const weekLimit = $derived(weekCapToday(settings, new Date(app.now)));
-  const weekOver = $derived(usage.week.usedPct !== null && usage.week.usedPct > weekLimit);
-  const weekSub = $derived(`${weekOver ? 'over' : 'of'} ${pct(weekLimit)}${media.lg ? (settings.weeklyRamp ? ' today' : ' cap') : ''}`);
   const weekLimitLabel = $derived(settings.weeklyRamp ? "Today's share of the weekly cap" : 'Weekly cap');
 
   const usd = (n: number, of: number) => `$${n.toFixed(2)} of $${of}`;
   const weekday = (t: number) => `${new Date(t).toLocaleDateString([], { weekday: 'short' })} ${clockTime(t)}`;
-  const windowReset = $derived(usage.window.resetsAt ? `resets in ${countdown(usage.window.resetsAt, app.now)} · ${clockTime(usage.window.resetsAt)}` : 'no active window');
-  const weekReset = $derived(usage.week.resetsAt ? `resets in ${countdown(usage.week.resetsAt, app.now)} · ${weekday(usage.week.resetsAt)}` : 'no reset yet');
+  // The countdown is the report; the clock time is on hover.
+  const windowReset = $derived(usage.window.resetsAt ? `resets in ${countdown(usage.window.resetsAt, app.now)}` : '–');
+  const weekReset = $derived(usage.week.resetsAt ? `resets in ${countdown(usage.week.resetsAt, app.now)}` : '–');
 </script>
 
 <div class="uz">
-  <PanelHeader title="Claude usage" eyebrow>
+  <PanelHeader title="Usage" eyebrow>
     {#snippet actions()}
       <div class="uz-tools">
         {#if usage.source === 'api'}
@@ -37,14 +36,12 @@
         {:else if usage.source === 'server'}
           <span class="src" use:tooltip={'Percentages reported by Claude, updated every few minutes and after every run'}>
             <StatusDot tone="good" size="sm" ping={usage.updatedAt} />
-            <span class="tabular">live · {ago(usage.updatedAt, app.now)}</span>
+            <span class="tabular">{ago(usage.updatedAt, app.now)}</span>
           </span>
         {:else if usage.source === 'local'}
           <a href="#/settings/usage-data" class="src link" use:tooltip={"Claude hasn't reported its limits yet, so Clauto counts usage itself"}>
-            estimated{usage.calibrated ? '' : ' · calibrate'}
+            estimated
           </a>
-        {:else}
-          <span class="src">no runs yet</span>
         {/if}
         {#if usage.source !== 'api'}
           <button
@@ -76,15 +73,15 @@
       </div>
       <div class="uz-name">5-hour window</div>
       {#if usage.spentUsd}<div class="uz-usd tabular">{usd(usage.spentUsd.window, settings.apiWindowUsd)}</div>{/if}
-      <div class="uz-sub tabular">{windowReset}</div>
+      <div class="uz-sub tabular" use:tooltip={usage.window.resetsAt ? clockTime(usage.window.resetsAt) : 'No active window'}>{windowReset}</div>
     </div>
     <div class="uz-g">
       <div use:tooltip={weekLimitLabel}>
-        <Gauge size={media.lg ? 'lg' : 'md'} label="This week" value={usage.week.usedPct} limit={weekLimit} limitLabel={weekLimitLabel.toLowerCase()} sub={weekSub} />
+        <Gauge size={media.lg ? 'lg' : 'md'} label="This week" value={usage.week.usedPct} limit={weekLimit} limitLabel={weekLimitLabel.toLowerCase()} />
       </div>
       <div class="uz-name">This week</div>
       {#if usage.spentUsd}<div class="uz-usd tabular">{usd(usage.spentUsd.week, settings.apiWeekUsd)}</div>{/if}
-      <div class="uz-sub tabular">{weekReset}</div>
+      <div class="uz-sub tabular" use:tooltip={usage.week.resetsAt ? weekday(usage.week.resetsAt) : 'No reset yet'}>{weekReset}</div>
     </div>
   </div>
 </div>
@@ -141,14 +138,8 @@
     color: var(--ink-2);
   }
   .uz-sub {
-    max-width: 14ch;
     font-size: 12px;
     line-height: 16px;
     color: var(--ink-3);
-  }
-  @media (min-width: 400px) {
-    .uz-sub {
-      max-width: none;
-    }
   }
 </style>

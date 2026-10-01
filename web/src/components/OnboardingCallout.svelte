@@ -12,8 +12,8 @@
     <div class="ob">
       <span class="mark"><BrandMark size={28} /></span>
       <div class="txt">
-        <h2 class="t-section">Set up your first project</h2>
-        <p>Point Clauto at a git repo and its Obsidian Kanban board. Autopilot then works through the cards in This week, inside your usage budget.</p>
+        <h2 class="t-section">Add your first project</h2>
+        <p>A git repo and its Obsidian Kanban board.</p>
       </div>
       <a href="#/projects/new" class="btn btn-primary"><Icon name="plus" size={16} /> Add project</a>
     </div>

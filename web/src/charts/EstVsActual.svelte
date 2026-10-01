@@ -52,7 +52,7 @@
   bind:width
 >
   {#if points.length === 0}
-    <EmptyState compact icon="chart" title="Nothing to compare yet" description="Each run's estimate is compared with what it actually used, and the estimates learn from the difference." />
+    <EmptyState compact icon="chart" title="No runs yet" />
   {:else if chartTable.get('estimates')}
     <div class="tbl" style="max-height: {height}px">
       <table class="table tabular">

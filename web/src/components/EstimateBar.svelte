@@ -11,12 +11,15 @@
     usage,
     actual = null,
     budget = undefined,
+    compact = false,
   }: {
     estimate: Estimate | null;
     usage: UsageState | undefined;
     actual?: number | null;
     /** Budget tick (% of the window). Defaults to settings.windowBudgetPct; null hides it. */
     budget?: number | null;
+    /** Just the figure and the bar: the basis moves to a tooltip and the scale line goes. */
+    compact?: boolean;
   } = $props();
 
   const usedRaw = $derived(usage?.window.usedPct ?? null);
@@ -55,7 +58,7 @@
     {:else}
       <span class="eb-main muted">Type a prompt to see an estimate</span>
     {/if}
-    {#if estimate && actual === null}
+    {#if estimate && actual === null && !compact}
       <span class="basis" title="{estimate.samples} past runs · {estimate.basis === 'prior' ? 'starting guesses' : 'fitted to your runs'}">
         {estimate.basis === 'prior' ? 'rough: learns from each run' : `fitted on ${estimate.samples} runs`}{estimate.calibrated ? '' : ' · uncalibrated'}
       </span>
@@ -73,13 +76,13 @@
     {valueText}
   />
 
-  <div class="eb-foot tabular">
+  {#if !compact}<div class="eb-foot tabular">
     <span>{usedRaw !== null ? `${pct(usedRaw)} used before this` : 'window usage unknown'}</span>
     <span>
       {#if tick !== null}<span class="budget"><span class="bdot"></span>budget {pct(tick)}</span>{/if}
       100%
     </span>
-  </div>
+  </div>{/if}
 </div>
 
 <style>

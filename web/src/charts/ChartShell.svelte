@@ -41,9 +41,8 @@
     <span class="kv t-stat">
       {#if typeof kpi.value === 'number' && kpi.format}<NumberTicker value={kpi.value} format={kpi.format} />{:else}{kpi.value ?? '–'}{/if}
     </span>
-    <span class="kl">{kpi.label}</span>
+    <span class="kl" class:hinted={kpi.hint} use:tooltip={kpi.hint}>{kpi.label}</span>
   </div>
-  {#if kpi.hint}<p class="kh">{kpi.hint}</p>{/if}
   <div class="cs-b" style="height: {height}px" bind:clientWidth={width}>
     {#if width > 0}{@render children()}{/if}
   </div>
@@ -83,11 +82,10 @@
     font-size: 13px;
     color: var(--ink-2);
   }
-  .kh {
-    margin-top: 1px;
-    font-size: 12px;
-    line-height: 16px;
-    color: var(--ink-3);
+  .kl.hinted {
+    text-decoration: underline dotted var(--ink-4, var(--ink-3));
+    text-underline-offset: 3px;
+    cursor: help;
   }
   .cs-b {
     position: relative;

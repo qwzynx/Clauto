@@ -93,7 +93,7 @@
   {/snippet}
 
   {#if !shown.length}
-    <EmptyState compact icon="chart" title="No usage recorded yet" description="It appears after the first run." />
+    <EmptyState compact icon="chart" title="No usage yet" />
   {:else if chartTable.get('usage')}
     <div class="tbl" style="max-height: {height}px">
       <table class="table tabular">

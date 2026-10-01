@@ -68,7 +68,7 @@
 
   <div class="body">
     {#if events.length === 0}
-      <EmptyState compact icon="board" title="Nothing yet" description="Card moves by you or Clauto show up here." />
+      <EmptyState compact icon="board" title="No activity yet" />
     {:else}
       <!-- A scrollable region must be focusable so keyboard users can scroll it. -->
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->

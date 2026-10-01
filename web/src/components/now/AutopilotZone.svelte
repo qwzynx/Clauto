@@ -11,7 +11,7 @@
   import { autopilot, pending } from '../../lib/actions.ts';
   import { media } from '../../lib/media.svelte.ts';
   import { tooltip } from '../../lib/tooltip.ts';
-  import { countdown, elapsed, plural } from '../../lib/format.ts';
+  import { countdown, elapsed } from '../../lib/format.ts';
 
   let { s }: { s: AppState } = $props();
   const ap = $derived(s.autopilot);
@@ -24,7 +24,7 @@
   const TONE: Record<AutopilotMode, Tone> = { off: 'off', idle: 'idle', waiting: 'waiting', working: 'working', pausing: 'pausing' };
   const headline = $derived(HEAD[ap.mode]);
   const nextCheck = $derived(
-    ap.nextWakeAt && (ap.mode === 'waiting' || ap.mode === 'idle') ? (ap.nextWakeAt <= app.now ? 'checking…' : `next check in ${countdown(ap.nextWakeAt, app.now)}`) : '',
+    ap.nextWakeAt && (ap.mode === 'waiting' || ap.mode === 'idle') ? (ap.nextWakeAt <= app.now ? 'checking…' : `next in ${countdown(ap.nextWakeAt, app.now)}`) : '',
   );
 
   // Stop now: inline two-step confirm, reverts after 6s, Esc cancels, focus on Cancel.
@@ -59,13 +59,15 @@
 
   let shipFor = $state<Project | null>(null);
   const shown = $derived(enabled.slice(0, 3));
+  // The reason only when it says something the headline and task card don't.
+  const reason = $derived(!current && ap.reason && !['stopped', 'starting'].includes(ap.reason) ? ap.reason : '');
 </script>
 
 <div class="az">
   <PanelHeader title="Autopilot" eyebrow>
     {#snippet actions()}
       {#if !media.phone}
-        <a href="#/projects" class="link link-nav plink">{enabled.length} of {plural(s.projects.length, 'project')} enabled</a>
+        <a href="#/projects" class="link link-nav plink">{enabled.length}/{s.projects.length} enabled</a>
       {/if}
     {/snippet}
   </PanelHeader>
@@ -99,8 +101,8 @@
       {/if}
     </div>
   </div>
-  {#if enabled.length === 0}
-    <p class="hint"><a href="#/projects/new" class="link">Add a project</a> to start.</p>
+  {#if enabled.length === 0 && s.projects.length > 0}
+    <p class="hint"><a href="#/projects" class="link">Enable a project</a> to start.</p>
   {/if}
 
   {#if confirming}
@@ -114,7 +116,7 @@
     </div>
   {/if}
 
-  {#if ap.reason}<p class="reason">{ap.reason}</p>{/if}
+  {#if reason}<p class="reason">{reason}</p>{/if}
 
   {#if current}
     <div class="well task">
@@ -125,7 +127,7 @@
         {#key current.step}<span class="ellip xfade">{current.step}</span>{/key}
       </div>
       <div class="ttl clamp-2" title={current.title}>{current.title}</div>
-      <div class="tmeta tabular">running for {elapsed(current.startedAt, app.now)}</div>
+      <div class="tmeta tabular">{elapsed(current.startedAt, app.now)}</div>
     </div>
   {/if}
 
@@ -134,7 +136,7 @@
   {/if}
 
   {#if media.phone && s.projects.length > 0}
-    <a href="#/projects" class="link link-nav plink-b">{enabled.length} of {plural(s.projects.length, 'project')} enabled</a>
+    <a href="#/projects" class="link link-nav plink-b">{enabled.length}/{s.projects.length} enabled</a>
   {/if}
 </div>
 

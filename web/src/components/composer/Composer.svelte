@@ -26,7 +26,8 @@
   import { motion } from '../../lib/motion.svelte.ts';
   import { shortcut } from '../../lib/shortcuts.svelte.ts';
   import { stopRun, pending } from '../../lib/actions.ts';
-  import { pct, range } from '../../lib/format.ts';
+  import { pct } from '../../lib/format.ts';
+  import { tooltip } from '../../lib/tooltip.ts';
 
   let { s, class: cls = '', style = undefined }: { s: AppState; class?: string; style?: string } = $props();
 
@@ -227,7 +228,7 @@
           bind:this={ta}
           bind:value={draft.value}
           class="input ta"
-          placeholder="Ask Claude anything. It's sent exactly as you write it."
+          placeholder="Ask Claude anything"
           rows="2"
           onfocus={onFocus}
           onblur={() => (focused = false)}
@@ -236,13 +237,13 @@
         ></textarea>
 
         <div class="est">
-          <EstimateBar estimate={done ? (done.estimate ?? est?.estimate ?? null) : (est?.estimate ?? null)} {usage} actual={done ? done.actualWindow : null} />
+          <EstimateBar compact estimate={done ? (done.estimate ?? est?.estimate ?? null) : (est?.estimate ?? null)} {usage} actual={done ? done.actualWindow : null} />
         </div>
 
         {#if busyProject}
-          <p class="warn" role="status"><Icon name="alert" size={14} /> Autopilot is working in {busyProject.name} right now.</p>
+          <p class="warn" role="status"><Icon name="alert" size={14} /> Autopilot is busy in {busyProject.name}</p>
         {:else if overBudget && est?.estimate.window}
-          <p class="warn" role="status"><Icon name="alert" size={14} /> This may run past your 5-hour budget (est {range(est.estimate.window.lo, est.estimate.window.hi).replace('~', '')}, {pct(left)} left).</p>
+          <p class="warn" role="status"><Icon name="alert" size={14} /> May exceed the 5h budget ({pct(left)} left)</p>
         {/if}
 
         {#if media.phone}
@@ -257,7 +258,7 @@
 
         <div class="foot">
           <span class="note">
-            {#if est?.choice.appendNote}Low adds a short “work economically” note after your prompt.{:else}Your prompt is sent unchanged.{/if}
+            {#if est?.choice.appendNote}<span use:tooltip={'Low adds a short “work economically” note after your prompt'}>+ economy note</span>{/if}
           </span>
           <div class="acts">
             {#if running && runId !== null}
