@@ -135,7 +135,13 @@
         </div>
       {/if}
     </div>
-    <div class="az-dial"><AutopilotDial size={140} /></div>
+    <section class="az-effort" aria-labelledby="az-effort-h">
+      <div class="eff-head">
+        <h3 id="az-effort-h" class="t-label">Effort</h3>
+        <span class="eff-note">from the next card</span>
+      </div>
+      <AutopilotDial />
+    </section>
   </div>
 
   {#if shown.length}
@@ -152,26 +158,52 @@
 <style>
   .az {
     min-width: 0;
+    container-type: inline-size;
   }
+  /* Status and controls, then effort: side by side once the zone is wide enough, stacked below that. */
   .az-top {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
   }
   .az-main {
-    flex: 1;
     min-width: 0;
   }
-  .az-dial {
+  .az-effort {
     display: flex;
-    flex-shrink: 0;
-    justify-content: center;
+    flex-direction: column;
+    align-items: center;
+    min-width: 0;
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line-subtle);
   }
-  @media (min-width: 768px) {
+  .eff-head {
+    display: flex;
+    align-self: stretch;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .eff-head .t-label {
+    color: var(--ink-3);
+  }
+  .eff-note {
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  @container (min-width: 620px) {
     .az-top {
-      flex-direction: row;
-      align-items: flex-start;
-      gap: 20px;
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .az-main {
+      padding-right: 20px;
+    }
+    .az-effort {
+      margin-top: 0;
+      padding: 0 0 0 20px;
+      border-top: 0;
+      border-left: 1px solid var(--line-subtle);
     }
   }
   .plink {

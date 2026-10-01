@@ -138,7 +138,6 @@
       {#if enabledCount === 0 && !s?.autopilot.enabled}
         <p class="hint"><a class="link" href="#/projects/new" onclick={onclose}>Add a project</a> to start.</p>
       {/if}
-      <div class="effort"><AutopilotDial size={140} /></div>
     </section>
   {/if}
 
@@ -157,6 +156,16 @@
         {@render gaugeBlock(g.window)}
         {@render gaugeBlock(g.week)}
       </div>
+    </section>
+  {/if}
+
+  {#if ap}
+    <section class="effort" aria-label="Autopilot effort">
+      <div class="g-head">
+        <span class="t-label">Effort</span>
+        <span class="g-src">from the next card</span>
+      </div>
+      <AutopilotDial />
     </section>
   {/if}
 
@@ -213,11 +222,6 @@
     line-height: 20px;
     font-weight: 550;
   }
-  .effort {
-    display: flex;
-    justify-content: center;
-    margin-top: 14px;
-  }
   .ctl {
     display: flex;
     flex-wrap: wrap;
@@ -234,9 +238,19 @@
     font-size: 13px;
     color: var(--ink-3);
   }
+  .effort,
   .gauges {
     padding-top: 14px;
     border-top: 1px solid var(--line-subtle);
+  }
+  .effort {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  .effort .g-head {
+    align-self: stretch;
+    margin-bottom: 14px;
   }
   .g-head {
     display: flex;
