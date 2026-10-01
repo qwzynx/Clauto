@@ -8,7 +8,7 @@
   "workspaces": ["server", "web"],
   "bin": { "clauto": "bin/clauto" },
   "scripts": {
-    "dev": "npm run dev -w web & npm run dev -w server",
+    "dev": "node scripts/dev.mjs",
     "build": "npm run build -w web",
     "start": "node server/src/cli.ts serve",
     "setup": "./install.sh",

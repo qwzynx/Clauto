@@ -7,7 +7,7 @@ export default defineConfig({
   server: {
     host: true,
     port: 5173,
-    proxy: { '/api': { target: 'http://localhost:4711', changeOrigin: false } },
+    proxy: { '/api': { target: `http://localhost:${process.env.CLAUTO_API_PORT ?? 4711}`, changeOrigin: false } },
   },
   build: { target: 'es2022', chunkSizeWarningLimit: 400 },
 });
