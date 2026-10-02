@@ -11,6 +11,8 @@
     sub = '',
     size = 220,
     labels = {},
+    stops,
+    arcLabels = true,
     label = 'Usage level',
     stepPresets = false,
     onchange,
@@ -20,6 +22,10 @@
     sub?: string;
     size?: number;
     labels?: Partial<Record<PresetId, string>>;
+    /** Detents in place of Low, Balanced and Max, left to right: each covers values up to `until`. */
+    stops?: { id: string; label: string; at: number; until: number }[];
+    /** Names around the arc. Without them the arc keeps its ticks and the strip below names the stops. */
+    arcLabels?: boolean;
     /** Accessible name of the slider. */
     label?: string;
     /** Arrow keys step from preset to preset instead of nudging the value. */
@@ -28,11 +34,13 @@
     onchange?: (value: number) => void;
   } = $props();
 
-  const PRESETS: { id: PresetId; label: string; at: number }[] = $derived([
-    { id: 'low', label: labels.low ?? 'Low', at: 0.15 },
-    { id: 'balanced', label: labels.balanced ?? 'Balanced', at: 0.5 },
-    { id: 'max', label: labels.max ?? 'Max', at: 0.9 },
-  ]);
+  const PRESETS: { id: string; label: string; at: number; until: number }[] = $derived(
+    stops ?? [
+      { id: 'low', label: labels.low ?? 'Low', at: 0.15, until: 0.34 },
+      { id: 'balanced', label: labels.balanced ?? 'Balanced', at: 0.5, until: 0.67 },
+      { id: 'max', label: labels.max ?? 'Max', at: 0.9, until: Infinity },
+    ],
+  );
 
   const w = $derived(size);
   const h = $derived(size * 0.62);
@@ -40,6 +48,9 @@
   const cy = $derived(size * 0.54);
   const r = $derived(size * 0.4);
   const stroke = 10;
+  // Without names above the arc, the band they sat in is cropped off, leaving room for the grown knob.
+  const top = $derived(arcLabels ? 0 : cy - r - 14);
+  const vh = $derived(h - top);
 
   const angle = (v: number) => Math.PI * (1 - v); // 0 → left (π), 1 → right (0)
   const pt = (v: number, rad = r) => ({ x: cx + rad * Math.cos(angle(v)), y: cy - rad * Math.sin(angle(v)) });
@@ -55,8 +66,9 @@
     PRESETS.map((p) => ({ ...p, a: pt(p.at, r - stroke - 4), b: pt(p.at, r - stroke + 1), lbl: pt(p.at, r + stroke + 12) })),
   );
 
-  const preset = $derived(value < 0.34 ? 'low' : value < 0.67 ? 'balanced' : 'max');
-  const presetLabel = $derived(PRESETS.find((p) => p.id === preset)!.label);
+  const current = $derived(PRESETS.find((p) => value < p.until) ?? PRESETS[PRESETS.length - 1]);
+  const preset = $derived(current.id);
+  const presetLabel = $derived(current.label);
 
   let svg: SVGSVGElement;
   let dragging = $state(false);
@@ -78,9 +90,9 @@
   function toValue(clientX: number, clientY: number) {
     if (!box) return value;
     const x = ((clientX - box.left) / box.width) * w - cx;
-    const y = cy - ((clientY - box.top) / box.height) * h;
+    const y = cy - top - ((clientY - box.top) / box.height) * vh;
     let v = y < 0 ? (value < 0.5 ? 0 : 1) : 1 - Math.atan2(y, x) / Math.PI;
-    // Gentle snap to the three detents.
+    // Gentle snap to the detents.
     for (const p of PRESETS) if (Math.abs(v - p.at) < 0.035) v = p.at;
     return Math.round(Math.min(1, Math.max(0, v)) * 100) / 100;
   }
@@ -103,7 +115,7 @@
     box = svg.getBoundingClientRect();
     // Only the ring grabs; a click on the readout in the middle does nothing.
     const x = ((e.clientX - box.left) / box.width) * w - cx;
-    const y = cy - ((e.clientY - box.top) / box.height) * h;
+    const y = cy - top - ((e.clientY - box.top) / box.height) * vh;
     if (Math.hypot(x, y) < r * 0.55) return;
     e.preventDefault();
     svg.focus({ preventScroll: true });
@@ -130,9 +142,7 @@
     else if (dir) value = Math.min(1, Math.max(0, +(value + dir * step).toFixed(2)));
     else if (e.key === 'Home') value = 0;
     else if (e.key === 'End') value = 1;
-    else if (e.key === '1') value = 0.15;
-    else if (e.key === '2') value = 0.5;
-    else if (e.key === '3') value = 0.9;
+    else if (/^[1-9]$/.test(e.key) && PRESETS[+e.key - 1]) value = PRESETS[+e.key - 1].at;
     else return;
     e.preventDefault();
     onchange?.(value);
@@ -145,8 +155,8 @@
   <svg
     bind:this={svg}
     width={w}
-    height={h}
-    viewBox="0 0 {w} {h}"
+    height={vh}
+    viewBox="0 {top} {w} {vh}"
     class="touch-none overflow-visible outline-none {dragging ? 'cursor-grabbing' : 'cursor-grab'}"
     role="slider"
     tabindex="0"
@@ -183,15 +193,17 @@
     <!-- detents -->
     {#each detents as p (p.id)}
       <line x1={p.a.x} y1={p.a.y} x2={p.b.x} y2={p.b.y} stroke={preset === p.id ? 'var(--ink-1)' : 'var(--ink-4)'} stroke-width="2" stroke-linecap="round" />
-      <text
-        x={p.lbl.x}
-        y={p.lbl.y}
-        text-anchor={p.at < 0.3 ? 'end' : p.at > 0.7 ? 'start' : 'middle'}
-        dominant-baseline="middle"
-        style="font-size: 11.5px; font-weight: {preset === p.id ? 650 : 500}; fill: {preset === p.id ? 'var(--ink-1)' : 'var(--ink-3)'}"
-      >
-        {p.label}
-      </text>
+      {#if arcLabels}
+        <text
+          x={p.lbl.x}
+          y={p.lbl.y}
+          text-anchor={p.at < 0.4 ? 'end' : p.at > 0.6 ? 'start' : 'middle'}
+          dominant-baseline="middle"
+          style="font-size: 11.5px; font-weight: {preset === p.id ? 650 : 500}; fill: {preset === p.id ? 'var(--ink-1)' : 'var(--ink-3)'}"
+        >
+          {p.label}
+        </text>
+      {/if}
     {/each}
     <!-- knob: moved with a transform, grown with a scale, so neither re-lays out the SVG -->
     <g transform="translate({knob.x} {knob.y})" pointer-events="none">
@@ -207,6 +219,7 @@
       size="sm"
       label="{label} presets"
       options={PRESETS.map((p) => [p.id, p.label] as const)}
+      fit={PRESETS.length > 3}
       value={preset}
       onchange={(id) => {
         value = PRESETS.find((p) => p.id === id)!.at;

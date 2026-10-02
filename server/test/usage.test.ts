@@ -10,7 +10,10 @@ import { autoRung, choose, complexity, isAuto, parseTag, pickRung, presetOf, tag
 import { inActiveHours, nextActiveStart, nextMidnight } from '../src/autopilot/hours.ts';
 import { Autopilot } from '../src/autopilot/loop.ts';
 import type { Ctx } from '../src/autopilot/task.ts';
-import type { Project } from '../../shared/types.ts';
+import { lean, relCost } from '../src/usage/lean.ts';
+import { LocalSpend, messageUnits } from '../src/usage/spend.ts';
+import { AUTOPILOT_EFFORTS, type AutopilotEffort, type Effort, type Project, type Rung } from '../../shared/types.ts';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { weekCapToday } from '../../shared/limits.ts';
 import { parseUsage } from '../src/claude/usage-api.ts';
 import type { RateInfo } from '../src/claude/types.ts';
@@ -120,6 +123,84 @@ test('usage from outside Clauto does not inflate the ratio', () => {
   const r = u.ratio('window').value;
   assert.ok(r >= 2.5 && r <= 3.5, `ratio=${r}`);
   assert.ok(u.ratio('week').value <= r);
+});
+
+test('a transcript message is priced the way Claude Code prices a run', () => {
+  // The usage of the recorded Haiku run in fixtures/claude-stream.jsonl, which reported total_cost_usd 0.0196896.
+  const usage = { input_tokens: 10, output_tokens: 43, cache_read_input_tokens: 12306, cache_creation_input_tokens: 9117, cache_creation: { ephemeral_1h_input_tokens: 9117, ephemeral_5m_input_tokens: 0 } };
+  assert.ok(Math.abs(messageUnits('claude-haiku-4-5-20251001', usage) - 0.0196896) < 1e-9);
+  // Opus 5.5 reads its cache at 0.05× its input price ($0.20 on $4), and fast mode costs twice as much.
+  assert.ok(Math.abs(messageUnits('claude-opus-5-5', { cache_read_input_tokens: 1e6 }) - 0.2) < 1e-9);
+  assert.ok(Math.abs(messageUnits('claude-opus-5-5', { output_tokens: 1e6, speed: 'fast' }) - 40) < 1e-9);
+});
+
+test('local spend reads only what transcripts appended, counting each message once', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clauto-spend-'));
+  mkdirSync(join(dir, 'proj', 'sess', 'subagents'), { recursive: true });
+  const now = Date.parse('2026-10-02T12:00:00Z');
+  const line = (id: string, at: string, output: number, model = 'claude-sonnet-5-5') =>
+    JSON.stringify({ type: 'assistant', timestamp: at, requestId: `req-${id}`, message: { id, model, usage: { output_tokens: output } } }) + '\n';
+  const main = join(dir, 'proj', 's.jsonl');
+  // One message written per content block, the last carrying the full usage; a synthetic one costs nothing.
+  writeFileSync(main, line('a', '2026-10-02T10:00:00Z', 50_000) + line('a', '2026-10-02T10:00:00Z', 100_000) + line('x', '2026-10-02T10:00:00Z', 1e6, '<synthetic>'));
+  writeFileSync(join(dir, 'proj', 'sess', 'subagents', 'agent-1.jsonl'), line('b', '2026-10-02T11:00:00Z', 100_000, 'claude-haiku-4-5'));
+  // A week old: outside what is kept.
+  writeFileSync(join(dir, 'proj', 'old.jsonl'), line('c', '2026-09-20T11:00:00Z', 100_000));
+  const s = new LocalSpend(dir, () => now);
+  await s.refresh();
+  const sonnet = (2 * 5 * 100_000) / 1e6;
+  const haiku = (1 * 5 * 100_000) / 1e6;
+  assert.ok(Math.abs(s.between(0, now) - (sonnet + haiku)) < 1e-9);
+  assert.ok(Math.abs(s.between(Date.parse('2026-10-02T10:30:00Z'), now) - haiku) < 1e-9);
+  // A half-written line waits for the rest; the same message seen again in a resumed session counts once.
+  appendFileSync(main, line('a', '2026-10-02T10:00:00Z', 100_000) + line('d', '2026-10-02T11:30:00Z', 100_000).slice(0, 40));
+  await s.refresh();
+  assert.ok(Math.abs(s.between(0, now) - (sonnet + haiku)) < 1e-9);
+  appendFileSync(main, line('d', '2026-10-02T11:30:00Z', 100_000).slice(40));
+  await s.refresh();
+  assert.ok(Math.abs(s.between(0, now) - (2 * sonnet + haiku)) < 1e-9);
+});
+
+test('with the machine spend readable, every usage poll teaches the ratio, the user\'s own sessions included', () => {
+  let now = 1000;
+  const spent: { t: number; units: number }[] = [];
+  const meter = { available: true, refresh: async () => {}, between: (a: number, b: number) => spent.filter((e) => e.t > a && e.t <= b).reduce((s, e) => s + e.units, 0) };
+  const u = new UsageTracker(tmpDb(), () => now, () => null, meter);
+  // Claude reports the same reset a few milliseconds apart from one reading to the next.
+  const poll = (w: number, jitter: number) => u.applyRate({ ...rate(w, 1, 5_000_000 + jitter) });
+  poll(10, 0);
+  // Clauto's run costs 0.2, the user's own session 1.8: the window moves 4 points for 2 units.
+  for (let i = 1; i <= 4; i++) {
+    now += 300_000;
+    spent.push({ t: now - 1, units: 0.5 });
+    poll(10 + i, i * 7);
+  }
+  const r = u.ratio('window');
+  assert.equal(r.learned, true);
+  assert.equal(r.value, 2);
+  // A run's own reading doesn't teach anything while polls do: it can't be lined up with the spend before it.
+  u.recordRun(0.1, rate(40, 1, 5_000_000));
+  assert.equal(u.ratio('window').value, 2);
+});
+
+test('each kind of run learns its own cost, so idea runs do not inflate what a prompt is expected to cost', () => {
+  const db = tmpDb();
+  const est = new Estimator(db, new UsageTracker(db));
+  const choice = choose(DEFAULT_SETTINGS, 0.5, 'Add a button');
+  const prompt = features('Add a button', choice, 'prompt');
+  const ideas = features('Add a button', choice, 'ideas');
+  assert.ok(priorUnits(ideas).mid > priorUnits(prompt).mid);
+  const before = est.estimate(prompt).units.mid;
+  const insert = db.sql.prepare(
+    `INSERT INTO runs (kind, model, effort, preset, prompt, features, status, started_at, cost_units) VALUES (?, ?, ?, 'balanced', 'x', ?, 'done', 0, ?)`,
+  );
+  for (let i = 0; i < 20; i++) insert.run('ideas', choice.model, choice.effort, JSON.stringify(ideas), priorUnits(ideas).mid * 4);
+  est.invalidate();
+  const ideasMoved = est.estimate(ideas).units.mid / priorUnits(ideas).mid;
+  const promptMoved = est.estimate(prompt).units.mid / before;
+  assert.ok(ideasMoved > 3, `ideas ×${ideasMoved}`);
+  // Some of it is shared (the machine or the plan may simply cost more), most of it stays with the kind.
+  assert.ok(promptMoved > 1 && Math.log(promptMoved) < Math.log(ideasMoved) / 2, `prompt ×${promptMoved}`);
 });
 
 test('ratios learned the old way are dropped', () => {
@@ -394,11 +475,36 @@ test('subagents on other models count toward the run but not toward which model 
   assert.equal(est.resolve('opus'), 'claude-opus-5');
 });
 
-test('autopilot effort: Auto follows the project, Fast and Thorough lean every project while the card size still moves the pick', () => {
+const rung = (model: string, effort: Effort) => ({ model, effort });
+
+test('autopilot effort leans on what Auto picks for the card: a card that needs Opus stays on Opus', () => {
+  const ladder = DEFAULT_SETTINGS.ladder;
+  // What Auto picks across card sizes on the default ladder, and what each setting makes of it.
+  const table: [Rung, Record<Exclude<AutopilotEffort, 'auto'>, Rung>][] = [
+    [rung('sonnet', 'high'), { fastest: rung('sonnet', 'low'), fast: rung('sonnet', 'low'), thorough: rung('sonnet', 'xhigh'), max: rung('opus', 'medium') }],
+    [rung('opus', 'medium'), { fastest: rung('sonnet', 'low'), fast: rung('sonnet', 'high'), thorough: rung('opus', 'high'), max: rung('opus', 'xhigh') }],
+    [rung('opus', 'high'), { fastest: rung('sonnet', 'medium'), fast: rung('opus', 'low'), thorough: rung('opus', 'xhigh'), max: rung('opus', 'max') }],
+    [rung('opus', 'max'), { fastest: rung('opus', 'low'), fast: rung('opus', 'medium'), thorough: rung('opus', 'max'), max: rung('opus', 'max') }],
+  ];
+  for (const [base, want] of table) {
+    assert.deepEqual(lean(ladder, base, 'auto', false), base);
+    for (const [effort, r] of Object.entries(want)) {
+      assert.deepEqual({ ...lean(ladder, base, effort as AutopilotEffort, false) }, r, `${effort} on ${base.model} ${base.effort}`);
+    }
+  }
+  // Every step spends at least as much as the one below it, for every card.
+  for (const base of ladder) {
+    const costs = AUTOPILOT_EFFORTS.map((e) => relCost(lean(ladder, base, e, false)));
+    assert.deepEqual(costs, [...costs].sort((a, b) => a - b), `${base.model} ${base.effort}: ${costs}`);
+  }
+  // A pinned or tagged model stays at any setting; Haiku has no effort to turn.
+  assert.deepEqual({ ...lean(ladder, rung('fable', 'high'), 'fastest', true) }, rung('fable', 'low'));
+  assert.deepEqual(lean(ladder, rung('haiku', 'low'), 'fast', false), rung('haiku', 'low'));
+});
+
+test('autopilot effort: Auto follows the project, the other settings lean each card from there', () => {
   const db = tmpDb();
   const ap = new Autopilot({ db, settings: () => DEFAULT_SETTINGS } as unknown as Ctx);
-  const ladder = DEFAULT_SETTINGS.ladder;
-  const rank = (c: { model: string; effort: string }) => ladder.findIndex((r) => r.model === c.model && r.effort === c.effort);
   const project = (extra: Partial<Project> = {}) => ({ id: 1, dial: PRESET_DIAL.balanced, model: undefined, effort: undefined, ...extra }) as Project;
   const small = 'Fix a typo in README.md';
   const big = 'Refactor the whole sync engine end-to-end: redesign the storage layer, migrate the schema, and optimize performance across every module.';
@@ -408,22 +514,28 @@ test('autopilot effort: Auto follows the project, Fast and Thorough lean every p
   assert.deepEqual(auto, choose(DEFAULT_SETTINGS, PRESET_DIAL.balanced, small, { model: undefined, effort: undefined }, true));
   // Auto keeps a project's own pin.
   assert.deepEqual(ap.choiceFor(project({ model: 'opus', effort: 'high' }), small, null), { ...auto, model: 'opus', effort: 'high' });
+  const autoBig = ap.choiceFor(project(), big, null);
+  assert.equal(autoBig.model, 'opus');
 
   ap.setEffort('fast');
   const fast = ap.choiceFor(project(), small, null);
   assert.equal(fast.preset, 'low');
-  assert.ok(rank(fast) < rank(auto));
-  assert.ok(rank(ap.choiceFor(project(), big, null)) > rank(fast), 'a big card still gets a stronger rung');
-  // The lean replaces the project's dial and pinned effort; a pinned model stays.
-  assert.equal(ap.choiceFor(project({ dial: PRESET_DIAL.max }), small, null).preset, 'low');
-  assert.deepEqual(ap.choiceFor(project({ model: 'opus', effort: 'max' }), small, null), { ...fast, model: 'opus' });
+  assert.equal(fast.appendNote, DEFAULT_SETTINGS.economyNote);
+  assert.ok(relCost(fast) < relCost(auto));
+  assert.equal(ap.choiceFor(project(), big, null).model, 'opus', 'a big card keeps its model');
+  // A project pinned to Opus max: Fast turns the effort down and keeps Opus.
+  assert.deepEqual(ap.choiceFor(project({ model: 'opus', effort: 'max' }), small, null), { ...fast, model: 'opus', effort: 'medium' });
+  ap.setEffort('fastest');
+  assert.deepEqual(ap.choiceFor(project({ model: 'opus', effort: 'max' }), small, null), { ...fast, model: 'opus', effort: 'low' });
 
   ap.setEffort('thorough');
   const thorough = ap.choiceFor(project(), small, null);
   assert.equal(thorough.preset, 'max');
-  assert.ok(rank(thorough) > rank(auto));
+  assert.equal(thorough.appendNote, '');
+  assert.ok(relCost(thorough) > relCost(auto));
 
-  // A card's tag still wins, and the setting survives a restart.
-  assert.deepEqual(ap.choiceFor(project(), small, { model: 'haiku', effort: 'low' }), { ...thorough, model: 'haiku', effort: 'low' });
-  assert.equal(new Autopilot({ db, settings: () => DEFAULT_SETTINGS } as unknown as Ctx).status.effort, 'thorough');
+  // A tag naming its effort runs as written, and the setting survives a restart.
+  ap.setEffort('max');
+  assert.deepEqual(ap.choiceFor(project(), small, { model: 'haiku', effort: 'low' }), { ...auto, model: 'haiku', effort: 'low' });
+  assert.equal(new Autopilot({ db, settings: () => DEFAULT_SETTINGS } as unknown as Ctx).status.effort, 'max');
 });

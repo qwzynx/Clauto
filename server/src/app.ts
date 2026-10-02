@@ -13,6 +13,7 @@ import { PathGuard, resolveBoardFile, isDir } from './paths.ts';
 import { BoardStore } from './kanban/board.ts';
 import { BoardWatcher } from './kanban/watcher.ts';
 import { UsageTracker } from './usage/limits.ts';
+import { LocalSpend } from './usage/spend.ts';
 import { Estimator, features } from './usage/estimator.ts';
 import { choose } from './usage/presets.ts';
 import { Runner, toSummary } from './runner.ts';
@@ -50,10 +51,15 @@ export function createApp(opts: { db?: Db } = {}) {
   const guard = new PathGuard(db.listProjects(), [dataDir()]);
   const store = new BoardStore(guard);
   const settings = () => db.getSettings();
-  const usage = new UsageTracker(db, Date.now, () => {
-    const s = settings();
-    return s.billing === 'api' ? { windowUsd: s.apiWindowUsd, weekUsd: s.apiWeekUsd } : null;
-  });
+  const usage = new UsageTracker(
+    db,
+    Date.now,
+    () => {
+      const s = settings();
+      return s.billing === 'api' ? { windowUsd: s.apiWindowUsd, weekUsd: s.apiWeekUsd } : null;
+    },
+    new LocalSpend(),
+  );
   const estimator = new Estimator(db, usage);
   const runner = new Runner(db, hub, usage, estimator);
   const notifier = new Notifier(hub, settings);

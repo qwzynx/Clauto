@@ -192,9 +192,12 @@ export interface AutopilotStatus {
   effort: AutopilotEffort;
 }
 
-/** How hard autopilot works: 'auto' follows each project's dial; 'fast' and 'thorough' lean every project cheaper or stronger, and each card's size still picks the model. */
-export type AutopilotEffort = 'fast' | 'auto' | 'thorough';
-export const AUTOPILOT_EFFORTS: AutopilotEffort[] = ['fast', 'auto', 'thorough'];
+/**
+ * How hard autopilot works, from least to most usage. 'auto' runs each card on what its project's dial
+ * picks for it; the others spend less or more than that on the same card, keeping its model where they can.
+ */
+export type AutopilotEffort = 'fastest' | 'fast' | 'auto' | 'thorough' | 'max';
+export const AUTOPILOT_EFFORTS: AutopilotEffort[] = ['fastest', 'fast', 'auto', 'thorough', 'max'];
 
 export interface CardView {
   id: string | null;

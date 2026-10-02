@@ -11,9 +11,11 @@ interface Acc {
   resetsAt: number | null;
   startPct: number | null;
   units: number;
+  /** When the stretch started, for measuring everything spent on the machine since (see SpendSource). */
+  since?: number | null;
 }
 
-/** One measured stretch: Clauto spent `units` while the limit moved `delta` points. */
+/** One measured stretch: `units` were spent while the limit moved `delta` points. */
 interface Obs {
   units: number;
   delta: number;
@@ -52,6 +54,14 @@ export interface ApiBudget {
   weekUsd: number;
 }
 
+/** Everything Claude Code spent on this machine, Clauto's runs and the user's own sessions alike (see LocalSpend). */
+export interface SpendSource {
+  readonly available: boolean;
+  refresh(): Promise<void>;
+  /** Units spent after `from`, up to and including `to`. */
+  between(from: number, to: number): number;
+}
+
 /** API rate limits are per minute; after a 429 wait about this long. */
 const API_BACKOFF_MS = 60_000;
 
@@ -59,10 +69,12 @@ const API_BACKOFF_MS = 60_000;
 const PRIOR_RATIO: Record<Kind, number> = { window: 2.5, week: 0.25 };
 /** Plausible bounds, from a small plan (a few dollars per window) to the largest. */
 const RATIO_BOUNDS: Record<Kind, [number, number]> = { window: [0.1, 60], week: [0.01, 10] };
-/** A stretch is measured once Clauto has spent enough to move the limit about this many points. */
+/** A stretch is measured once enough was spent to move the limit about this many points. */
 const OBS_POINTS = 3;
 const MAX_OBS = 40;
-const VERSION = 2;
+/** Claude reports the same reset a few milliseconds apart from one reading to the next. */
+const SAME_RESET_MS = 10 * 60_000;
+const VERSION = 3;
 
 function fresh(): Meta {
   return {
@@ -91,18 +103,34 @@ export class UsageTracker {
   now: () => number;
   /** Non-null while runs bill an API key: usage is then exact spend against these budgets. */
   private budget: () => ApiBudget | null;
+  private spend: SpendSource | null;
 
-  constructor(db: Db, now: () => number = Date.now, budget: () => ApiBudget | null = () => null) {
+  constructor(db: Db, now: () => number = Date.now, budget: () => ApiBudget | null = () => null, spend: SpendSource | null = null) {
     this.db = db;
     this.now = now;
     this.budget = budget;
+    this.spend = spend;
+  }
+
+  /** The machine's spend, when its transcripts can be read. */
+  private meter(): SpendSource | null {
+    return this.spend?.available ? this.spend : null;
+  }
+
+  /** Read new transcript lines, so the next reading is compared with everything spent up to it. */
+  async refreshSpend() {
+    try {
+      await this.meter()?.refresh();
+    } catch (e) {
+      console.error('[usage] reading Claude Code transcripts:', e);
+    }
   }
 
   private load(): Meta {
     const m = this.db.getMeta<Meta | null>('usage', null);
     if (!m) return fresh();
     if (m.v !== VERSION) {
-      // Ratios learned before v2 blamed usage from outside Clauto on its runs; start over.
+      // Ratios learned before v3 blamed the user's own Claude Code sessions on Clauto's runs; start over.
       const f = fresh();
       return { ...f, ...m, ratio: f.ratio, learned: f.learned, acc: f.acc, obs: f.obs, v: VERSION };
     }
@@ -206,8 +234,12 @@ export class UsageTracker {
 
     if (rate && (rate.windowPct !== null || rate.weekPct !== null)) {
       m.source = 'server';
-      this.learn(m, 'window', rate.windowPct, rate.windowResetsAt, units);
-      this.learn(m, 'week', rate.weekPct, rate.weekResetsAt, units);
+      // With the machine's spend readable, the usage polls do the learning: a run reports its reading
+      // from somewhere inside the run, so it can't be lined up with what was spent before it.
+      if (!this.meter()) {
+        this.learn(m, 'window', rate.windowPct, rate.windowResetsAt, units);
+        this.learn(m, 'week', rate.weekPct, rate.weekResetsAt, units);
+      }
       if (rate.windowPct !== null) m.window = { usedPct: rate.windowPct, resetsAt: rate.windowResetsAt };
       if (rate.weekPct !== null) m.week = { usedPct: rate.weekPct, resetsAt: rate.weekResetsAt };
       if (rate.status === 'allowed') m.rateLimitedUntil = null;
@@ -232,6 +264,11 @@ export class UsageTracker {
     const now = this.now();
     const changed = m.source !== 'server' || rate.windowPct !== m.window.usedPct || rate.weekPct !== m.week.usedPct;
     m.source = 'server';
+    const meter = this.meter();
+    if (meter) {
+      this.measure(m, meter, 'window', rate.windowPct, rate.windowResetsAt, now);
+      this.measure(m, meter, 'week', rate.weekPct, rate.weekResetsAt, now);
+    }
     if (rate.windowPct !== null) m.window = { usedPct: rate.windowPct, resetsAt: rate.windowResetsAt };
     if (rate.weekPct !== null) m.week = { usedPct: rate.weekPct, resetsAt: rate.weekResetsAt };
     if (rate.status === 'rejected') {
@@ -313,11 +350,12 @@ export class UsageTracker {
    * Stretches are closed by how much Clauto spent, never by how far the limit
    * moved, so a burst of outside use doesn't pick its own sample. Outside use
    * only ever inflates a stretch, so the ratio is a low quantile of them.
+   * Used only when the machine's spend can't be read (see measure).
    */
   private learn(m: Meta, kind: Kind, pct: number | null, resetsAt: number | null, units: number) {
     if (pct === null) return;
     const acc = m.acc[kind];
-    if (acc.resetsAt !== resetsAt || acc.startPct === null || pct < acc.startPct) {
+    if (!sameReset(acc.resetsAt, resetsAt) || acc.startPct === null || pct < acc.startPct) {
       m.acc[kind] = { resetsAt, startPct: pct, units: 0 };
       return;
     }
@@ -326,6 +364,25 @@ export class UsageTracker {
     if (acc.units * ratio >= OBS_POINTS) {
       this.observe(m, kind, { units: acc.units, delta: pct - acc.startPct });
       m.acc[kind] = { resetsAt, startPct: pct, units: 0 };
+    }
+  }
+
+  /**
+   * Like learn, but each stretch is compared with everything Claude Code spent on this machine,
+   * the user's own sessions included, so only use from elsewhere (claude.ai, another computer)
+   * still inflates it, and every usage poll can teach the ratio, not only Clauto's runs.
+   */
+  private measure(m: Meta, meter: SpendSource, kind: Kind, pct: number | null, resetsAt: number | null, now: number) {
+    if (pct === null) return;
+    const acc = m.acc[kind];
+    if (!sameReset(acc.resetsAt, resetsAt) || acc.startPct === null || acc.since == null || pct < acc.startPct) {
+      m.acc[kind] = { resetsAt, startPct: pct, units: 0, since: now };
+      return;
+    }
+    acc.units = meter.between(acc.since, now);
+    if (acc.units * (m.ratio[kind] ?? PRIOR_RATIO[kind]) >= OBS_POINTS) {
+      this.observe(m, kind, { units: acc.units, delta: pct - acc.startPct });
+      m.acc[kind] = { resetsAt, startPct: pct, units: 0, since: now };
     }
   }
 
@@ -367,6 +424,11 @@ export class UsageTracker {
       )
       .run(this.now(), s.window.usedPct, s.window.resetsAt, s.week.usedPct, s.week.resetsAt, s.source);
   }
+}
+
+/** Two readings belong to the same window when their resets agree to within a few minutes. */
+function sameReset(a: number | null, b: number | null): boolean {
+  return a !== null && b !== null && Math.abs(a - b) < SAME_RESET_MS;
 }
 
 /** Unit-weighted 25th percentile of the observed ratios, within plausible bounds. */

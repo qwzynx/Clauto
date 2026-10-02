@@ -5,11 +5,17 @@ import { family } from './presets.ts';
 
 const EFFORT_IDX: Record<string, number> = { low: 0, medium: 1, high: 2, xhigh: 3, max: 4 };
 /** Cost relative to `high`: each step up costs about 1.6× more on real Claude Code runs. */
-const EFFORT_MULT = [0.35, 0.6, 1, 1.6, 2.4];
+export const EFFORT_MULT = [0.35, 0.6, 1, 1.6, 2.4];
 /** A fresh run on a 1×-priced model at high effort (a Sonnet 5 run is 2× this, about $0.20). */
 const BASE_UNITS = 0.1;
-/** A task (implement, test, commit) versus a single prompt. */
-const TASK_MULT = 5;
+
+/** What a run is for: each kind costs differently for the same prompt, so each learns its own offset. */
+export type RunKind = 'prompt' | 'task' | 'ideas' | 'branch';
+/**
+ * Cost of each kind relative to a single prompt, measured on real runs: a task implements, tests and
+ * commits; an ideas run looks around the repository before it writes; a branch check only reads a list.
+ */
+const KIND_MULT: Record<RunKind, number> = { prompt: 1, task: 5, ideas: 2.5, branch: 0.4 };
 /** How many past runs the fit looks at, and how fast old ones fade (half-life in runs). */
 const HISTORY = 400;
 const HALF_LIFE = 80;
@@ -75,21 +81,25 @@ export interface Features {
   complexity: number;
   task: number;
   /** Older runs lack these; the fit reads them from the run row instead. */
+  kind?: RunKind;
   model?: string;
   projectId?: number | null;
 }
 
-export function features(prompt: string, choice: Choice, kind: 'prompt' | 'task', projectId: number | null = null): Features {
+export function features(prompt: string, choice: Choice, kind: RunKind, projectId: number | null = null): Features {
   return {
     tokens: Math.ceil(prompt.length / 4),
     effort: EFFORT_IDX[choice.effort] ?? 1,
     tier: weight(choice.model),
     complexity: choice.complexity,
     task: kind === 'task' ? 1 : 0,
+    kind,
     model: family(choice.model),
     projectId,
   };
 }
+
+const kindOf = (f: Features): RunKind => f.kind ?? (f.task ? 'task' : 'prompt');
 
 /** Calibrated on real Claude Code runs: cost grows with effort, model price, and prompt length^0.3. */
 export function priorUnits(f: Features): Range {
@@ -99,7 +109,7 @@ export function priorUnits(f: Features): Range {
     BASE_UNITS *
     f.tier *
     effort *
-    (f.task ? TASK_MULT : 1) *
+    (KIND_MULT[kindOf(f)] ?? 1) *
     Math.pow((20 + f.tokens) / 120, 0.3) *
     (0.5 + f.complexity);
   const k = Math.exp(Z * PRIOR_SIGMA);
@@ -141,6 +151,7 @@ export function ridge(X: number[][], y: number[], lambda: number | number[] = 0.
 
 interface Model {
   w: number[];
+  kinds: RunKind[];
   models: string[];
   projects: number[];
   sigma: number;
@@ -149,6 +160,7 @@ interface Model {
 
 interface Row {
   id: number;
+  kind: string;
   features: string;
   cost_units: number;
   model: string;
@@ -158,8 +170,10 @@ interface Row {
 
 /**
  * Predicts a run's cost in units as a p10–p90 range. It starts from priors and
- * learns a correction from every finished run: an overall offset, one per model
- * and per project, and slopes for effort, prompt size, complexity and kind.
+ * learns a correction from every finished run: an overall offset, one per kind of
+ * run, per model and per project, and slopes for effort, prompt size and complexity.
+ * Kinds learn apart, so autopilot's quick branch checks and idea runs don't skew
+ * what a prompt or a task is expected to cost.
  * Runs are compared with the prior for the model they actually ran on, so what a
  * Sonnet run teaches carries over to Opus and Fable in proportion to their price.
  * The ridge penalty pulls each part toward the prior, so a single run already
@@ -179,11 +193,13 @@ export class Estimator {
     this.cache = null;
   }
 
-  private vec(f: Features, m: Pick<Model, 'models' | 'projects'>): number[] {
-    const base = [1, (f.effort - 2) / 2, Math.log1p(f.tokens) - 5, f.complexity - 0.5, f.task];
+  private vec(f: Features, m: Pick<Model, 'kinds' | 'models' | 'projects'>): number[] {
+    const base = [1, (f.effort - 2) / 2, Math.log1p(f.tokens) - 5, f.complexity - 0.5];
     const fam = f.model ? family(f.model) : '';
+    const kind = kindOf(f);
     return [
       ...base,
+      ...m.kinds.map((x) => (x === kind ? 1 : 0)),
       ...m.models.map((x) => (x === fam ? 1 : 0)),
       ...m.projects.map((x) => (x === f.projectId ? 1 : 0)),
     ];
@@ -192,7 +208,7 @@ export class Estimator {
   private fit(): Model | null {
     const rows = this.db.sql
       .prepare(
-        `SELECT id, features, cost_units, model, models, project_id FROM runs
+        `SELECT id, kind, features, cost_units, model, models, project_id FROM runs
          WHERE status = 'done' AND cost_units > 0 AND features IS NOT NULL AND kind != 'probe'
          ORDER BY id DESC LIMIT ${HISTORY}`,
       )
@@ -206,9 +222,12 @@ export class Estimator {
       const fs = rows.map((r) => {
         const f = JSON.parse(r.features) as Features;
         const ran = mainModel(r.model, r.models ? JSON.parse(r.models) : null);
-        return { ...f, tier: weight(ran), model: family(r.model), projectId: r.project_id };
+        // Runs from before kinds were recorded read theirs from the row.
+        const kind = (r.kind in KIND_MULT ? r.kind : kindOf(f)) as RunKind;
+        return { ...f, kind, tier: weight(ran), model: family(r.model), projectId: r.project_id };
       });
       const shape = {
+        kinds: [...new Set(fs.map((f) => f.kind))],
         models: [...new Set(fs.map((f) => f.model))],
         projects: [...new Set(fs.map((f) => f.projectId).filter((p): p is number => p !== null))],
       };
@@ -216,8 +235,9 @@ export class Estimator {
       // Learn the gap between what happened and the prior, in log space.
       const y = rows.map((r, i) => Math.log(r.cost_units) - Math.log(priorUnits(fs[i]).mid));
       const wt = rows.map((_, i) => Math.pow(0.5, i / HALF_LIFE));
-      // The overall offset moves fastest, per-model and per-project offsets next, slopes need the most evidence.
-      const lambda = X[0].map((_, j) => (j === 0 ? 1 : j < 5 ? 6 : 2));
+      // Each kind keeps most of what its runs teach, so little of it spills over to other kinds through the shared parts;
+      // the overall offset moves next fastest, then per-model and per-project offsets; slopes need the most evidence.
+      const lambda = X[0].map((_, j) => (j === 0 ? 1 : j < 4 ? 6 : j < 4 + shape.kinds.length ? 0.25 : 2));
       const { w, inv } = ridge(X, y, lambda, wt);
       // Leave-one-out residuals, so the range reflects how well it predicts runs it hasn't seen.
       let ss = PRIOR_WEIGHT * PRIOR_SIGMA ** 2;

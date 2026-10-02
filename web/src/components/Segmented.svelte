@@ -8,6 +8,7 @@
     onchange,
     size = 'md',
     disabled = false,
+    fit = false,
   }: {
     options: readonly (readonly [T, string])[];
     value: T;
@@ -15,10 +16,29 @@
     onchange?: (v: T) => void;
     size?: 'sm' | 'md';
     disabled?: boolean;
+    /** Each option as wide as its label, instead of all as wide as the longest: for many options in little room. */
+    fit?: boolean;
   } = $props();
 
   const index = $derived(options.findIndex(([k]) => k === value));
   let group: HTMLDivElement;
+
+  // Options of different widths: the thumb is laid over the selected one by measuring it,
+  // again whenever the strip changes size (e.g. once the font has loaded). Until the strip is
+  // laid out (a panel still opening) there's no thumb, so it appears in place instead of growing in.
+  let fitted = $state<{ x: number; w: number } | null>(null);
+  $effect(() => {
+    if (!fit) return;
+    const i = index;
+    const measure = () => {
+      const b = group.querySelectorAll<HTMLElement>('[role=radio]')[i];
+      if (b?.offsetWidth) fitted = { x: b.offsetLeft, w: b.offsetWidth };
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(group);
+    return () => ro.disconnect();
+  });
 
   function pick(i: number, focus: boolean) {
     const k = options[i][0];
@@ -45,6 +65,7 @@
 <div
   class="seg seg-{size}"
   class:disabled
+  class:fit
   role="radiogroup"
   aria-label={label}
   aria-disabled={disabled || undefined}
@@ -53,8 +74,10 @@
   tabindex="-1"
   style="--n: {options.length}"
 >
-  {#if index >= 0}
+  {#if index >= 0 && !fit}
     <span class="thumb" style="transform: translateX({index * 100}%)" aria-hidden="true"></span>
+  {:else if index >= 0 && fitted}
+    <span class="thumb" style="transform: translateX({fitted.x - 2}px); width: {fitted.w}px" aria-hidden="true"></span>
   {/if}
   {#each options as [k, l], i (k)}
     <button
@@ -86,6 +109,9 @@
   .seg-sm {
     height: 28px;
   }
+  .seg.fit {
+    grid-auto-columns: auto;
+  }
   .seg.disabled {
     opacity: 0.4;
   }
@@ -101,6 +127,11 @@
       0 1px 2px rgb(0 0 0 / 0.08),
       0 0 0 1px var(--line);
     transition: transform var(--dur-3) var(--ease-spring);
+  }
+  .fit .thumb {
+    transition:
+      transform var(--dur-3) var(--ease-spring),
+      width var(--dur-3) var(--ease-spring);
   }
   .opt {
     position: relative;

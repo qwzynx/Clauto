@@ -4,8 +4,9 @@ import { TaskRunner, taskPrompt, fmtPct } from './task.ts';
 import { IdeaKeeper, IDEA_LANE } from './ideas.ts';
 import { inActiveHours, nextActiveStart, nextMidnight } from './hours.ts';
 import { WEEKDAYS, weekCapToday, weekdayIndex } from '../../../shared/limits.ts';
-import { choose, complexity, isAuto, tagOverride, PRESET_DIAL, type Tag } from '../usage/presets.ts';
+import { choose, complexity, isAuto, tagOverride, type Tag } from '../usage/presets.ts';
 import { features } from '../usage/estimator.ts';
+import { lean, LEAN } from '../usage/lean.ts';
 import { resolveBoardFile, isDir } from '../paths.ts';
 import { dataDir } from '../db.ts';
 import { WINDOW_MS } from '../usage/limits.ts';
@@ -20,8 +21,6 @@ const CLOCK_CHECK_MS = 60_000;
 const OUTAGE_FIRST_CHECK_MS = 60_000;
 /** Without Claude's usage report, limits older than this are checked with a prompt before work starts. */
 const USAGE_FRESH_MS = 5 * 60_000;
-/** Where Fast and Thorough set every project's dial. */
-const EFFORT_DIAL = { fast: PRESET_DIAL.low, thorough: PRESET_DIAL.max };
 
 /** Claude could not be reached; kept in meta so a restart keeps waiting instead of failing cards. */
 interface ProviderDown {
@@ -354,18 +353,25 @@ export class Autopilot {
   }
 
   /**
-   * A card's tag wins over the project's pinned model, which wins over the dial.
-   * Fast and Thorough replace the project's dial (and its pinned effort) with a lean that the card's size still moves.
+   * First what Auto runs the card on: a card's tag wins over the project's pinned model and effort,
+   * which win over the project's dial sizing the card up. The autopilot effort then spends less or
+   * more than that on the same card (see lean), keeping a pinned or tagged model. A tag that names
+   * its effort always runs as written.
    */
   choiceFor(p: Project, prompt: string, tag: Tag | null): Choice {
     const settings = this.c.settings();
+    const auto = isAuto(p.dial);
+    const manual = tag ? tagOverride(settings.ladder, tag, p.dial, complexity(prompt), auto) : { model: p.model || undefined, effort: p.effort };
+    const base = choose(settings, p.dial, prompt, manual, auto);
     const effort = this.status.effort;
-    const dial = effort === 'auto' ? p.dial : EFFORT_DIAL[effort];
-    const auto = effort !== 'auto' || isAuto(p.dial);
-    const manual = tag
-      ? tagOverride(settings.ladder, tag, dial, complexity(prompt), auto)
-      : { model: p.model || undefined, effort: effort === 'auto' ? p.effort : undefined };
-    return choose(settings, dial, prompt, manual, auto);
+    if (effort === 'auto' || tag?.effort) return base;
+    const down = LEAN[effort] < 1;
+    return {
+      ...base,
+      ...lean(settings.ladder, base, effort, !!(tag || p.model)),
+      preset: down ? 'low' : 'max',
+      appendNote: down ? settings.economyNote : '',
+    };
   }
 
   /**
@@ -445,7 +451,8 @@ export class Autopilot {
    */
   async syncUsage(): Promise<boolean> {
     if (this.c.settings().billing === 'api') return false;
-    const rate = await fetchClaudeUsage();
+    // The transcripts are read up to the same moment, so the reading is compared with everything spent before it.
+    const [rate] = await Promise.all([fetchClaudeUsage(), this.c.usage.refreshSpend()]);
     if (!rate) return false;
     const wait = () => `${this.c.usage.state().rateLimitedUntil}:${this.c.db.getMeta<number | null>('limitHitUnknown', null)}`;
     const before = wait();

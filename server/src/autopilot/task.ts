@@ -349,7 +349,7 @@ export class TaskRunner {
     this.onStep(task, 'looking for related branches');
     const full = card.body.trim() ? `${card.title}\n\n${card.body}` : card.title;
     const prompt = joinPrompt(parseTag(full, this.c.settings().ladder).text, open);
-    const feats = features(prompt, JOIN_CHOICE, 'prompt', p.id);
+    const feats = features(prompt, JOIN_CHOICE, 'branch', p.id);
     const exec = await this.c.runner.run({
       kind: 'branch',
       projectId: p.id,

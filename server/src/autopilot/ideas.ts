@@ -118,7 +118,7 @@ export class IdeaKeeper {
     const choice = ideaChoice(this.c.settings().ideas);
     const taken = this.titles(file);
     const prompt = ideasPrompt(n, taken);
-    const feats = features(prompt, choice, 'prompt', p.id);
+    const feats = features(prompt, choice, 'ideas', p.id);
     const exec = await this.c.runner.run({
       kind: 'ideas',
       projectId: p.id,

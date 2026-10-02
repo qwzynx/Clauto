@@ -42,7 +42,7 @@ export function pickRung(ladder: Rung[], dial: number, cx: number): Rung {
  * Autopilot's Auto setting (the middle of a project's dial) picks what does the card best:
  * even the smallest card starts from the middle of the ladder, and the card's complexity
  * climbs from there to the strongest rung. Where the knob sits inside the Auto region only
- * nudges the pick; Fast and Thorough pass a Low or Max dial to lean the whole range down or up.
+ * nudges the pick; autopilot's effort setting then leans it per card (see lean).
  */
 export function autoRung(ladder: Rung[], dial: number, cx: number): Rung {
   const n = ladder.length;
