@@ -53,8 +53,8 @@ export interface TaskRow {
   updated_at: number;
 }
 
-/** 'merged': the task branch was merged into the base branch from the review dialog. */
-export type TaskState = 'picked' | 'running' | 'verifying' | 'committing' | 'testing' | 'done' | 'blocked' | 'abandoned' | 'merged';
+/** 'merged': the task branch was merged into the base branch from the review dialog; 'discarded': its work was thrown away there. */
+export type TaskState = 'picked' | 'running' | 'verifying' | 'committing' | 'testing' | 'done' | 'blocked' | 'abandoned' | 'merged' | 'discarded';
 export const ACTIVE_STATES: TaskState[] = ['picked', 'running', 'verifying', 'committing'];
 
 export const RESULT_SCHEMA = {

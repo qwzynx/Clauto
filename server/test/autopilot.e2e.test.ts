@@ -793,3 +793,65 @@ test('a related card goes on the branch of the card it builds on, and they are r
   assert.equal(sh(f.repo, 'rev-list', '--count', 'main'), '3');
   assert.equal(f.inst.shipper.readyCount(p.id), 1);
 });
+
+test('review: discarding a card deletes its branch, and its card is redone, shelved or deleted', async () => {
+  const f = fixture(['[own-file] One', '[own-file] Two', '[own-file] Three']);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 3, 25000, 'all cards in Testing');
+  f.inst.autopilot.pause();
+  const p = f.db.listProjects()[0];
+  const view = await apiGet(f, `/projects/${p.id}/changes`);
+  const [one, two, three] = view.branches.map((b: any) => b.branch);
+
+  assert.equal((await apiPost(f, `/projects/${p.id}/discard`, { branch: one, card: 'nowhere' })).status, 400);
+  const res = await apiPost(f, `/projects/${p.id}/discard`, { branch: one, card: 'delete' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(((await res.json()) as any).branches.map((b: any) => b.branch), [two, three]);
+  assert.equal((await apiPost(f, `/projects/${p.id}/discard`, { branch: two, card: 'backlog' })).status, 200);
+  assert.equal((await apiPost(f, `/projects/${p.id}/discard`, { branch: three, card: 'requeue' })).status, 200);
+  // Gone already, so there is nothing left to discard.
+  assert.equal((await apiPost(f, `/projects/${p.id}/discard`, { branch: three, card: 'requeue' })).status, 409);
+
+  assert.equal(sh(f.repo, 'branch', '--list', 'clauto/*'), '');
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(sh(f.repo, 'rev-list', '--count', 'main'), '1');
+  const after = lanes(f.boardFile);
+  assert.deepEqual([after.Testing, after.Backlog, after['This week']], [[], ['[own-file] Two'], ['[own-file] Three']]);
+  assert.ok(!Object.values(after).flat().includes('[own-file] One'));
+  assert.match(readFileSync(f.boardFile, 'utf8'), /work discarded in review · 1 commit on clauto\//);
+  assert.equal(f.inst.shipper.readyCount(p.id), 0);
+  const events = f.db.sql.prepare("SELECT title, to_lane AS toLane FROM board_events WHERE note LIKE 'work discarded%' ORDER BY id").all() as { title: string; toLane: string }[];
+  assert.deepEqual(events.map((e) => [e.title, e.toLane]), [['[own-file] One', 'Deleted'], ['[own-file] Two', 'Backlog'], ['[own-file] Three', 'This week']]);
+
+  // The requeued card is done again, on a branch of its own.
+  f.inst.autopilot.start();
+  await until(() => lanes(f.boardFile).Testing.length === 1, 20000, 'requeued card in Testing');
+  f.inst.autopilot.pause();
+  assert.deepEqual((await apiGet(f, `/projects/${p.id}/changes`)).branches.map((b: any) => [b.title, b.ready]), [['[own-file] Three', true]]);
+});
+
+test('review: one commit can be dropped from a card branch, but never its only one', async () => {
+  const f = fixture(['[split] Two parts']);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
+  f.inst.autopilot.pause();
+  const p = f.db.listProjects()[0];
+  const [b] = (await apiGet(f, `/projects/${p.id}/changes`)).branches;
+  assert.deepEqual([b.commits.map((c: any) => c.subject), b.testsPassed], [['Add a', 'Add b and the work log'], true]);
+
+  const res = await apiPost(f, `/projects/${p.id}/drop-commit`, { branch: b.branch, sha: b.commits[0].sha });
+  assert.equal(res.status, 200);
+  const [after] = ((await res.json()) as any).branches;
+  assert.deepEqual(after.commits.map((c: any) => c.subject), ['Add b and the work log']);
+  assert.deepEqual(after.files.map((x: any) => x.path).sort(), ['b.txt', 'work.txt']);
+  // The tests ran on what the branch held before.
+  assert.equal(after.testsPassed, null);
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(sh(f.repo, 'status', '--porcelain'), '');
+  assert.match(readFileSync(f.boardFile, 'utf8'), /dropped commit [0-9a-f]+ \(Add a\) in review/);
+
+  const only = await apiPost(f, `/projects/${p.id}/drop-commit`, { branch: b.branch, sha: after.commits[0].sha });
+  assert.equal(only.status, 409);
+  assert.match(((await only.json()) as { error: string }).error, /only commit/);
+  assert.equal((await apiPost(f, `/projects/${p.id}/drop-commit`, { branch: b.branch, sha: 'deadbee' })).status, 409);
+});

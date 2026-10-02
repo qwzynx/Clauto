@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { fade } from 'svelte/transition';
-  import type { ChangesView, Project, ShipJob } from '../../../shared/types.ts';
+  import type { BranchChange, CardFate, ChangesView, Project, ShipJob } from '../../../shared/types.ts';
   import { api } from '../lib/api.ts';
   import { app, toast } from '../lib/store.svelte.ts';
   import { copyText } from '../lib/clipboard.ts';
@@ -13,6 +13,7 @@
   import Skeleton from '../ui/Skeleton.svelte';
   import Spinner from '../ui/Spinner.svelte';
   import Icon from './Icon.svelte';
+  import Segmented from './Segmented.svelte';
   import LaneChip from './LaneChip.svelte';
 
   // Review & push: pick the finished cards, merge them into the base branch and push. Frozen props.
@@ -26,6 +27,10 @@
   let startedAt = $state<number | null>(null);
   let sending = $state(false);
   let copied = $state<string | null>(null);
+  // Throwing work away instead of merging it: a whole branch (with what happens to its cards), or one commit on it.
+  let discarding = $state<{ branch: string; fate: CardFate } | null>(null);
+  let dropping = $state<{ branch: string; sha: string } | null>(null);
+  let editing = $state(false);
 
   onMount(() => {
     load();
@@ -50,6 +55,8 @@
   // The job this dialog started (or found running), kept live by the event stream.
   const job = $derived<ShipJob | null>(startedAt !== null && app.ship[project.id]?.startedAt === startedAt ? app.ship[project.id] : null);
   const running = $derived(sending || job?.state === 'running');
+  // Discarding and dropping change the repo too, so only while nothing else does.
+  const canEdit = $derived(!!view && !view.blocker && !running && !editing);
 
   let reloadedFor = 0;
   $effect(() => {
@@ -68,7 +75,7 @@
     removed: chosen.reduce((n, b) => n + b.removed, 0),
   });
   const base = $derived(view?.base ?? project.baseBranch);
-  const canShip = $derived(!!view && !view.blocker && !running && (chosen.length > 0 || (!!view.remote && view.unpushed.length > 0)));
+  const canShip = $derived(!!view && !view.blocker && !running && !editing && (chosen.length > 0 || (!!view.remote && view.unpushed.length > 0)));
   const actionLabel = $derived.by(() => {
     if (!view) return 'Merge & push';
     if (!chosen.length) return `Push ${plural(view.unpushed.length, 'commit')}`;
@@ -97,6 +104,44 @@
     }
   }
 
+  const fates = [
+    ['requeue', 'Redo it'],
+    ['backlog', 'To Backlog'],
+    ['delete', 'Delete card'],
+  ] as const;
+
+  /** A fresh view after an edit, keeping what the user had picked. */
+  function refreshed(v: ChangesView) {
+    view = v;
+    selected = new Set(v.branches.filter((b) => selected.has(b.branch)).map((b) => b.branch));
+  }
+
+  async function discard(b: BranchChange, fate: CardFate) {
+    editing = true;
+    try {
+      refreshed(await api.post<ChangesView>(`/projects/${project.id}/discard`, { branch: b.branch, card: fate }));
+      discarding = null;
+      const cards = plural(Math.max(1, b.cards.length), 'card');
+      toast('info', 'Work discarded', fate === 'requeue' ? `${cards} back in This week` : fate === 'backlog' ? `${cards} moved to Backlog` : `${cards} deleted from the board`);
+    } catch (e) {
+      toast('error', 'Could not discard', (e as Error).message);
+    } finally {
+      editing = false;
+    }
+  }
+
+  async function dropCommit(branch: string, sha: string) {
+    editing = true;
+    try {
+      refreshed(await api.post<ChangesView>(`/projects/${project.id}/drop-commit`, { branch, sha }));
+      dropping = null;
+    } catch (e) {
+      toast('error', 'Could not drop the commit', (e as Error).message);
+    } finally {
+      editing = false;
+    }
+  }
+
   async function copySha(sha: string) {
     if (await copyText(sha)) {
       copied = sha;
@@ -105,14 +150,33 @@
   }
 </script>
 
-{#snippet commitRow(c: { sha: string; subject: string })}
+{#snippet commitRow(c: { sha: string; subject: string }, b?: BranchChange)}
+  {@const asking = !!b && dropping?.branch === b.branch && dropping.sha === c.sha}
   <li class="commit">
     <button type="button" class="sha" onclick={() => copySha(c.sha)} aria-label="Copy commit {c.sha}" title="Copy">{copied === c.sha ? 'copied' : c.sha}</button>
     <span class="subject" title={c.subject}>{c.subject}</span>
+    {#if asking && b}
+      <span class="ask">
+        <span class="ask-q">Drop this commit?</span>
+        <button type="button" class="btn btn-ghost btn-xs" onclick={() => (dropping = null)} disabled={editing}>Keep</button>
+        <button type="button" class="btn btn-danger btn-xs" onclick={() => dropCommit(b.branch, c.sha)} disabled={!canEdit} aria-busy={editing || undefined}>
+          {#if editing}<Spinner size={12} />{/if}Drop
+        </button>
+      </span>
+    {:else if b && b.commits.length > 1}
+      <button
+        type="button"
+        class="btn btn-ghost btn-icon btn-xs drop"
+        onclick={() => (dropping = { branch: b.branch, sha: c.sha })}
+        disabled={!canEdit}
+        aria-label="Drop commit {c.sha}: {c.subject}"
+        title="Drop this commit"><Icon name="trash" size={13} /></button
+      >
+    {/if}
   </li>
 {/snippet}
 
-<Dialog bind:open title="Review changes · {project.name}" size="lg" dismissible={!running} {onclose} id="ship">
+<Dialog bind:open title="Review changes · {project.name}" size="lg" dismissible={!running && !editing} {onclose} id="ship">
   {#if loadError && !view}
     <ErrorState compact title="Couldn't load the changes" description={loadError} onretry={retry} {retrying} />
   {:else if !view}
@@ -168,20 +232,51 @@
       <ul class="cards">
         {#each view.branches as b (b.branch)}
           {@const on = selected.has(b.branch)}
+          {@const asking = discarding?.branch === b.branch}
           <li class="bcard" class:off={!on}>
-            <label class="bhead">
-              <input type="checkbox" checked={on} onchange={() => toggle(b.branch)} disabled={running} />
-              <span class="bmain">
-                <span class="btitle">{b.title}</span>
-                <span class="bmeta">
-                  <LaneChip lane={b.lane} />
-                  <code class="tag bname" title="Branch">{b.branch}</code>
-                  {#if b.testsPassed === true}<span class="tag tag-good"><Icon name="check" size={12} />tests pass</span>
-                  {:else if b.testsPassed === false}<span class="tag tag-critical"><Icon name="alert" size={12} />tests failed</span>{/if}
+            <div class="bhead">
+              <label class="bpick">
+                <input type="checkbox" checked={on} onchange={() => toggle(b.branch)} disabled={running} />
+                <span class="bmain">
+                  <span class="btitle">{b.title}</span>
+                  <span class="bmeta">
+                    <LaneChip lane={b.lane} />
+                    <code class="tag bname" title="Branch">{b.branch}</code>
+                    {#if b.testsPassed === true}<span class="tag tag-good"><Icon name="check" size={12} />tests pass</span>
+                    {:else if b.testsPassed === false}<span class="tag tag-critical"><Icon name="alert" size={12} />tests failed</span>{/if}
+                  </span>
                 </span>
-              </span>
-              <span class="diff tabular"><span class="add">+{b.added}</span> <span class="del">−{b.removed}</span></span>
-            </label>
+                <span class="diff tabular"><span class="add">+{b.added}</span> <span class="del">−{b.removed}</span></span>
+              </label>
+              <button
+                type="button"
+                class="btn btn-ghost btn-icon btn-sm"
+                onclick={() => (discarding = asking ? null : { branch: b.branch, fate: 'requeue' })}
+                disabled={!canEdit && !asking}
+                aria-expanded={asking}
+                aria-label="Discard {b.title}"
+                title="Discard this work"><Icon name="trash" size={15} /></button
+              >
+            </div>
+            {#if asking && discarding}
+              <div class="discard" role="group" aria-label="Discard {b.title}">
+                <p>
+                  Throws away {plural(b.commits.length, 'commit')} and deletes <code>{b.branch}</code>.
+                  {#if discarding.fate === 'requeue'}{b.cards.length > 1 ? 'The cards go' : 'The card goes'} back to This week, so autopilot does {b.cards.length > 1 ? 'them' : 'it'} again.
+                  {:else if discarding.fate === 'backlog'}{b.cards.length > 1 ? 'The cards move' : 'The card moves'} to Backlog.
+                  {:else}{b.cards.length > 1 ? 'The cards are' : 'The card is'} deleted from the board.{/if}
+                </p>
+                <div class="drow">
+                  <Segmented size="sm" label="Then the card" options={fates} bind:value={discarding.fate} disabled={editing} />
+                  <span class="dbtns">
+                    <button type="button" class="btn btn-ghost btn-sm" onclick={() => (discarding = null)} disabled={editing}>Keep it</button>
+                    <button type="button" class="btn btn-danger-solid btn-sm" onclick={() => discard(b, discarding!.fate)} disabled={!canEdit} aria-busy={editing || undefined}>
+                      {#if editing}<Spinner size={14} />{/if}Discard
+                    </button>
+                  </span>
+                </div>
+              </div>
+            {/if}
             <div class="bbody">
               {#if b.cards.length > 1}
                 <p class="sum">Related cards, done on one branch so they merge together.</p>
@@ -192,7 +287,7 @@
                 </ul>
               {:else if b.summary}<p class="sum">{b.summary}</p>{/if}
               {#if b.wip}<p class="wip"><Icon name="alert" size={13} />Includes work in progress from a blocked round.</p>{/if}
-              {#if b.commits.length}<ul class="commits">{#each b.commits as c (c.sha)}{@render commitRow(c)}{/each}</ul>{/if}
+              {#if b.commits.length}<ul class="commits">{#each b.commits as c (c.sha)}{@render commitRow(c, b)}{/each}</ul>{/if}
               {#if b.files.length}
                 <details class="files">
                   <summary><Icon name="chevron" size={12} />{plural(b.files.length, 'file')} changed</summary>
@@ -354,11 +449,28 @@
   .bhead {
     display: flex;
     align-items: flex-start;
+    gap: 4px;
+    padding: 12px 8px 12px 14px;
+  }
+  .bhead > .btn {
+    flex-shrink: 0;
+    margin-top: -6px;
+    color: var(--ink-3);
+  }
+  .bhead > .btn:hover:not(:disabled),
+  .bhead > .btn[aria-expanded='true'] {
+    background: var(--critical-wash);
+    color: var(--critical-ink);
+  }
+  .bpick {
+    display: flex;
+    align-items: flex-start;
     gap: 12px;
-    padding: 12px 14px;
+    flex: 1;
+    min-width: 0;
     cursor: pointer;
   }
-  .bhead input {
+  .bpick input {
     flex-shrink: 0;
     width: 18px;
     height: 18px;
@@ -397,6 +509,62 @@
   }
   .del {
     color: var(--critical-ink);
+  }
+  .discard {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 0 14px 12px 44px;
+    padding: 10px 12px;
+    border-radius: var(--r-md);
+    background: var(--critical-wash);
+    font-size: 13px;
+    line-height: 19px;
+    color: var(--ink-1);
+  }
+  .drow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .dbtns {
+    display: flex;
+    gap: 6px;
+    margin-left: auto;
+  }
+  .drop {
+    flex-shrink: 0;
+    width: 24px;
+    height: 24px;
+    margin: -2px 0 -2px auto;
+    color: var(--ink-3);
+    opacity: 0;
+  }
+  .commit:hover .drop,
+  .drop:focus-visible {
+    opacity: 1;
+  }
+  .drop:hover:not(:disabled) {
+    background: var(--critical-wash);
+    color: var(--critical-ink);
+  }
+  .ask {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    margin: -2px 0 -2px auto;
+    font-size: 12px;
+  }
+  .ask-q {
+    color: var(--critical-ink);
+    margin-right: 2px;
+  }
+  .ask .btn {
+    height: 24px;
+    padding: 0 8px;
+    font-size: 12px;
   }
   .bbody {
     display: flex;
@@ -513,14 +681,21 @@
       padding-left: 14px;
     }
     .bhead {
-      padding: 12px;
+      padding: 12px 8px 12px 12px;
+    }
+    .discard {
+      margin-left: 12px;
+      margin-right: 12px;
     }
   }
   @media (pointer: coarse) {
+    .drop {
+      opacity: 1;
+    }
     .sha {
       min-height: 28px;
     }
-    .bhead input {
+    .bpick input {
       width: 22px;
       height: 22px;
     }

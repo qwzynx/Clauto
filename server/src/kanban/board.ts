@@ -14,6 +14,7 @@ import {
   detectIndent,
   insertCardBottom,
   moveCard,
+  removeCard,
   addMissingLanes,
   newBoardText,
   cardView,
@@ -122,6 +123,16 @@ export class BoardStore {
     this.mutate(file, (b) => {
       const found = findCard(b, id);
       if (found) appendNote(b, found.card, note);
+    });
+  }
+
+  /** Take a card off the board. Returns the lane it was in, or null if it was already gone. */
+  remove(file: string, id: string): string | null {
+    return this.mutate(file, (b) => {
+      const found = findCard(b, id);
+      if (!found) return null;
+      removeCard(found.lane, found.card);
+      return found.lane.name;
     });
   }
 

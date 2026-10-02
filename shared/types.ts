@@ -284,6 +284,9 @@ export interface ChangesView {
   job: ShipJob | null;
 }
 
+/** Where the cards of a discarded branch go: back to This week for another round, to the Backlog, or off the board. */
+export type CardFate = 'requeue' | 'backlog' | 'delete';
+
 export interface ShipJob {
   projectId: number;
   state: 'running' | 'done' | 'error';

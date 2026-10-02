@@ -226,6 +226,29 @@ export async function deleteBranch(dir: string, branch: string): Promise<void> {
   await ok(dir, ['branch', '-q', '-d', branch]);
 }
 
+/** Delete a card branch with its unmerged work: the user threw that work away in the review. */
+export async function discardBranch(dir: string, branch: string): Promise<void> {
+  if (!branch.startsWith('clauto/')) throw new Error(`refusing to delete non-clauto branch ${branch}`);
+  await ok(dir, ['branch', '-q', '-D', branch]);
+}
+
+/** A remote branch already holds `sha`. */
+export async function onRemote(dir: string, sha: string): Promise<boolean> {
+  return !!(await git(dir, ['branch', '-r', '--contains', sha])).out;
+}
+
+/**
+ * Take one commit out of a card branch by replaying the commits after it onto its parent.
+ * Leaves the branch checked out. False, with the branch as it was, when they no longer apply without it.
+ */
+export async function dropCommit(dir: string, branch: string, sha: string): Promise<boolean> {
+  if (!branch.startsWith('clauto/')) throw new Error(`refusing to rewrite non-clauto branch ${branch}`);
+  const r = await git(dir, ['rebase', '-q', '--onto', `${sha}^`, sha, branch]);
+  if (r.code === 0) return true;
+  await git(dir, ['rebase', '--abort']);
+  return false;
+}
+
 export async function taskBranches(dir: string): Promise<string[]> {
   return (await ok(dir, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/clauto/'])).split('\n').filter(Boolean);
 }

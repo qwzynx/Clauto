@@ -30,6 +30,7 @@ import type {
   AppState,
   AutopilotEffort,
   BoardEvent,
+  CardFate,
   ManualOverride,
   ModelShare,
   Project,
@@ -486,6 +487,31 @@ export function createApp(opts: { db?: Db } = {}) {
     const { branches } = await c.req.json<{ branches: string[] }>();
     try {
       return c.json(await shipper.start(p, Array.isArray(branches) ? branches.map(String) : []));
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, 409);
+    }
+  });
+  app.post('/api/projects/:id/discard', async (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    const { branch, card } = await c.req.json<{ branch: string; card: CardFate }>();
+    if (!['requeue', 'backlog', 'delete'].includes(card)) return c.json({ error: 'card must be requeue, backlog or delete' }, 400);
+    try {
+      const view = await shipper.discard(p, String(branch), card);
+      pushState();
+      return c.json(view);
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, 409);
+    }
+  });
+  app.post('/api/projects/:id/drop-commit', async (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    const { branch, sha } = await c.req.json<{ branch: string; sha: string }>();
+    try {
+      const view = await shipper.dropCommit(p, String(branch), String(sha));
+      pushState();
+      return c.json(view);
     } catch (e) {
       return c.json({ error: (e as Error).message }, 409);
     }

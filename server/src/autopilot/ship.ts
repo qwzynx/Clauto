@@ -1,4 +1,4 @@
-import type { BranchChange, ChangesView, Project, ShipJob } from '../../../shared/types.ts';
+import type { BranchChange, CardFate, ChangesView, Project, ShipJob } from '../../../shared/types.ts';
 import type { Autopilot } from './loop.ts';
 import type { Ctx, TaskRow } from './task.ts';
 import { runTests, stamp } from './task.ts';
@@ -135,6 +135,78 @@ export class Shipper {
     } catch (e) {
       this.autopilot.release(p.id);
       throw e;
+    }
+  }
+
+  /**
+   * Throw a card branch's work away instead of merging it. Its cards go back to This week for
+   * another round, to the Backlog, or off the board. A copy pushed to the remote stays there.
+   */
+  async discard(p: Project, branch: string, fate: CardFate): Promise<ChangesView> {
+    return this.editBranch(p, branch, async (b) => {
+      if ((await g.currentBranch(p.dir).catch(() => null)) === branch) await g.checkout(p.dir, await g.startBranch(p.dir, p.baseBranch, p.pushBranch));
+      await g.discardBranch(p.dir, branch);
+      this.c.db.sql.prepare("UPDATE tasks SET state = 'discarded', updated_at = ? WHERE project_id = ? AND branch = ?").run(Date.now(), p.id, branch);
+      const file = this.boardFile(p);
+      if (!file) return;
+      const what = `work discarded in review · ${b.commits.length} commit${b.commits.length === 1 ? '' : 's'} on ${branch}`;
+      for (const card of b.cards) {
+        try {
+          let from: string | null;
+          const to = fate === 'requeue' ? 'This week' : fate === 'backlog' ? 'Backlog' : 'Deleted';
+          if (fate === 'delete') from = this.c.store.remove(file, card.cardId);
+          else from = this.c.store.card(file, card.cardId) ? this.c.store.move(file, card.cardId, to, `${stamp()} · ${what}`).from : null;
+          this.c.watcher.acknowledge(p.id, file);
+          if (from === null) continue;
+          this.autopilot.tasks.logEvent({ projectId: p.id, cardId: card.cardId, title: card.title, fromLane: from, toLane: to, actor: 'user', note: what, usagePct: null, model: null, effort: null, split: null });
+        } catch {
+          // the board may have moved on; the branch is gone either way
+        }
+      }
+    });
+  }
+
+  /** Take one commit out of a card branch. Commits already on a remote are never rewritten. */
+  async dropCommit(p: Project, branch: string, sha: string): Promise<ChangesView> {
+    return this.editBranch(p, branch, async (b) => {
+      const commit = b.commits.find((c) => c.sha === sha);
+      if (!commit) throw new Error('That commit is no longer on the branch.');
+      if (b.commits.length === 1) throw new Error('It is the only commit on the branch. Discard the card instead.');
+      if (await g.onRemote(p.dir, sha)) throw new Error('That commit is already pushed, so it is left as it is.');
+      if (!(await g.dropCommit(p.dir, branch, sha))) throw new Error('The commits after it build on it, so it can’t be taken out on its own.');
+      // The tests ran on what the branch held before.
+      this.c.db.sql.prepare('UPDATE tasks SET tests_passed = NULL, updated_at = ? WHERE project_id = ? AND branch = ?').run(Date.now(), p.id, branch);
+      const file = this.boardFile(p);
+      if (!file) return;
+      for (const card of b.cards) {
+        try {
+          this.c.store.note(file, card.cardId, `${stamp()} · dropped commit ${sha} (${commit.subject}) in review`);
+          this.c.watcher.acknowledge(p.id, file);
+        } catch {
+          // the board may have moved on; the commit is gone either way
+        }
+      }
+    });
+  }
+
+  /** Run `fn` on a branch waiting for review while autopilot is held, then go back to where the repo was. */
+  private async editBranch(p: Project, branch: string, fn: (b: BranchChange) => Promise<void>): Promise<ChangesView> {
+    this.autopilot.hold(p.id);
+    try {
+      const view = await this.changes(p);
+      if (view.blocker) throw new Error(view.blocker);
+      const b = view.branches.find((x) => x.branch === branch);
+      if (!b) throw new Error('That branch is no longer waiting for review.');
+      const original = await g.currentBranch(p.dir).catch(() => null);
+      try {
+        await fn(b);
+      } finally {
+        const now = await g.currentBranch(p.dir).catch(() => null);
+        if (original && now !== original && (await g.branchExists(p.dir, original))) await g.checkout(p.dir, original).catch(() => {});
+      }
+      return await this.changes(p);
+    } finally {
+      this.autopilot.release(p.id);
     }
   }
 
