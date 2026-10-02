@@ -145,6 +145,14 @@ test('happy path: This week → Doing → Testing with a note, a task branch and
   const events = f.db.sql.prepare("SELECT to_lane FROM board_events WHERE actor = 'ai' ORDER BY id").all() as { to_lane: string }[];
   // The Icebox is filled once, before the first card; the second card finds it full.
   assert.deepEqual(events.map((e) => e.to_lane), [...Array(5).fill('Icebox'), 'Doing', 'Testing', 'Doing', 'Testing']);
+  // A finished move records the model and effort, and each model's share of what the task spent.
+  const done = f.db.sql.prepare("SELECT model, effort, split FROM board_events WHERE to_lane = 'Testing' ORDER BY id LIMIT 1").get() as { model: string; effort: string; split: string };
+  assert.equal(done.model, 'sonnet');
+  assert.ok(done.effort);
+  assert.deepEqual(JSON.parse(done.split), [
+    { model: 'claude-sonnet-5', pct: 80 },
+    { model: 'claude-haiku-4-5', pct: 20 },
+  ]);
   // The prompt the CLI got is exactly the card, with the rules only in the appended system prompt.
   const first = fakeCalls(f.log)[0];
   assert.equal(first.prompt, 'Add feature A');

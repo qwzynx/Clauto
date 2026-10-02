@@ -3,11 +3,20 @@
   import Icon from './Icon.svelte';
   import LaneChip from './LaneChip.svelte';
   import { app } from '../lib/store.svelte.ts';
-  import { ago, dateTime, pct } from '../lib/format.ts';
+  import { ago, dateTime, modelName, pct } from '../lib/format.ts';
 
-  // One card move: who moved it, the title, from → to lanes, usage, project, when, and the note.
-  // compact: no project and no note (for tight lists). fresh: it just arrived (slide in + blue wash).
+  // One card move: who moved it, the title, from → to lanes, usage, the models and effort, project, when, and the note.
+  // compact: no models, project or note (for tight lists). fresh: it just arrived (slide in + blue wash).
   let { event, compact = false, fresh = false }: { event: BoardEvent; compact?: boolean; fresh?: boolean } = $props();
+
+  // "Opus 5.5 91%, Haiku 4.5 9% · high effort": each model's share of the task's spend.
+  // Before anything was spent (picked up), just the model and effort it was given.
+  const ran = $derived.by(() => {
+    const models = event.split?.length
+      ? event.split.map((s) => `${modelName(s.model)} ${pct(s.pct, 0)}`).join(', ')
+      : event.model ? modelName(event.model) : '';
+    return models && event.effort ? `${models} · ${event.effort} effort` : models;
+  });
 </script>
 
 <div class="ev" class:arrive={fresh}>
@@ -23,7 +32,10 @@
         <span class="to" aria-label="to"><Icon name="arrow" size={12} /></span>
         <LaneChip lane={event.toLane} />
       </span>
-      {#if event.usagePct}<span class="tabular">{pct(event.usagePct)}</span>{/if}
+      {#if event.usagePct}<span class="tabular" title="Share of the usage limit the task used">{pct(event.usagePct)} used</span>{/if}
+      {#if ran && !compact}
+        <span class="ran tabular" title={event.split?.length ? "Each model's share of the task, by what it spent" : 'Model and effort'}>{ran}</span>
+      {/if}
       {#if event.projectName && !compact}<span class="proj" title={event.projectName}>{event.projectName}</span>{/if}
       <time class="tabular" datetime={new Date(event.ts).toISOString()} title={dateTime(event.ts)}>{ago(event.ts, app.now)}</time>
     </div>
@@ -88,6 +100,10 @@
   .to {
     display: inline-flex;
     color: var(--ink-3);
+  }
+  .ran {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .proj {
     max-width: 16em;

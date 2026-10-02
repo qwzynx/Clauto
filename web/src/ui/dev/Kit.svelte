@@ -108,6 +108,12 @@
     actor: 'ai',
     note: 'Tests pass; added a cursor param and kept the old limit for compatibility.',
     usagePct: 4.2,
+    model: 'opus',
+    effort: 'high',
+    split: [
+      { model: 'claude-opus-5-5', pct: 91.4 },
+      { model: 'claude-haiku-4-5-20251001', pct: 8.6 },
+    ],
     ...over,
   });
 
@@ -447,7 +453,7 @@
       <SectionHeading title="Events" />
       <div class="events">
         <EventRow event={ev({})} fresh />
-        <EventRow event={ev({ id: 2, actor: 'user', fromLane: null, toLane: 'This week', title: 'Show a toast when the push fails', note: null, usagePct: null })} />
+        <EventRow event={ev({ id: 2, actor: 'user', fromLane: null, toLane: 'This week', title: 'Show a toast when the push fails', note: null, usagePct: null, model: null, effort: null, split: null })} />
         <EventRow event={ev({ id: 3, fromLane: 'Testing', toLane: 'Blocked', title: 'A very long card title that keeps going so it has to truncate somewhere sensible' })} compact />
       </div>
       {#if app.recentEvents.length}

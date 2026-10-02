@@ -68,6 +68,10 @@ const MIGRATIONS: string[] = [
    UPDATE projects SET config = json_remove(config, '$.provider');`,
   // What a run spent on each model (JSON { model id: USD }), so estimates know which model an alias ran as.
   `ALTER TABLE runs ADD COLUMN models TEXT;`,
+  // Autopilot moves record the model and effort the task ran with, and each model's share of its spend (JSON).
+  `ALTER TABLE board_events ADD COLUMN model TEXT;
+   ALTER TABLE board_events ADD COLUMN effort TEXT;
+   ALTER TABLE board_events ADD COLUMN split TEXT;`,
 ];
 
 export const DEFAULT_SETTINGS: Settings = {

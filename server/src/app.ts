@@ -31,6 +31,7 @@ import type {
   AutopilotEffort,
   BoardEvent,
   ManualOverride,
+  ModelShare,
   Project,
   ProjectConfig,
   Settings,
@@ -66,6 +67,9 @@ export function createApp(opts: { db?: Db } = {}) {
       actor: 'user',
       note: null,
       usagePct: null,
+      model: null,
+      effort: null,
+      split: null,
     });
     if (m.to.toLowerCase() === 'this week') autopilot.wake(500);
     pushState();
@@ -594,7 +598,18 @@ function toEvent(r: Record<string, any>): BoardEvent {
     actor: r.actor,
     note: r.note,
     usagePct: r.usage_pct,
+    model: r.model ?? null,
+    effort: r.effort ?? null,
+    split: parseSplit(r.split),
   };
+}
+
+function parseSplit(raw: string | null): ModelShare[] | null {
+  try {
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
 }
 
 function clamp(n: number, lo: number, hi: number) {

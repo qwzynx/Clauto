@@ -157,7 +157,7 @@ export class IdeaKeeper {
     const kept = this.c.db.getMeta<string[]>(this.key(p.id), []).filter((id) => findCard(board, id));
     this.c.db.setMeta(this.key(p.id), [...kept, ...ids]);
     ideas.forEach((i, k) =>
-      this.tasks.logEvent({ projectId: p.id, cardId: ids[k], title: i.title, fromLane: null, toLane: IDEA_LANE, actor: 'ai', note: IDEA_NOTE, usagePct: null }),
+      this.tasks.logEvent({ projectId: p.id, cardId: ids[k], title: i.title, fromLane: null, toLane: IDEA_LANE, actor: 'ai', note: IDEA_NOTE, usagePct: null, model: null, effort: null, split: null }),
     );
     this.c.notifier.send('info', `${ideas.length} new Icebox ${ideas.length === 1 ? 'idea' : 'ideas'}`, `${p.name} · ${ideas.map((i) => i.title).join(' · ')}`);
     return 'finished';

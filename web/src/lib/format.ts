@@ -100,3 +100,10 @@ export function countdownShort(to: number | null, now = Date.now()): string {
 export function plural(n: number, word: string, many = `${word}s`): string {
   return `${n} ${n === 1 ? word : many}`;
 }
+
+/** "claude-sonnet-5-5-20260101" → "Sonnet 5.5"; an alias like "opus" → "Opus". Other ids are shown as they are. */
+export function modelName(id: string): string {
+  const m = /^(?:claude-)?([a-z]+)(?:-(\d+(?:-\d{1,2})?))?(?:-\d{8})?(?:\[[^\]]*\])?$/i.exec(id);
+  if (!m) return id;
+  return m[1][0].toUpperCase() + m[1].slice(1) + (m[2] ? ` ${m[2].replace('-', '.')}` : '');
+}

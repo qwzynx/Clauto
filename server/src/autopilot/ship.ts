@@ -246,7 +246,7 @@ export class Shipper {
         }
         const { from } = this.c.store.move(file, b.cardId, 'Done', note);
         this.c.watcher.acknowledge(p.id, file);
-        this.autopilot.tasks.logEvent({ projectId: p.id, cardId: b.cardId, title: b.title, fromLane: from, toLane: 'Done', actor: 'user', note: what, usagePct: null });
+        this.autopilot.tasks.logEvent({ projectId: p.id, cardId: b.cardId, title: b.title, fromLane: from, toLane: 'Done', actor: 'user', note: what, usagePct: null, model: null, effort: null, split: null });
       } catch {
         // the board may have moved on; the merge itself is done
       }

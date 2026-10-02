@@ -167,6 +167,17 @@ export interface BoardEvent {
   actor: 'ai' | 'user';
   note: string | null;
   usagePct: number | null;
+  /** Autopilot moves: the model and effort the task ran with. */
+  model: string | null;
+  effort: string | null;
+  /** Each model's share of what the task spent so far (subagents and helpers included), largest first. */
+  split: ModelShare[] | null;
+}
+
+export interface ModelShare {
+  /** The full model id, e.g. "claude-sonnet-5-5". */
+  model: string;
+  pct: number;
 }
 
 /** 'pausing': finishing (or stopping) the current task before turning off. 'paused': paused by the user; an unfinished task continues on start. */

@@ -13,7 +13,7 @@ import type { PathGuard } from '../paths.ts';
 import { resolveBoardFile } from '../paths.ts';
 import { linkedNotes, notesSection } from '../kanban/links.ts';
 import { killTree } from '../platform.ts';
-import type { BoardEvent, CardView, Choice, Estimate, Project, Rung, Settings } from '../../../shared/types.ts';
+import type { BoardEvent, CardView, Choice, Estimate, ModelShare, Project, Rung, Settings } from '../../../shared/types.ts';
 import * as g from './git.ts';
 
 export interface Ctx {
@@ -208,9 +208,9 @@ export class TaskRunner {
     const ts = Date.now();
     const res = this.c.db.sql
       .prepare(
-        'INSERT INTO board_events (ts, project_id, card_id, title, from_lane, to_lane, actor, note, usage_pct) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO board_events (ts, project_id, card_id, title, from_lane, to_lane, actor, note, usage_pct, model, effort, split) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
-      .run(ts, e.projectId, e.cardId, e.title, e.fromLane, e.toLane, e.actor, e.note, e.usagePct);
+      .run(ts, e.projectId, e.cardId, e.title, e.fromLane, e.toLane, e.actor, e.note, e.usagePct, e.model, e.effort, e.split ? JSON.stringify(e.split) : null);
     const ev: BoardEvent = { ...e, id: Number(res.lastInsertRowid), ts };
     this.c.hub.send({ type: 'board', event: ev });
     return ev;
@@ -220,7 +220,35 @@ export class TaskRunner {
   private move(p: Project, file: string, task: TaskRow, to: string, note: string, usagePct: number | null) {
     const { from } = this.c.store.move(file, task.card_id, to, `${stamp()} · ${note}`);
     this.c.watcher.acknowledge(p.id, file);
-    this.logEvent({ projectId: p.id, cardId: task.card_id, title: task.title, fromLane: from, toLane: to, actor: 'ai', note, usagePct });
+    this.logEvent({
+      projectId: p.id,
+      cardId: task.card_id,
+      title: task.title,
+      fromLane: from,
+      toLane: to,
+      actor: 'ai',
+      note,
+      usagePct,
+      model: task.model,
+      effort: task.effort,
+      split: this.split(task.id),
+    });
+  }
+
+  /** Each model's share of what the task's runs spent, largest first; null before anything was spent. */
+  split(taskId: number): ModelShare[] | null {
+    const rows = this.c.db.sql.prepare('SELECT models FROM runs WHERE task_id = ? AND models IS NOT NULL').all(taskId) as { models: string }[];
+    const spent = new Map<string, number>();
+    for (const r of rows) {
+      try {
+        for (const [id, usd] of Object.entries<number>(JSON.parse(r.models))) spent.set(id, (spent.get(id) ?? 0) + usd);
+      } catch {
+        // a malformed row only leaves that run out
+      }
+    }
+    const total = [...spent.values()].reduce((a, b) => a + b, 0);
+    if (!(total > 0)) return null;
+    return [...spent].map(([model, usd]) => ({ model, pct: (usd / total) * 100 })).sort((a, b) => b.pct - a.pct);
   }
 
   /** Start a fresh round for the top card of This week. */
