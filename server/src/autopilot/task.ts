@@ -239,6 +239,7 @@ export class TaskRunner {
     const own = g.ownPaths(p.dir, [file]);
     try {
       if (!(await g.isRepo(p.dir))) return this.block(p, file, task, 'Project folder is not a git repository.');
+      if (!(await g.hasIdentity(p.dir))) return this.block(p, file, task, `${g.NO_IDENTITY}, then move the card back to This week.`, false);
       const dirty = await g.dirtyFiles(p.dir, own);
       if (dirty.length) {
         const list = dirty.slice(0, 3).join(', ') + (dirty.length > 3 ? ` +${dirty.length - 3} more` : '');

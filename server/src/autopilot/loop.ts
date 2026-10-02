@@ -11,7 +11,7 @@ import { dataDir } from '../db.ts';
 import { WINDOW_MS } from '../usage/limits.ts';
 import { fetchClaudeUsage } from '../claude/usage-api.ts';
 import { existsSync } from 'node:fs';
-import { isRepo, dirtyFiles, ownPaths } from './git.ts';
+import { isRepo, hasIdentity, NO_IDENTITY, dirtyFiles, ownPaths, currentBranch } from './git.ts';
 
 const IDLE_POLL_MS = 60_000;
 /** Long waits are re-checked against the clock this often: timers stall while the computer sleeps, reset times don't. */
@@ -336,9 +336,15 @@ export class Autopilot {
   private async preflight(p: Project, file: string): Promise<string | null> {
     try {
       if (!(await isRepo(p.dir))) return 'project folder is not a git repository';
+      if (!(await hasIdentity(p.dir))) return NO_IDENTITY;
       const dirty = await dirtyFiles(p.dir, ownPaths(p.dir, [file]));
       if (dirty.length) {
         const list = dirty.slice(0, 3).join(', ') + (dirty.length > 3 ? ` +${dirty.length - 3} more` : '');
+        // A failed commit leaves a card's work unsaved on its branch: say whose work it is and how to keep it.
+        const branch = await currentBranch(p.dir);
+        if (branch.startsWith('clauto/')) {
+          return `a card's work is uncommitted on ${branch} (${list}); keep it with \`git add -A\` and \`git commit -m wip\` there, then move its card back to This week`;
+        }
         return `uncommitted changes in the repo (${list}); commit or stash them to continue`;
       }
       return null;

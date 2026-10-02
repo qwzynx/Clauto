@@ -11,7 +11,7 @@ Everything runs locally: one Node process, one SQLite file, and the `claude` CLI
 
 - Node ≥ 24.12 (the TypeScript server runs directly with Node's type stripping, with no build step)
 - `claude` (Claude Code) on your `PATH`, already logged in
-- git
+- git, with your name and email set (`git config --global user.name "Your Name"` and `git config --global user.email you@example.com`), since autopilot commits as you
 
 Only git has to be there beforehand (`winget install Git.Git` on Windows, `xcode-select --install` on macOS, your package manager on Linux). If Node or Claude Code is missing, the installer offers to install it for you.
 
@@ -110,7 +110,7 @@ Projects are an ordered list, and autopilot goes through them by priority (drag 
 - **Git safety:**
   - Autopilot never pushes unless you turn on *Allow pushing* for the project. Even then it only pushes `clauto/*` branches, never with force. The base branch (or the push branch, if set) is pushed only when you press **Merge & push** in *Review & push*.
   - Commits are yours: Clauto removes any `Co-Authored-By` or "Generated with" lines, and Claude runs have attribution turned off.
-  - A dirty working tree puts the project on hold, with one notification, instead of blocking cards.
+  - A dirty working tree, or a repo where git has no `user.name`/`user.email` to commit as, puts the project on hold, with one notification, instead of blocking cards. It resumes by itself once that's fixed.
   - A board file that lives inside the repo is never committed as the AI's work.
 - **Controls:**
   - **Pause** stops after the current task.

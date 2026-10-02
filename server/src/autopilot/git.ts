@@ -22,6 +22,14 @@ export async function isRepo(dir: string): Promise<boolean> {
   return (await git(dir, ['rev-parse', '--is-inside-work-tree'])).out === 'true';
 }
 
+/** Whether git knows who to commit as here, so a card isn't worked on only to fail at commit time. */
+export async function hasIdentity(dir: string): Promise<boolean> {
+  return (await git(dir, ['var', 'GIT_AUTHOR_IDENT'])).code === 0;
+}
+
+export const NO_IDENTITY =
+  'git has no author name/email for this repo. Run `git config --global user.name "Your Name"` and `git config --global user.email you@example.com`';
+
 /** Paths (relative to the repo) that Clauto edits itself and must never count as the AI's work. */
 export function ownPaths(dir: string, files: (string | null)[]): string[] {
   const root = canonical(dir);
