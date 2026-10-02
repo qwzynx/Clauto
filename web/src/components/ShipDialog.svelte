@@ -61,6 +61,7 @@
 
   const chosen = $derived(view?.branches.filter((b) => selected.has(b.branch)) ?? []);
   const totals = $derived({
+    cards: chosen.reduce((n, b) => n + Math.max(1, b.cards.length), 0),
     commits: chosen.reduce((n, b) => n + b.commits.length, 0),
     files: new Set(chosen.flatMap((b) => b.files.map((f) => f.path))).size,
     added: chosen.reduce((n, b) => n + b.added, 0),
@@ -71,7 +72,7 @@
   const actionLabel = $derived.by(() => {
     if (!view) return 'Merge & push';
     if (!chosen.length) return `Push ${plural(view.unpushed.length, 'commit')}`;
-    const cards = plural(chosen.length, 'card');
+    const cards = plural(totals.cards, 'card');
     return view.remote ? `Merge ${cards} & push` : `Merge ${cards} into ${base}`;
   });
 
@@ -174,6 +175,7 @@
                 <span class="btitle">{b.title}</span>
                 <span class="bmeta">
                   <LaneChip lane={b.lane} />
+                  <code class="tag bname" title="Branch">{b.branch}</code>
                   {#if b.testsPassed === true}<span class="tag tag-good"><Icon name="check" size={12} />tests pass</span>
                   {:else if b.testsPassed === false}<span class="tag tag-critical"><Icon name="alert" size={12} />tests failed</span>{/if}
                 </span>
@@ -181,7 +183,14 @@
               <span class="diff tabular"><span class="add">+{b.added}</span> <span class="del">−{b.removed}</span></span>
             </label>
             <div class="bbody">
-              {#if b.summary}<p class="sum">{b.summary}</p>{/if}
+              {#if b.cards.length > 1}
+                <p class="sum">Related cards, done on one branch so they merge together.</p>
+                <ul class="related">
+                  {#each b.cards as c (c.cardId)}
+                    <li><span class="ctitle">{c.title}</span>{#if c.summary}<span class="sum">{c.summary}</span>{/if}</li>
+                  {/each}
+                </ul>
+              {:else if b.summary}<p class="sum">{b.summary}</p>{/if}
               {#if b.wip}<p class="wip"><Icon name="alert" size={13} />Includes work in progress from a blocked round.</p>{/if}
               {#if b.commits.length}<ul class="commits">{#each b.commits as c (c.sha)}{@render commitRow(c)}{/each}</ul>{/if}
               {#if b.files.length}
@@ -210,7 +219,7 @@
 
   {#snippet footer()}
     <p class="totals" aria-live="polite">
-      {#if chosen.length}<span class="tabular">{plural(chosen.length, 'card')} · {plural(totals.commits, 'commit')} · {plural(totals.files, 'file')} · <span class="add">+{totals.added}</span> <span class="del">−{totals.removed}</span></span>
+      {#if chosen.length}<span class="tabular">{plural(totals.cards, 'card')} · {plural(totals.commits, 'commit')} · {plural(totals.files, 'file')} · <span class="add">+{totals.added}</span> <span class="del">−{totals.removed}</span></span>
       {:else}Not ready yet? The work stays on its branches until you push.{/if}
     </p>
     <button type="button" class="btn btn-ghost" onclick={() => (open = false)} disabled={running}>Not yet</button>
@@ -403,6 +412,28 @@
     font-size: 13px;
     line-height: 19px;
     color: var(--ink-2);
+  }
+  .bname {
+    font-size: 12px;
+    color: var(--ink-2);
+    max-width: 100%;
+  }
+  .related {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding-left: 18px;
+  }
+  .related li {
+    display: flex;
+    flex-direction: column;
+  }
+  .ctitle {
+    font-size: 13px;
+    line-height: 19px;
+    font-weight: 550;
+    overflow-wrap: anywhere;
   }
   .wip {
     display: flex;

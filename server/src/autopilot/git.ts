@@ -215,6 +215,11 @@ export async function aheadCount(dir: string, base: string, ref: string): Promis
   return Number((await git(dir, ['rev-list', '--count', `${base}..${ref}`])).out) || 0;
 }
 
+/** Commits in `base..ref` that carry the card's `Card: <id>` trailer. */
+export async function cardCommitCount(dir: string, base: string, ref: string, cardId: string): Promise<number> {
+  return Number((await git(dir, ['rev-list', '--count', '--fixed-strings', `--grep=Card: ${cardId}`, `${base}..${ref}`])).out) || 0;
+}
+
 export async function deleteBranch(dir: string, branch: string): Promise<void> {
   if (!branch.startsWith('clauto/')) throw new Error(`refusing to delete non-clauto branch ${branch}`);
   // -d, not -D: git refuses if the branch has work that isn't merged.
@@ -279,14 +284,38 @@ export async function pushBranch(dir: string, branch: string): Promise<void> {
   await ok(dir, ['push', '-u', 'origin', branch]);
 }
 
-export function slug(text: string): string {
-  return (
-    text
-      .toLowerCase()
-      .replace(/%%.*?%%/g, '')
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 40)
-      .replace(/-+$/, '') || 'task'
-  );
+/** Words that never make a branch name more telling. */
+const FILLER = new Set(
+  (
+    'a an the and or but nor so to of for in on at by with from into onto over under about as than then that this these those it its ' +
+    'is are was were be been being do does did can could should would will may might must shall i we you my our your their ' +
+    'when where why how what which who whether if all any some each every more most very just also only not no please make sure'
+  ).split(' '),
+);
+
+/** "Add a cursor param to the list endpoint" → "add-cursor-param": the first few telling words of a card title. */
+export function branchSlug(title: string, maxWords = 3, maxLen = 24): string {
+  const words = title
+    .toLowerCase()
+    .replace(/%%.*?%%/g, '')
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w && !FILLER.has(w));
+  let name = '';
+  for (const w of words.slice(0, maxWords)) {
+    const next = name ? `${name}-${w}` : w;
+    if (next.length > maxLen) break;
+    name = next;
+  }
+  return name || words[0]?.slice(0, maxLen) || 'task';
+}
+
+/** `clauto/<slug>`, or `-2`, `-3`… after it, so it never reuses a name taken here, on a remote or by an earlier card. */
+export async function freeBranch(dir: string, slug: string, taken: Iterable<string>): Promise<string> {
+  const used = new Set(taken);
+  for (let n = 1; ; n++) {
+    const name = `clauto/${slug}${n > 1 ? `-${n}` : ''}`;
+    if (used.has(name) || (await branchExists(dir, name))) continue;
+    if ((await git(dir, ['for-each-ref', '--count=1', '--format=x', `refs/remotes/*/${name}`])).out) continue;
+    return name;
+  }
 }

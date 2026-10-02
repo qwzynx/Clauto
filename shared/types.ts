@@ -137,7 +137,7 @@ export type RunStatus = 'running' | 'done' | 'error' | 'killed';
 
 export interface RunSummary {
   id: number;
-  kind: 'prompt' | 'task' | 'probe' | 'ideas';
+  kind: 'prompt' | 'task' | 'probe' | 'ideas' | 'branch';
   projectId: number | null;
   taskId: number | null;
   model: string;
@@ -250,8 +250,10 @@ export interface CommitInfo {
 /** One clauto/* task branch, as shown in the review-and-push dialog. */
 export interface BranchChange {
   branch: string;
+  /** The first card on the branch; `cards` has all of them when related cards share it. */
   cardId: string | null;
   title: string;
+  cards: { cardId: string; title: string; lane: string | null; summary: string | null }[];
   /** Board lane of the card, null when the card is gone. */
   lane: string | null;
   taskState: string | null;

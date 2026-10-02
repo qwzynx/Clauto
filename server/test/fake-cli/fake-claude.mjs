@@ -14,6 +14,7 @@
 //   [own-file]     -> writes its work to <session>.txt instead of work.txt, so branches don't conflict
 //   [needs-input] also leaves partial work in partial.txt
 //   --json-schema asking for "ideas" -> that many Icebox ideas; none when a card on the board has [bad-ideas]
+//   --json-schema asking for "sameBranchAs" -> the first open branch listed if the card has [related], else none
 // Every invocation is appended to $FAKE_LOG as JSON (argv + prompt).
 import { appendFileSync, writeFileSync, existsSync, unlinkSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -47,6 +48,14 @@ const has = (m) => prompt.includes(m) || original.includes(m);
 if (process.env.FAKE_DOWN && existsSync(process.env.FAKE_DOWN)) {
   out({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', session_id: session, total_cost_usd: 0, usage: {}, permission_denials: [], api_error_status: 529 });
   process.exit(1);
+}
+
+// Which branch a card goes on: the first open branch listed when the card says [related], else one of its own.
+if (val('--json-schema')?.includes('"sameBranchAs"')) {
+  const first = /^clauto\/\S+$/m.exec(prompt)?.[0] ?? '';
+  const answer = { sameBranchAs: prompt.split('These finished cards')[0].includes('[related]') ? first : '' };
+  out({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(answer), structured_output: answer, session_id: session, total_cost_usd: 0.01, modelUsage: { 'claude-haiku-4-5': { costUSD: 0.01 } }, usage: { input_tokens: 40, output_tokens: 10 }, permission_denials: [], num_turns: 1 });
+  process.exit(0);
 }
 
 // Icebox ideas: as many as the schema asks for. The prompt lists the board's cards, so task markers don't apply.

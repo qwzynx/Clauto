@@ -9,7 +9,7 @@ import { vaultDenyRules } from './kanban/links.ts';
 import { apiKey } from './billing.ts';
 
 export interface ExecuteParams {
-  kind: 'prompt' | 'task' | 'probe' | 'ideas';
+  kind: 'prompt' | 'task' | 'probe' | 'ideas' | 'branch';
   projectId: number | null;
   taskId: number | null;
   choice: Choice;

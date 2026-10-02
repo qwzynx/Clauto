@@ -118,10 +118,13 @@ const PROBE = 'Reply with just: ok';
 const allCalls = (log: string) =>
   existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
 const isIdeas = (c: { args: string[] }) => c.args.some((a) => a.includes('"ideas"'));
+const isJoin = (c: { args: string[] }) => c.args.some((a) => a.includes('"sameBranchAs"'));
 /** The runs that brainstormed Icebox ideas. */
 const ideaCalls = (log: string) => allCalls(log).filter(isIdeas);
-/** The runs for cards and usage checks, without the Icebox ideas. */
-const workCalls = (log: string) => allCalls(log).filter((c) => !isIdeas(c));
+/** The runs that decided whether a card goes on another card's branch. */
+const joinCalls = (log: string) => allCalls(log).filter(isJoin);
+/** The runs for cards and usage checks, without the Icebox ideas or branch picks. */
+const workCalls = (log: string) => allCalls(log).filter((c) => !isIdeas(c) && !isJoin(c));
 /** The runs for cards, without the usage checks sent before work starts or the Icebox ideas. */
 const fakeCalls = (log: string) => workCalls(log).filter((c) => c.prompt !== PROBE);
 
@@ -133,14 +136,16 @@ test('happy path: This week → Doing → Testing with a note, a task branch and
   await until(() => lanes(f.boardFile).Testing.length === 2, 20000, 'both cards in Testing');
   stop(f);
   const text = readFileSync(f.boardFile, 'utf8');
-  assert.match(text, /- \[ \] Add feature A %%clauto:[0-9a-f]{6}%%\n\t↳ .* · picked up · sonnet\/\w+ · est [\d.]+–[\d.]+%\n\t↳ .* · made the change · [\d.]+% \(est [\d.]+–[\d.]+%\) · clauto\/[0-9a-f]{6}-add-feature-a@[0-9a-f]+ · tests pass/);
+  assert.match(text, /- \[ \] Add feature A %%clauto:[0-9a-f]{6}%%\n\t↳ .* · picked up · sonnet\/\w+ · est [\d.]+–[\d.]+%\n\t↳ .* · made the change · [\d.]+% \(est [\d.]+–[\d.]+%\) · clauto\/add-feature@[0-9a-f]+ · tests pass/);
   assert.deepEqual(lanes(f.boardFile)['This week'], []);
   // Work is on task branches; main is untouched and checked out again.
   assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
   assert.equal(sh(f.repo, 'log', '--oneline', 'main').split('\n').length, 1);
+  // Short names from the card titles; the second card isn't related to the first, so it gets its own.
   const branches = sh(f.repo, 'branch', '--format=%(refname:short)').split('\n').filter((b) => b.startsWith('clauto/'));
-  assert.equal(branches.length, 2);
+  assert.deepEqual(branches, ['clauto/add-feature', 'clauto/add-feature-b']);
   assert.match(sh(f.repo, 'show', `${branches[0]}:work.txt`), /Add feature/);
+  assert.equal(joinCalls(f.log).length, 1);
   // Card notes and history.
   const events = f.db.sql.prepare("SELECT to_lane FROM board_events WHERE actor = 'ai' ORDER BY id").all() as { to_lane: string }[];
   // The Icebox is filled once, before the first card; the second card finds it full.
@@ -753,4 +758,38 @@ test('review and push: a conflicting branch is skipped and kept; a dirty tree bl
   assert.equal(sh(f.repo, 'branch', '--list', 'clauto/*', '--format=%(refname:short)'), branches[1]);
   assert.deepEqual(lanes(f.boardFile).Done, ['Add feature A']);
   assert.deepEqual(lanes(f.boardFile).Testing, ['Add feature B']);
+});
+
+test('a related card goes on the branch of the card it builds on, and they are reviewed and merged together', async () => {
+  const f = fixture(['[own-file] List endpoint', '[own-file] [related] Paginate the list', '[own-file] Settings dark mode'], { remote: true });
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 3, 25000, 'all cards in Testing');
+  f.inst.autopilot.pause();
+  const p = f.db.listProjects()[0];
+
+  // The second card was asked about the first card's branch and said it belongs there; the third got its own.
+  const joins = joinCalls(f.log);
+  assert.equal(joins.length, 2);
+  assert.match(joins[0].prompt, /clauto\/own-file-list\n {3}- \[own-file\] List endpoint: made the change\n {3}Files: \w+\.txt/);
+  // The quick look runs on the smallest model, whatever the card would get.
+  assert.deepEqual([joins[0].args[joins[0].args.indexOf('--model') + 1], joins[0].args[joins[0].args.indexOf('--effort') + 1]], ['haiku', 'low']);
+  assert.deepEqual(sh(f.repo, 'branch', '--list', 'clauto/*', '--format=%(refname:short)').split('\n'), ['clauto/own-file-list', 'clauto/own-file-settings']);
+  assert.deepEqual(sh(f.repo, 'log', '--reverse', '--format=%s', 'main..clauto/own-file-list').split('\n'), ['[own-file] List endpoint', '[own-file] [related] Paginate the list']);
+  assert.match(readFileSync(f.boardFile, 'utf8'), /Paginate the list %%clauto:[0-9a-f]{6}%%\n(\t↳ .*\n)*\t↳ .* · clauto\/own-file-list@[0-9a-f]+/);
+  assert.equal(f.inst.shipper.readyCount(p.id), 2);
+
+  const view = await apiGet(f, `/projects/${p.id}/changes`);
+  assert.deepEqual(view.branches.map((b: any) => [b.branch, b.cards.map((c: any) => c.title), b.commits.length, b.ready]), [
+    ['clauto/own-file-list', ['[own-file] List endpoint', '[own-file] [related] Paginate the list'], 2, true],
+    ['clauto/own-file-settings', ['[own-file] Settings dark mode'], 1, true],
+  ]);
+
+  // Merging the shared branch finishes both of its cards.
+  assert.equal((await apiPost(f, `/projects/${p.id}/ship`, { branches: ['clauto/own-file-list'] })).status, 200);
+  await until(() => f.inst.shipper.job(p.id)?.state !== 'running', 15000, 'merge finished');
+  assert.equal(f.inst.shipper.job(p.id)!.error, null);
+  assert.deepEqual(lanes(f.boardFile).Done.sort(), ['[own-file] List endpoint', '[own-file] [related] Paginate the list']);
+  assert.deepEqual(lanes(f.boardFile).Testing, ['[own-file] Settings dark mode']);
+  assert.equal(sh(f.repo, 'rev-list', '--count', 'main'), '3');
+  assert.equal(f.inst.shipper.readyCount(p.id), 1);
 });

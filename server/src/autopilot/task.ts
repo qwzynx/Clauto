@@ -15,6 +15,7 @@ import { linkedNotes, notesSection } from '../kanban/links.ts';
 import { killTree } from '../platform.ts';
 import type { BoardEvent, CardView, Choice, Estimate, ModelShare, Project, Rung, Settings } from '../../../shared/types.ts';
 import * as g from './git.ts';
+import { JOIN_CHOICE, JOIN_SCHEMA, JOIN_TOOLS, joinInstructions, joinPrompt, parseJoin, type OpenBranch } from './branches.ts';
 
 export interface Ctx {
   db: Db;
@@ -275,7 +276,13 @@ export class TaskRunner {
       }
       const base = await g.startBranch(p.dir, p.baseBranch, p.pushBranch);
       // A retried card continues on its earlier branch (with any WIP), even if its title changed.
-      const branch = prev?.branch && (await g.branchExists(p.dir, prev.branch)) ? prev.branch : `clauto/${card.id}-${g.slug(card.title)}`;
+      const earlier = this.lastBranch(p.id, card.id);
+      let branch = earlier && (await g.branchExists(p.dir, earlier)) ? earlier : null;
+      if (!branch) {
+        branch = await this.joinable(p, task, card, base, signal);
+        if (signal.aborted) return this.halt(p, file, task, signal);
+        branch ??= await g.freeBranch(p.dir, g.branchSlug(parseTag(card.title, this.c.settings().ladder).text), this.branchNames(p.id));
+      }
       await g.checkoutTaskBranch(p.dir, base, branch);
       this.update(task.id, { branch, base });
       task = this.get(task.id);
@@ -332,6 +339,90 @@ export class TaskRunner {
       return resolveBoardFile(p.kanbanPath, this.c.guard);
     } catch {
       return null;
+    }
+  }
+
+  /** An open card branch the AI says this card belongs on, or null for a branch of its own. */
+  private async joinable(p: Project, task: TaskRow, card: CardView & { id: string }, base: string, signal: AbortSignal): Promise<string | null> {
+    const open = await this.openBranches(p, card.id, base);
+    if (!open.length) return null;
+    this.onStep(task, 'looking for related branches');
+    const full = card.body.trim() ? `${card.title}\n\n${card.body}` : card.title;
+    const prompt = joinPrompt(parseTag(full, this.c.settings().ladder).text, open);
+    const feats = features(prompt, JOIN_CHOICE, 'prompt', p.id);
+    const exec = await this.c.runner.run({
+      kind: 'branch',
+      projectId: p.id,
+      taskId: task.id,
+      choice: JOIN_CHOICE,
+      prompt,
+      append: joinInstructions(p),
+      cwd: p.dir,
+      allowedTools: JOIN_TOOLS,
+      disallowedTools: ['Edit', 'Write', 'NotebookEdit', 'Bash'],
+      jsonSchema: JOIN_SCHEMA,
+      estimate: this.c.estimator.estimate(feats, JOIN_CHOICE.model),
+      features: feats,
+      signal,
+    });
+    this.update(task.id, { usage_pct: this.get(task.id).usage_pct + (exec.actual.window || 0) });
+    const r = exec.result;
+    // Anything but a clear answer (an error, a limit, an outage) gives the card a branch of its own.
+    return r.ok ? parseJoin(r.structured ?? tryJson(r.text), open) : null;
+  }
+
+  /**
+   * Branches of finished cards that more work can still go on: every card on it is in
+   * Testing or Done, it has commits on `base`, and no work in progress from a blocked round.
+   */
+  private async openBranches(p: Project, cardId: string, base: string): Promise<OpenBranch[]> {
+    const byBranch = new Map<string, TaskRow[]>();
+    for (const t of this.onBranches(p.id)) byBranch.set(t.branch!, [...(byBranch.get(t.branch!) ?? []), t]);
+    const open: OpenBranch[] = [];
+    for (const [branch, tasks] of byBranch) {
+      if (tasks.some((t) => t.card_id === cardId || t.base !== base || !['testing', 'done'].includes(t.state))) continue;
+      if (!(await g.branchExists(p.dir, branch)) || !(await g.aheadCount(p.dir, base, branch))) continue;
+      if ((await g.commits(p.dir, `${base}..${branch}`)).some((c) => c.subject.startsWith('clauto(wip):'))) continue;
+      const files = (await g.changedFiles(p.dir, base, branch)).map((f) => f.path);
+      open.push({ branch, cards: tasks.map((t) => ({ title: t.title, summary: t.summary })), files });
+    }
+    return open;
+  }
+
+  /**
+   * For each card, its latest round that has a branch (a round blocked before git was touched has none,
+   * while the card's work is still on the earlier one), oldest card first.
+   */
+  onBranches(projectId: number): TaskRow[] {
+    return this.c.db.sql
+      .prepare(
+        `SELECT * FROM tasks t WHERE t.project_id = ? AND t.branch IS NOT NULL
+         AND t.round = (SELECT MAX(round) FROM tasks WHERE project_id = t.project_id AND card_id = t.card_id AND branch IS NOT NULL)
+         ORDER BY t.created_at, t.id`,
+      )
+      .all(projectId) as unknown as TaskRow[];
+  }
+
+  /** The branch the card's work is on, from its latest round that has one. */
+  private lastBranch(projectId: number, cardId: string): string | null {
+    const r = this.c.db.sql
+      .prepare('SELECT branch FROM tasks WHERE project_id = ? AND card_id = ? AND branch IS NOT NULL ORDER BY round DESC LIMIT 1')
+      .get(projectId, cardId) as { branch: string } | undefined;
+    return r?.branch ?? null;
+  }
+
+  /** Every branch name a card in the project has had, so a new card never takes over an old card's name. */
+  private branchNames(projectId: number): string[] {
+    const rows = this.c.db.sql.prepare('SELECT DISTINCT branch FROM tasks WHERE project_id = ? AND branch IS NOT NULL').all(projectId) as { branch: string }[];
+    return rows.map((r) => r.branch);
+  }
+
+  /** On a branch shared with other cards, a card without any commits of its own leaves it, so it doesn't hold their work up. */
+  private async leaveIfIdle(p: Project, task: TaskRow) {
+    if (!task.branch || !task.base) return;
+    const shared = this.c.db.sql.prepare('SELECT 1 FROM tasks WHERE project_id = ? AND branch = ? AND card_id != ? LIMIT 1').get(p.id, task.branch, task.card_id);
+    if (shared && !(await g.cardCommitCount(p.dir, task.base, task.branch, task.card_id))) {
+      this.c.db.sql.prepare('UPDATE tasks SET branch = NULL, updated_at = ? WHERE project_id = ? AND card_id = ? AND branch = ?').run(Date.now(), p.id, task.card_id, task.branch);
     }
   }
 
@@ -459,7 +550,7 @@ export class TaskRunner {
       if (task.branch && task.base && (await g.aheadCount(p.dir, task.base, task.branch)) === 0) {
         const deleted = await g.deleteBranch(p.dir, task.branch).then(() => true, () => false);
         if (deleted) this.update(task.id, { branch: null });
-      }
+      } else await this.leaveIfIdle(p, task);
     } catch (e) {
       return this.block(p, file, task, `Git error while committing: ${oneLine((e as Error).message)}`);
     }
@@ -479,8 +570,9 @@ export class TaskRunner {
     if (touchGit && task.branch) {
       try {
         const own = g.ownPaths(p.dir, [file]);
-        if ((await g.dirtyFiles(p.dir, own)).length) await g.commitAll(p.dir, g.wipMessage(task.title, reason), own);
+        const wip = (await g.dirtyFiles(p.dir, own)).length ? await g.commitAll(p.dir, g.wipMessage(task.title, reason), own) : null;
         if (task.base) await g.checkout(p.dir, task.base);
+        if (!wip) await this.leaveIfIdle(p, task);
       } catch {
         // leave the repo as is; the reason below still reaches the user
       }

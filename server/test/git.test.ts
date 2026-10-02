@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanMessage, subjectFrom } from '../src/autopilot/git.ts';
+import { branchSlug, cleanMessage, subjectFrom } from '../src/autopilot/git.ts';
+import { parseJoin } from '../src/autopilot/branches.ts';
 import { parsePlan } from '../src/autopilot/task.ts';
 
 test('commit messages lose every AI attribution line but keep the rest', () => {
@@ -32,4 +33,24 @@ test('commit plans are validated', () => {
   assert.equal(parsePlan('not json'), null);
   assert.equal(parsePlan([{ message: '', files: ['a'] }, { message: 'x' }]), null);
   assert.deepEqual(parsePlan(JSON.stringify([{ message: 'Add a', files: ['a.txt', 3] }])), [{ message: 'Add a', files: ['a.txt', '3'] }]);
+});
+
+test('branch names are the first few telling words of the card title', () => {
+  assert.equal(branchSlug('Add a cursor param to the list endpoint'), 'add-cursor-param');
+  assert.equal(branchSlug('Fix the login redirect when the session expires'), 'fix-login-redirect');
+  assert.equal(branchSlug('Make sure the sidebar remembers whether it was collapsed'), 'sidebar-remembers');
+  assert.equal(branchSlug('Rate-limit /api/v2 uploads %%clauto:abc123%%'), 'rate-limit-api');
+  // Never longer than 24 characters, and cut between words.
+  assert.equal(branchSlug('Internationalization of notifications'), 'internationalization');
+  assert.equal(branchSlug('Supercalifragilisticexpialidocious'), 'supercalifragilisticexpi');
+  assert.equal(branchSlug('Why is it so?'), 'task');
+});
+
+test('a branch pick counts only when it names one of the open branches', () => {
+  const open = [{ branch: 'clauto/add-cursor-param', cards: [{ title: 'Add a cursor param', summary: null }], files: ['api.ts'] }];
+  assert.equal(parseJoin({ sameBranchAs: 'clauto/add-cursor-param' }, open), 'clauto/add-cursor-param');
+  assert.equal(parseJoin({ sameBranchAs: ' `clauto/add-cursor-param` ' }, open), 'clauto/add-cursor-param');
+  assert.equal(parseJoin({ sameBranchAs: '' }, open), null);
+  assert.equal(parseJoin({ sameBranchAs: 'main' }, open), null);
+  assert.equal(parseJoin(null, open), null);
 });

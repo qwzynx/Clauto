@@ -31,9 +31,11 @@ export class Shipper {
 
   /** Finished task branches not merged yet. Read from the DB, so it's cheap enough for every state push. */
   readyCount(projectId: number): number {
+    // Related cards share a branch, which is ready only once all of them are.
     const r = this.c.db.sql
       .prepare(
-        `SELECT COUNT(*) AS n FROM tasks t WHERE t.project_id = ? AND t.branch IS NOT NULL AND t.state IN ('testing', 'done')
+        `SELECT COUNT(DISTINCT t.branch) - COUNT(DISTINCT CASE WHEN t.state NOT IN ('testing', 'done') THEN t.branch END) AS n
+         FROM tasks t WHERE t.project_id = ? AND t.branch IS NOT NULL
          AND t.round = (SELECT MAX(round) FROM tasks WHERE project_id = t.project_id AND card_id = t.card_id)`,
       )
       .get(projectId) as { n: number };
@@ -65,33 +67,29 @@ export class Shipper {
     const branches: (BranchChange & { order: number })[] = [];
     for (const branch of await g.taskBranches(p.dir)) {
       if ((await g.aheadCount(p.dir, ref, branch)) === 0) continue;
-      const task = tasks.get(branch);
+      const on = tasks.get(branch) ?? [];
+      // The latest card ran the tests on everything the branch holds.
+      const last = on.at(-1);
       const commits = await g.commits(p.dir, `${ref}..${branch}`);
       const files = await g.changedFiles(p.dir, ref, branch);
-      let lane: string | null = null;
-      if (task && file) {
-        try {
-          lane = this.c.store.card(file, task.card_id)?.lane ?? null;
-        } catch {
-          lane = null;
-        }
-      }
+      const cards = on.map((t) => ({ cardId: t.card_id, title: t.title, lane: this.lane(file, t.card_id), summary: t.summary }));
       const wip = commits.some((c) => c.subject.startsWith('clauto(wip):'));
       branches.push({
         branch,
-        cardId: task?.card_id ?? null,
-        title: task?.title ?? branch,
-        lane,
-        taskState: task?.state ?? null,
-        summary: task?.summary ?? null,
-        testsPassed: task?.tests_passed === 1 ? true : task?.tests_passed === 0 ? false : null,
+        cardId: on[0]?.card_id ?? null,
+        title: on.map((t) => t.title).join(' + ') || branch,
+        cards,
+        lane: cards[0]?.lane ?? null,
+        taskState: last?.state ?? null,
+        summary: on.length > 1 ? null : (last?.summary ?? null),
+        testsPassed: last?.tests_passed === 1 ? true : last?.tests_passed === 0 ? false : null,
         commits,
         files,
         added: files.reduce((n, f) => n + (f.added ?? 0), 0),
         removed: files.reduce((n, f) => n + (f.removed ?? 0), 0),
         wip,
-        ready: !!task && ['testing', 'done'].includes(task.state) && !wip && lane?.toLowerCase() !== 'blocked',
-        order: task?.created_at ?? Number.MAX_SAFE_INTEGER,
+        ready: on.length > 0 && on.every((t) => ['testing', 'done'].includes(t.state)) && !wip && cards.every((c) => c.lane?.toLowerCase() !== 'blocked'),
+        order: on[0]?.created_at ?? Number.MAX_SAFE_INTEGER,
       });
     }
     branches.sort((a, b) => a.order - b.order);
@@ -230,32 +228,44 @@ export class Shipper {
     const tasks = this.tasksByBranch(p.id);
     for (const name of job.merged) {
       const b = branches.find((x) => x.branch === name)!;
-      const task = tasks.get(name);
-      if (task) this.c.db.sql.prepare("UPDATE tasks SET state = 'merged', updated_at = ? WHERE id = ?").run(Date.now(), task.id);
+      for (const task of tasks.get(name) ?? []) this.c.db.sql.prepare("UPDATE tasks SET state = 'merged', updated_at = ? WHERE id = ?").run(Date.now(), task.id);
       await g.deleteBranch(p.dir, name).catch(() => {});
-      if (!file || !b.cardId) continue;
+      if (!file) continue;
       const what = `merged into ${base}${job.pushed ? ' and pushed' : ''} · ${b.commits.length} commit${b.commits.length === 1 ? '' : 's'}`;
       const note = `${stamp()} · ${what}`;
-      try {
-        const where = this.c.store.card(file, b.cardId);
-        if (!where) continue;
-        if (where.lane.toLowerCase() === 'done') {
-          this.c.store.note(file, b.cardId, note);
+      for (const card of b.cards) {
+        try {
+          const where = this.c.store.card(file, card.cardId);
+          if (!where) continue;
+          if (where.lane.toLowerCase() === 'done') {
+            this.c.store.note(file, card.cardId, note);
+            this.c.watcher.acknowledge(p.id, file);
+            continue;
+          }
+          const { from } = this.c.store.move(file, card.cardId, 'Done', note);
           this.c.watcher.acknowledge(p.id, file);
-          continue;
+          this.autopilot.tasks.logEvent({ projectId: p.id, cardId: card.cardId, title: card.title, fromLane: from, toLane: 'Done', actor: 'user', note: what, usagePct: null, model: null, effort: null, split: null });
+        } catch {
+          // the board may have moved on; the merge itself is done
         }
-        const { from } = this.c.store.move(file, b.cardId, 'Done', note);
-        this.c.watcher.acknowledge(p.id, file);
-        this.autopilot.tasks.logEvent({ projectId: p.id, cardId: b.cardId, title: b.title, fromLane: from, toLane: 'Done', actor: 'user', note: what, usagePct: null, model: null, effort: null, split: null });
-      } catch {
-        // the board may have moved on; the merge itself is done
       }
     }
   }
 
-  private tasksByBranch(projectId: number): Map<string, TaskRow> {
-    const rows = this.c.db.sql.prepare('SELECT * FROM tasks WHERE project_id = ? AND branch IS NOT NULL ORDER BY round, id').all(projectId) as unknown as TaskRow[];
-    return new Map(rows.map((r) => [r.branch!, r]));
+  /** The cards on each branch (their latest rounds), oldest first: more than one when related cards share it. */
+  private tasksByBranch(projectId: number): Map<string, TaskRow[]> {
+    const map = new Map<string, TaskRow[]>();
+    for (const t of this.autopilot.tasks.onBranches(projectId)) map.set(t.branch!, [...(map.get(t.branch!) ?? []), t]);
+    return map;
+  }
+
+  private lane(file: string | null, cardId: string): string | null {
+    if (!file) return null;
+    try {
+      return this.c.store.card(file, cardId)?.lane ?? null;
+    } catch {
+      return null;
+    }
   }
 
   private boardFile(p: Project): string | null {
