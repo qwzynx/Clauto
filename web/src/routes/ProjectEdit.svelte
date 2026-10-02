@@ -299,7 +299,7 @@
             <Toggle
               bind:checked={pinModel}
               label="Pin a model and effort"
-              hint="Otherwise, on Auto the autopilot sizes up each card and picks the model and effort it needs, anywhere from the cheapest to the strongest in Settings. Low and Max lean cheaper or stronger. A card can always choose its own with a tag like #opus max."
+              hint="Otherwise, on Auto the autopilot sizes up each card and picks the model and effort that do it best, from the middle of the ladder in Settings up to the strongest. Low and Max lean cheaper or stronger. A card can always choose its own with a tag like #opus max, for any Claude model."
             />
             {#if pinModel}
               <div class="pinned">

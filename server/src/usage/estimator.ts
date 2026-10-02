@@ -1,6 +1,7 @@
 import type { Db } from '../db.ts';
 import type { Choice, Estimate, Range } from '../../../shared/types.ts';
 import type { UsageTracker } from './limits.ts';
+import { family } from './presets.ts';
 
 const EFFORT_IDX: Record<string, number> = { low: 0, medium: 1, high: 2, xhigh: 3, max: 4 };
 /** Cost relative to `high`: each step up costs about 1.6× more on real Claude Code runs. */
@@ -52,12 +53,6 @@ export function price(model: string): number {
 export function weight(model: string): number {
   const m = (ALIASES[model.toLowerCase()] ?? model).toLowerCase();
   return price(m) * (VOLUME.find(([re]) => re.test(m))?.[1] ?? 1);
-}
-
-/** Model family, so "sonnet" and "claude-sonnet-5" share what was learned. */
-export function family(model: string): string {
-  const m = model.toLowerCase();
-  return m.match(/haiku|sonnet|opus|fable|mythos/)?.[0] ?? m;
 }
 
 /**

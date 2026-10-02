@@ -10,7 +10,7 @@
 
 One setting for all of autopilot, with three positions:
 
-- **Auto** (default): each project's own dial and pinned model/effort decide, exactly as before.
+- **Auto** (default): each project's own dial and pinned model/effort decide. On a project dial set to Auto, the pick aims at the best result: the smallest card starts from the middle of the ladder and bigger cards climb to the strongest rung.
 - **Fast**: every project's dial is set to Low. The card's complexity still moves the pick along the whole model ladder, so a big card can still get a strong model. Low also adds the economy note to the prompt.
 - **Thorough**: every project's dial is set to Max, with the card's complexity still moving the pick.
 

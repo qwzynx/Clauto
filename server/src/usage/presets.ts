@@ -39,14 +39,15 @@ export function pickRung(ladder: Rung[], dial: number, cx: number): Rung {
 }
 
 /**
- * Autopilot's Auto setting (the middle of a project's dial): the card's complexity picks
- * from the whole ladder, so small cards get cheap runs and big ones get strong runs. Where
- * the knob sits inside the Auto region only nudges the pick up or down.
+ * Autopilot's Auto setting (the middle of a project's dial) picks what does the card best:
+ * even the smallest card starts from the middle of the ladder, and the card's complexity
+ * climbs from there to the strongest rung. Where the knob sits inside the Auto region only
+ * nudges the pick; Fast and Thorough pass a Low or Max dial to lean the whole range down or up.
  */
 export function autoRung(ladder: Rung[], dial: number, cx: number): Rung {
   const n = ladder.length;
   if (n === 0) throw new Error('empty model ladder');
-  const idx = Math.round((cx + dial - PRESET_DIAL.balanced) * (n - 1));
+  const idx = Math.round((0.5 + 0.5 * cx + dial - PRESET_DIAL.balanced) * (n - 1));
   return ladder[Math.min(n - 1, Math.max(0, idx))];
 }
 
@@ -58,24 +59,59 @@ export interface Tag {
   effort?: Effort;
 }
 
-const TAG = /[ \t]*(?<!\S)#([\w-]+(?:\.[\w-]+)*)(?:[ \t]+(low|medium|high|xhigh|max))?(?![\w-])/gi;
+const EFFORT = 'low|medium|high|xhigh|max';
+// "#opus max", "#opus/max", "#opus:max", "#opus-max", "#{opus max}", "#{{opus max}}", or just "#opus".
+const TAG = new RegExp(
+  `[ \\t]*(?<!\\S)#(\\{\\{?)?[ \\t]*([\\w-]+(?:\\.[\\w-]+)*(?:\\[1m\\])?)(?:(?:[ \\t]+|[/:])(${EFFORT}))?[ \\t]*(\\}\\}?)?(?![\\w-])`,
+  'gi',
+);
+const TRAILING_EFFORT = new RegExp(`^(.+)-(${EFFORT})$`, 'i');
+/** Any Claude model the CLI takes: an alias ("opus") or a full id ("claude-opus-5-5"), optionally with "[1m]". */
+const CLAUDE_MODEL = /^(?:claude-[\w.-]+|(?:haiku|sonnet|opus|opusplan|fable|mythos)(?:-[\w.-]+)?)(?:\[1m\])?$/i;
 
-/** Finds a "#model [effort]" tag such as "#opus max" and removes it from the text. Only models on the ladder count, so "#123" stays. */
+/**
+ * Finds a "#model [effort]" tag such as "#opus max" and removes it from the text. A model on the
+ * ladder or any Claude model counts, so "#123" and "#bug" stay. The ladder's spelling wins.
+ */
 export function parseTag(text: string, ladder: Rung[]): { tag: Tag | null; text: string } {
   for (const m of text.matchAll(TAG)) {
-    const rung = ladder.find((r) => r.model.toLowerCase() === m[1].toLowerCase());
-    if (!rung) continue;
-    const effort = m[2]?.toLowerCase() as Effort | undefined;
+    if ((m[1] ?? '').length !== (m[4] ?? '').length) continue;
+    let name = m[2];
+    let effort = m[3]?.toLowerCase() as Effort | undefined;
+    const glued = !effort && !onLadder(ladder, name) ? TRAILING_EFFORT.exec(name) : null;
+    if (glued) {
+      name = glued[1];
+      effort = glued[2].toLowerCase() as Effort;
+    }
+    const model = onLadder(ladder, name)?.model ?? (CLAUDE_MODEL.test(name) ? name.toLowerCase() : null);
+    if (!model) continue;
     const rest = (text.slice(0, m.index) + text.slice(m.index + m[0].length)).trim();
-    return { tag: { model: rung.model, ...(effort && { effort }) }, text: rest };
+    return { tag: { model, ...(effort && { effort }) }, text: rest };
   }
   return { tag: null, text };
 }
 
-/** A tag names the model; without an effort, the dial and complexity pick among that model's rungs. */
+function onLadder(ladder: Rung[], model: string): Rung | undefined {
+  return ladder.find((r) => r.model.toLowerCase() === model.toLowerCase());
+}
+
+/**
+ * A tag names the model, and that model always runs. Without an effort, the dial and complexity
+ * pick among that model's rungs (or its family's, or the whole ladder's when it has none).
+ */
 export function tagOverride(ladder: Rung[], tag: Tag, dial: number, cx: number, auto = false): ManualOverride {
-  const rungs = ladder.filter((r) => r.model === tag.model);
-  return { model: tag.model, effort: tag.effort ?? (auto ? autoRung : pickRung)(rungs, dial, cx).effort };
+  if (tag.effort) return { model: tag.model, effort: tag.effort };
+  const fam = family(tag.model);
+  const own = ladder.filter((r) => r.model === tag.model);
+  const kin = ladder.filter((r) => family(r.model) === fam);
+  const rungs = own.length ? own : kin.length ? kin : ladder;
+  return { model: tag.model, effort: (auto ? autoRung : pickRung)(rungs, dial, cx).effort };
+}
+
+/** Model family, so "sonnet" and "claude-sonnet-5" share what was learned. */
+export function family(model: string): string {
+  const m = model.toLowerCase();
+  return m.match(/haiku|sonnet|opus|fable|mythos/)?.[0] ?? m;
 }
 
 /** `auto` is for autopilot runs on a project whose dial sits on Auto (see autoRung). */

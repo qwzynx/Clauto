@@ -204,6 +204,14 @@ test('a "#model [effort]" tag is found and stripped; unknown tags are left alone
   assert.equal(parseTag('Close #123 and email#opus', ladder).tag, null);
   assert.equal(parseTag('Try #opus maximum', ladder).tag?.effort, undefined);
   assert.equal(parseTag('Speed up #claude-sonnet-4.5', [{ model: 'claude-sonnet-4.5', effort: 'high' }]).tag?.model, 'claude-sonnet-4.5');
+  // Any Claude model counts, on the ladder or not, and so do the other ways of writing the effort.
+  assert.deepEqual(parseTag('Port it #fable high', ladder).tag, { model: 'fable', effort: 'high' });
+  assert.deepEqual(parseTag('Port it #claude-opus-5-5 xhigh', ladder).tag, { model: 'claude-opus-5-5', effort: 'xhigh' });
+  assert.deepEqual(parseTag('Port it #opus[1m]', ladder).tag, { model: 'opus[1m]' });
+  for (const t of ['#opus/max', '#opus:max', '#opus-max', '#{opus max}', '#{{opus max}}', '#{{ Opus max }}']) {
+    assert.deepEqual(parseTag(`Fix the login bug ${t}`, ladder), { tag: { model: 'opus', effort: 'max' }, text: 'Fix the login bug' }, t);
+  }
+  assert.equal(parseTag('Fix #bug and #{{opus max}', ladder).tag, null);
 });
 
 test('a tag without effort picks among that model\'s rungs', () => {
@@ -213,6 +221,9 @@ test('a tag without effort picks among that model\'s rungs', () => {
   assert.equal(tagOverride(ladder, { model: 'opus' }, 1, 1).effort, 'max');
   const c = choose(DEFAULT_SETTINGS, 0.1, 'hi', tagOverride(ladder, { model: 'opus', effort: 'max' }, 0.1, 0));
   assert.equal(`${c.model}/${c.effort}`, 'opus/max');
+  // A model that is not on the ladder still runs, with an effort from its family or the whole ladder.
+  assert.deepEqual(tagOverride(ladder, { model: 'claude-opus-5-5' }, 1, 1), { model: 'claude-opus-5-5', effort: 'max' });
+  assert.equal(tagOverride(ladder, { model: 'fable' }, 0.5, 0.5, true).model, 'fable');
 });
 
 test('dial picks cheaper rungs at Low and stronger at Max; manual overrides win', () => {
@@ -232,11 +243,13 @@ test('dial picks cheaper rungs at Low and stronger at Max; manual overrides win'
   assert.equal(choose(DEFAULT_SETTINGS, 0.9, 'hi').appendNote, '');
 });
 
-test('Auto lets the card pick from the whole ladder', () => {
+test('Auto picks what does the card best: from the middle of the ladder up to the strongest rung', () => {
   const ladder = DEFAULT_SETTINGS.ladder;
   assert.ok(isAuto(PRESET_DIAL.balanced) && !isAuto(PRESET_DIAL.low) && !isAuto(PRESET_DIAL.max));
-  assert.deepEqual(autoRung(ladder, 0.5, 0), ladder[0]);
+  assert.deepEqual(autoRung(ladder, 0.5, 0), ladder[(ladder.length - 1) / 2]);
   assert.deepEqual(autoRung(ladder, 0.5, 1), ladder[ladder.length - 1]);
+  // A short card that says little still gets a capable run.
+  assert.deepEqual(choose(DEFAULT_SETTINGS, 0.5, 'Fix the login bug', {}, true).model, 'opus');
   // Beyond the ±25% band the plain dial would allow.
   assert.equal(pickRung(ladder, 0.5, 1).effort !== 'max', true);
   const small = choose(DEFAULT_SETTINGS, 0.5, 'Fix a typo in the README', {}, true);
@@ -247,7 +260,7 @@ test('Auto lets the card pick from the whole ladder', () => {
     {},
     true,
   );
-  assert.equal(small.model, 'haiku');
+  assert.equal(`${small.model}/${small.effort}`, 'sonnet/high');
   assert.equal(big.model, 'opus');
   assert.equal(tagOverride(ladder, { model: 'opus' }, 0.5, 1, true).effort, 'max');
 });
