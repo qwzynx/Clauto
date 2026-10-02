@@ -60,12 +60,12 @@ export interface Tag {
 }
 
 const EFFORT = 'low|medium|high|xhigh|max';
-// "#opus max", "#opus/max", "#opus:max", "#opus-max", "#{opus max}", "#{{opus max}}", or just "#opus".
+// "#opus max", "#opus/max", "#opus:max", "#opus-max", "#opus_max", "#{opus max}", "#{{opus max}}", or just "#opus".
 const TAG = new RegExp(
   `[ \\t]*(?<!\\S)#(\\{\\{?)?[ \\t]*([\\w-]+(?:\\.[\\w-]+)*(?:\\[1m\\])?)(?:(?:[ \\t]+|[/:])(${EFFORT}))?[ \\t]*(\\}\\}?)?(?![\\w-])`,
   'gi',
 );
-const TRAILING_EFFORT = new RegExp(`^(.+)-(${EFFORT})$`, 'i');
+const TRAILING_EFFORT = new RegExp(`^(.+)[-_](${EFFORT})$`, 'i');
 /** Any Claude model the CLI takes: an alias ("opus") or a full id ("claude-opus-5-5"), optionally with "[1m]". */
 const CLAUDE_MODEL = /^(?:claude-[\w.-]+|(?:haiku|sonnet|opus|opusplan|fable|mythos)(?:-[\w.-]+)?)(?:\[1m\])?$/i;
 

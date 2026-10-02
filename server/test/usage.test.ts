@@ -208,10 +208,11 @@ test('a "#model [effort]" tag is found and stripped; unknown tags are left alone
   assert.deepEqual(parseTag('Port it #fable high', ladder).tag, { model: 'fable', effort: 'high' });
   assert.deepEqual(parseTag('Port it #claude-opus-5-5 xhigh', ladder).tag, { model: 'claude-opus-5-5', effort: 'xhigh' });
   assert.deepEqual(parseTag('Port it #opus[1m]', ladder).tag, { model: 'opus[1m]' });
-  for (const t of ['#opus/max', '#opus:max', '#opus-max', '#{opus max}', '#{{opus max}}', '#{{ Opus max }}']) {
+  for (const t of ['#opus/max', '#opus:max', '#opus-max', '#opus_max', '#{opus max}', '#{{opus max}}', '#{{ Opus max }}']) {
     assert.deepEqual(parseTag(`Fix the login bug ${t}`, ladder), { tag: { model: 'opus', effort: 'max' }, text: 'Fix the login bug' }, t);
   }
   assert.equal(parseTag('Fix #bug and #{{opus max}', ladder).tag, null);
+  assert.deepEqual(parseTag('wheels that you scroll through #opus_medium', ladder), { tag: { model: 'opus', effort: 'medium' }, text: 'wheels that you scroll through' });
 });
 
 test('a tag without effort picks among that model\'s rungs', () => {
