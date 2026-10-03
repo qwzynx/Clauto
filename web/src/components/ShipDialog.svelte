@@ -106,8 +106,8 @@
   }
 
   const fates = [
-    ['requeue', 'Redo it'],
     ['backlog', 'To Backlog'],
+    ['requeue', 'Redo it'],
     ['delete', 'Delete card'],
   ] as const;
 
@@ -253,7 +253,7 @@
               <button
                 type="button"
                 class="btn btn-ghost btn-icon btn-sm"
-                onclick={() => (discarding = asking ? null : { branch: b.branch, fate: 'requeue' })}
+                onclick={() => (discarding = asking ? null : { branch: b.branch, fate: 'backlog' })}
                 disabled={!canEdit && !asking}
                 aria-expanded={asking}
                 aria-label="Discard {b.title}"

@@ -107,7 +107,7 @@ Projects are an ordered list, and autopilot goes through them by priority (drag 
   - The card moves to **Testing** (or **Done** if *auto-Done* is on and tests pass).
 - **Blocked:** a card goes to Blocked when the AI asks a question, fails twice, or needs a permission you haven't allowed. Clauto writes why on the card and commits any partial work to the task branch. Answer on the card and drag it back to This week to retry it as a new round. The retry continues on the same branch, and the partial-work commit is folded into the final commits.
 - **Linked notes:** if a card links to other notes (`[[Note]]`, `![[Note]]`, `[text](Note.md)`), Clauto reads them and adds them to the prompt under the card. They're resolved the way Obsidian does: by path, or by name anywhere in the vault, nearest to the board first. The AI never gets access to the vault itself: every Claude run (autopilot, prompts, probes) gets permission deny rules for each configured vault, so its own tools can't read, search, list or edit anything there. If a project folder sits inside a vault, only that folder is open to it. Only notes linked directly from the card are read. Links inside those notes aren't followed, and notes outside the vault or in hidden folders (`.obsidian`, `.trash`) are skipped. Each note is capped at 20k characters, with at most 10 notes and 60k characters per card.
-- **Card notes:** every move adds one line to the card, e.g. `↳ 2026-09-27 14:02 · made the change · 3% (est 2–7%) · clauto/1b8f1a-cache-avatars@fa8792b · tests pass`.
+- **Card notes:** every move adds a hidden Obsidian comment to the card, e.g. `%% ↳ 2026-09-27 14:02 · made the change · 3% (est 2–7%) · clauto/1b8f1a-cache-avatars@fa8792b · tests pass %%`. The history stays in the Markdown source without cluttering the rendered card.
 - **Git safety:**
   - Autopilot never pushes unless you turn on *Allow pushing* for the project. Even then it only pushes `clauto/*` branches, never with force. The base branch (or the push branch, if set) is pushed only when you press **Merge & push** in *Review & push*.
   - Commits are yours: Clauto removes any `Co-Authored-By` or "Generated with" lines, and Claude runs have attribution turned off.
@@ -133,6 +133,7 @@ Every project has a **Review & push** button (on the Projects list and the proje
 - The dialog lists each finished `clauto/*` branch with its card, lane, test result, commits and changed files. It also lists commits on the base branch that aren't pushed yet.
 - Cards in Testing or Done are ticked. Cards with partial work from a blocked round aren't ticked by default.
 - **Not yet** closes it. Everything stays on its branch, so you can keep working and come back later.
+- **Discard** throws away the task branch and moves the card **To Backlog** by default. Choose **Redo it** to send it back to This week or **Delete card** to remove it from the board.
 - **Merge & push** replays the ticked branches onto the base branch one by one, without merge commits, then runs the test command on the result and pushes the base branch (never with force). Merged cards move to Done with a note, and their branches are deleted.
   - A branch that conflicts with what's already on the base branch is skipped and kept, and its card stays where it is.
   - If the tests fail, the base branch is reset to where it was and nothing is pushed.

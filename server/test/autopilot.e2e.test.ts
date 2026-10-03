@@ -142,7 +142,7 @@ test('happy path: This week → Doing → Testing with a note, a task branch and
   await until(() => lanes(f.boardFile).Testing.length === 2, 20000, 'both cards in Testing');
   stop(f);
   const text = readFileSync(f.boardFile, 'utf8');
-  assert.match(text, /- \[ \] Add feature A %%clauto:[0-9a-f]{6}%%\n\t↳ .* · picked up · sonnet\/\w+ · est [\d.]+–[\d.]+%\n\t↳ .* · made the change · [\d.]+% \(est [\d.]+–[\d.]+%\) · clauto\/add-feature@[0-9a-f]+ · tests pass/);
+  assert.match(text, /- \[ \] Add feature A %%clauto:[0-9a-f]{6}%%\n\t%% ↳ .* · picked up · sonnet\/\w+ · est [\d.]+–[\d.]+% %%\n\t%% ↳ .* · made the change · [\d.]+% \(est [\d.]+–[\d.]+%\) · clauto\/add-feature@[0-9a-f]+ · tests pass %%/);
   assert.deepEqual(lanes(f.boardFile)['This week'], []);
   // Work is on task branches; main is untouched and checked out again.
   assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
@@ -585,7 +585,7 @@ test('before a card starts, the Icebox is topped up to exactly 5 of the AI\'s ow
   assert.equal(icebox[0], 'My own idea');
   assert.ok(icebox.slice(1).every((t) => /^Idea /.test(t)));
   const text = readFileSync(f.boardFile, 'utf8');
-  assert.match(text, /- \[ \] Idea \S+ %%clauto:[0-9a-f]{6}%%\n\tWhy idea 1 helps\.\n\t↳ .* · idea from Clauto/);
+  assert.match(text, /- \[ \] Idea \S+ %%clauto:[0-9a-f]{6}%%\n\tWhy idea 1 helps\.\n\t%% ↳ .* · idea from Clauto %%/);
   // Ideas come first, from a read-only run that knows what's already on the board.
   const calls = allCalls(f.log).filter((c) => c.prompt !== PROBE);
   assert.ok(isIdeas(calls[0]));
@@ -813,7 +813,7 @@ test('related cards get independent branches from the configured base and can be
   assert.equal(f.inst.shipper.readyCount(p.id), 2);
 });
 
-test('review: discarding a card deletes its branch, and its card is redone, shelved or deleted', async () => {
+test('review: discard shelves the card by default, with explicit options to delete or redo it', async () => {
   const f = fixture(['[own-file] One', '[own-file] Two', '[own-file] Three']);
   start(f);
   await until(() => lanes(f.boardFile).Testing.length === 3, 25000, 'all cards in Testing');
@@ -826,7 +826,7 @@ test('review: discarding a card deletes its branch, and its card is redone, shel
   const res = await apiPost(f, `/projects/${p.id}/discard`, { branch: one, card: 'delete' });
   assert.equal(res.status, 200);
   assert.deepEqual(((await res.json()) as any).branches.map((b: any) => b.branch), [two, three]);
-  assert.equal((await apiPost(f, `/projects/${p.id}/discard`, { branch: two, card: 'backlog' })).status, 200);
+  assert.equal((await apiPost(f, `/projects/${p.id}/discard`, { branch: two })).status, 200);
   assert.equal((await apiPost(f, `/projects/${p.id}/discard`, { branch: three, card: 'requeue' })).status, 200);
   // Gone already, so there is nothing left to discard.
   assert.equal((await apiPost(f, `/projects/${p.id}/discard`, { branch: three, card: 'requeue' })).status, 409);

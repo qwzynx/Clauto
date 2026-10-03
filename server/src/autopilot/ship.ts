@@ -142,7 +142,7 @@ export class Shipper {
    * Throw a card branch's work away instead of merging it. Its cards go back to This week for
    * another round, to the Backlog, or off the board. A copy pushed to the remote stays there.
    */
-  async discard(p: Project, branch: string, fate: CardFate): Promise<ChangesView> {
+  async discard(p: Project, branch: string, fate: CardFate = 'backlog'): Promise<ChangesView> {
     return this.editBranch(p, branch, async (b) => {
       if ((await g.currentBranch(p.dir).catch(() => null)) === branch) await g.checkout(p.dir, await g.resolveBase(p.dir, p.baseBranch));
       await g.discardBranch(p.dir, branch);

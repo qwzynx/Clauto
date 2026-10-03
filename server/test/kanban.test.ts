@@ -59,7 +59,7 @@ test('moves a card with its id and note, checking it in the Complete lane', () =
   moveCard(b, 'abc123', 'Doing');
   appendNote(b, findCard(b, 'abc123')!.card, 'picked up · sonnet/medium');
   let text = serializeBoard(b);
-  assert.match(text, /## Doing\n\n- \[ \] Fix login redirect %%clauto:abc123%%\n\t↳ picked up · sonnet\/medium\n/);
+  assert.match(text, /## Doing\n\n- \[ \] Fix login redirect %%clauto:abc123%%\n\t%% ↳ picked up · sonnet\/medium %%\n/);
   assert.equal(cards(findLane(parseBoard(text), 'This week')!).length, 1);
 
   moveCard(b, 'abc123', 'Done');
@@ -76,7 +76,23 @@ test('notes use the indent the file already uses and never add newlines', () => 
   const b = parseBoard('---\nkanban-plugin: board\n---\n\n## This week\n\n- [ ] a\n    four spaces\n- [ ] b\n');
   const b2 = cards(findLane(b, 'This week')!)[1];
   appendNote(b, b2, 'line one\nline two');
-  assert.match(serializeBoard(b), /- \[ \] b\n    ↳ line one · line two/);
+  assert.match(serializeBoard(b), /- \[ \] b\n    %% ↳ line one · line two %%/);
+});
+
+test('hidden notes preserve user text, retry context, CRLF and card identity across moves', () => {
+  const b = parseBoard('## This week\r\n- [ ] Task %%clauto:abc123%%\r\n  User details\r\n  ↳ Older visible history\r\n\r\n## Doing\r\n\r\n\r\n');
+  const card = findCard(b, 'abc123')!.card;
+  appendNote(b, card, 'quoted %%comment%%\nnext line');
+  moveCard(b, 'abc123', 'Doing');
+  appendNote(b, card, 'second move');
+  const text = serializeBoard(b);
+  assert.ok(text.includes('  User details\r\n  ↳ Older visible history\r\n'));
+  assert.ok(text.includes('  %% ↳ quoted % %comment% % · next line %%\r\n  %% ↳ second move %%\r\n'));
+  assert.ok(!text.replace(/\r\n/g, '').includes('\n'));
+  const restored = parseBoard(text);
+  assert.equal(serializeBoard(restored), text);
+  assert.equal(findCard(restored, 'abc123')!.lane.name, 'Doing');
+  assert.equal(cardBody(findCard(restored, 'abc123')!.card), 'User details\n↳ Older visible history\n↳ quoted % %comment% % · next line\n↳ second move');
 });
 
 test('adds missing lanes in the standard order', () => {

@@ -504,7 +504,7 @@ export function createApp(opts: { db?: Db } = {}) {
   app.post('/api/projects/:id/discard', async (c) => {
     const p = db.getProject(Number(c.req.param('id')));
     if (!p) return c.json({ error: 'not found' }, 404);
-    const { branch, card } = await c.req.json<{ branch: string; card: CardFate }>();
+    const { branch, card = 'backlog' } = await c.req.json<{ branch: string; card?: CardFate }>();
     if (!['requeue', 'backlog', 'delete'].includes(card)) return c.json({ error: 'card must be requeue, backlog or delete' }, 400);
     try {
       const view = await shipper.discard(p, String(branch), card);

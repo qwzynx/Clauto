@@ -108,7 +108,8 @@ export function cardTitle(card: CardItem): string {
 export function cardBody(card: CardItem): string {
   return card.lines
     .slice(1)
-    .map((l) => strip(l).replace(/^(\t| {1,4})/, ''))
+    // Keep history available to retry prompts without exposing comment syntax.
+    .map((l) => strip(l).replace(/^(\t| {1,4})/, '').replace(/^%% (↳ .*?) %%$/, '$1'))
     .join('\n');
 }
 
@@ -137,8 +138,9 @@ export function detectIndent(b: Board): string {
 }
 
 export function appendNote(b: Board, card: CardItem, text: string) {
-  const oneLine = text.replace(/\s*\n\s*/g, ' · ').trim();
-  card.lines.push(detectIndent(b) + NOTE_PREFIX + oneLine + (b.crlf ? '\r' : ''));
+  // A note cannot close its own Obsidian comment, even when it quotes card text.
+  const oneLine = text.replace(/\s*\n\s*/g, ' · ').replace(/%{2,}/g, (s) => s.split('').join(' ')).trim();
+  card.lines.push(detectIndent(b) + '%% ' + NOTE_PREFIX + oneLine + ' %%' + (b.crlf ? '\r' : ''));
 }
 
 // --- lane helpers ---
