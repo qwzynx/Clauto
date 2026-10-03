@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { relative, isAbsolute } from 'node:path';
+import { relative, isAbsolute, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
 import { canonical } from '../paths.ts';
 
 export function git(cwd: string, args: string[], opts: { raw?: boolean } = {}): Promise<{ code: number; out: string; err: string }> {
@@ -245,6 +246,23 @@ export async function dropCommit(dir: string, branch: string, sha: string): Prom
   if (r.code === 0) return true;
   await git(dir, ['rebase', '--abort']);
   return false;
+}
+
+/** Undo a commit without rewriting history. Abort our own revert if it conflicts. */
+export async function revertCommit(dir: string, sha: string): Promise<void> {
+  // Never abort an operation the user had already started.
+  for (const state of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer']) {
+    const path = await ok(dir, ['rev-parse', '--git-path', state]);
+    if (existsSync(resolve(dir, path))) throw new Error('A Git operation is already in progress. Finish or abort it first.');
+  }
+  if ((await dirtyFiles(dir)).length) throw new Error('Commit or stash uncommitted changes before reverting.');
+  const parents = (await ok(dir, ['rev-list', '--parents', '-n', '1', sha])).split(/\s+/);
+  // A merge is undone relative to the branch it was merged into.
+  const result = await git(dir, ['revert', '--no-edit', ...(parents.length > 2 ? ['-m', '1'] : []), sha]);
+  if (result.code !== 0) {
+    const aborted = await git(dir, ['revert', '--abort']);
+    throw new Error(`Could not revert the commit: ${result.err || result.out}${aborted.code !== 0 ? '\nIf Git reports an unfinished revert, resolve it in the repo before retrying.' : '\nThe revert was aborted; the branch is unchanged.'}`);
+  }
 }
 
 export async function taskBranches(dir: string): Promise<string[]> {

@@ -650,6 +650,85 @@ const apiGet = async (f: ReturnType<typeof fixture>, path: string): Promise<any>
 const apiPost = async (f: ReturnType<typeof fixture>, path: string, body: unknown) =>
   f.inst.app.request(`/api${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }, local);
 
+test('review: push unpushed commits without merging waiting card branches', async () => {
+  const f = fixture([], { remote: true });
+  const p = addProject(f);
+  writeFileSync(join(f.repo, 'local.txt'), 'local\n');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'Local change');
+  const tip = sh(f.repo, 'rev-parse', 'main');
+  sh(f.repo, 'checkout', '-qb', 'clauto/waiting');
+  writeFileSync(join(f.repo, 'waiting.txt'), 'waiting\n');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'Waiting card');
+  sh(f.repo, 'checkout', '-q', 'main');
+  assert.equal((await apiGet(f, `/projects/${p.id}/changes`)).unpushed.length, 1);
+  assert.equal((await apiPost(f, `/projects/${p.id}/ship`, { branches: [] })).status, 200);
+  await until(() => f.inst.shipper.job(p.id)?.state !== 'running', 15000, 'push finished');
+  const job = f.inst.shipper.job(p.id)!;
+  assert.equal(job.error, null);
+  assert.equal(job.pushed, true);
+  assert.deepEqual(job.merged, []);
+  assert.equal(sh(f.remote, 'rev-parse', 'main'), tip);
+  const after = await apiGet(f, `/projects/${p.id}/changes`);
+  assert.deepEqual(after.unpushed, []);
+  assert.equal(after.branches[0].branch, 'clauto/waiting');
+});
+
+test('review: reverting an unpushed commit preserves history, remote and original checkout', async () => {
+  const f = fixture([], { remote: true });
+  const p = addProject(f, { pushBranch: 'release' });
+  const main = sh(f.repo, 'rev-parse', 'main');
+  sh(f.repo, 'checkout', '-qb', 'release');
+  sh(f.repo, 'push', '-qu', 'origin', 'release');
+  writeFileSync(join(f.repo, 'undo.txt'), 'undo\n');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'Undo this');
+  const sha = sh(f.repo, 'rev-parse', '--short', 'HEAD');
+  writeFileSync(join(f.repo, 'keep.txt'), 'keep\n');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'Keep this');
+  const tip = sh(f.repo, 'rev-parse', 'HEAD');
+  sh(f.repo, 'checkout', '-q', 'main');
+  const res = await apiPost(f, `/projects/${p.id}/revert-commit`, { sha });
+  assert.equal(res.status, 200, JSON.stringify(await res.clone().json()));
+  const after = await res.json() as any;
+  assert.equal(after.unpushed.length, 3);
+  assert.equal(sh(f.repo, 'rev-parse', 'release^'), tip);
+  assert.equal(sh(f.repo, 'ls-tree', '--name-only', 'release', 'undo.txt'), '');
+  assert.equal(sh(f.repo, 'show', 'release:keep.txt'), 'keep');
+  assert.equal(sh(f.repo, 'branch', '--show-current'), 'main');
+  assert.equal(sh(f.repo, 'rev-parse', 'main'), main);
+  assert.equal(sh(f.remote, 'rev-parse', 'release'), main);
+  assert.equal(sh(f.repo, 'status', '--porcelain'), '');
+});
+
+test('review: revert rejects invalid, pushed and dirty requests and aborts conflicts', async () => {
+  const f = fixture([], { remote: true });
+  const p = addProject(f);
+  const route = `/projects/${p.id}/revert-commit`;
+  assert.equal((await apiPost(f, route, { sha: '--all' })).status, 400);
+  assert.equal((await apiPost(f, route, { sha: sh(f.repo, 'rev-parse', '--short', 'HEAD') })).status, 409);
+  assert.equal((await apiPost(f, route, { sha: 'deadbee' })).status, 409);
+  writeFileSync(join(f.repo, 'README.md'), 'first\n');
+  sh(f.repo, 'commit', '-qam', 'First edit');
+  const sha = sh(f.repo, 'rev-parse', '--short', 'HEAD');
+  writeFileSync(join(f.repo, 'README.md'), 'second\n');
+  assert.equal((await apiPost(f, route, { sha })).status, 409);
+  assert.equal(readFileSync(join(f.repo, 'README.md'), 'utf8'), 'second\n');
+  sh(f.repo, 'commit', '-qam', 'Second edit');
+  const content = readFileSync(join(f.repo, 'README.md'), 'utf8').replace(/\r\n/g, '\n');
+  const tip = sh(f.repo, 'rev-parse', 'HEAD');
+  const res = await apiPost(f, route, { sha });
+  assert.equal(res.status, 409);
+  assert.match((await res.json() as any).error, /revert was aborted/);
+  assert.equal(sh(f.repo, 'rev-parse', 'HEAD'), tip);
+  assert.equal(sh(f.repo, 'status', '--porcelain'), '');
+  assert.equal(readFileSync(join(f.repo, 'README.md'), 'utf8').replace(/\r\n/g, '\n'), content);
+  // A failed request releases the review lock and allows another revert.
+  assert.equal((await apiPost(f, route, { sha: sh(f.repo, 'rev-parse', '--short', 'HEAD') })).status, 200);
+});
+
 test('review and push: ready branches merge into main as linear history, get pushed, and their cards go to Done', async () => {
   const f = fixture(['[own-file] One', '[own-file] Two'], { remote: true });
   start(f);
@@ -755,7 +834,7 @@ test('review and push: a conflicting branch is skipped and kept; a dirty tree bl
   const refused = await apiPost(f, `/projects/${p.id}/ship`, { branches });
   assert.equal(refused.status, 409);
   assert.match(((await refused.json()) as { error: string }).error, /Uncommitted changes in the repo \(scratch\.txt\)/);
-  execFileSync('rm', [join(f.repo, 'scratch.txt')]);
+  unlinkSync(join(f.repo, 'scratch.txt'));
 
   assert.equal((await apiPost(f, `/projects/${p.id}/ship`, { branches })).status, 200);
   await until(() => f.inst.shipper.job(p.id)?.state !== 'running', 15000, 'merge finished');
@@ -848,6 +927,48 @@ test('review: discard shelves the card by default, with explicit options to dele
   f.inst.autopilot.pause();
   assert.deepEqual((await apiGet(f, `/projects/${p.id}/changes`)).branches.map((b: any) => [b.title, b.ready]), [['[own-file] Three', true]]);
 });
+
+for (const fate of ['backlog', 'requeue', 'delete'] as const) {
+  test(`review: bulk discard sends only selected cards to ${fate}`, async () => {
+    const f = fixture(['[own-file] One', '[own-file] Two', '[own-file] Keep']);
+    start(f);
+    await until(() => lanes(f.boardFile).Testing.length === 3, 25000, 'all cards in Testing');
+    f.inst.autopilot.pause();
+    const p = f.db.listProjects()[0];
+    const route = `/projects/${p.id}/discard-selected`;
+    const view = await apiGet(f, `/projects/${p.id}/changes`);
+    const [one, two, keep] = view.branches.map((b: any) => b.branch);
+    const main = sh(f.repo, 'rev-parse', 'main');
+    const kept = sh(f.repo, 'rev-parse', keep);
+    assert.equal((await apiPost(f, route, { branches: [], card: fate })).status, 400);
+    assert.equal((await apiPost(f, route, { branches: [one, 'main'], card: fate })).status, 400);
+    assert.equal((await apiPost(f, route, { branches: [one, two], card: 'nowhere' })).status, 400);
+    // A stale selection is rejected before deleting any valid branch.
+    assert.equal((await apiPost(f, route, { branches: [one, 'clauto/missing'], card: fate })).status, 409);
+    assert.equal((await apiGet(f, `/projects/${p.id}/changes`)).branches.length, 3);
+    // Include a duplicate to verify each card is discarded only once.
+    sh(f.repo, 'checkout', '-q', one);
+    const res = await apiPost(f, route, { branches: [one, two, one], card: fate });
+    assert.equal(res.status, 200, JSON.stringify(await res.clone().json()));
+    assert.deepEqual(((await res.json()) as any).branches.map((b: any) => b.branch), [keep]);
+    assert.equal(sh(f.repo, 'branch', '--list', 'clauto/*', '--format=%(refname:short)'), keep);
+    assert.equal(sh(f.repo, 'rev-parse', 'main'), main);
+    assert.equal(sh(f.repo, 'rev-parse', keep), kept);
+    assert.equal(sh(f.repo, 'branch', '--show-current'), 'main');
+    assert.equal(sh(f.repo, 'status', '--porcelain'), '');
+    const after = lanes(f.boardFile);
+    assert.deepEqual(after.Testing, ['[own-file] Keep']);
+    if (fate === 'delete') {
+      assert.ok(!Object.values(after).flat().includes('[own-file] One'));
+      assert.ok(!Object.values(after).flat().includes('[own-file] Two'));
+    }
+    else assert.deepEqual(after[fate === 'backlog' ? 'Backlog' : 'This week'].sort(), ['[own-file] One', '[own-file] Two']);
+    assert.equal(f.inst.shipper.readyCount(p.id), 1);
+    const events = f.db.sql.prepare("SELECT to_lane FROM board_events WHERE note LIKE 'work discarded%'").all() as { to_lane: string }[];
+    const destination = fate === 'delete' ? 'Deleted' : fate === 'backlog' ? 'Backlog' : 'This week';
+    assert.deepEqual(events.map((e) => e.to_lane), [destination, destination]);
+  });
+}
 
 test('review: one commit can be dropped from a card branch, but never its only one', async () => {
   const f = fixture(['[split] Two parts']);

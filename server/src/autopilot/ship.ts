@@ -14,6 +14,18 @@ export class Shipper {
   private c: Ctx;
   private autopilot: Autopilot;
   private jobs = new Map<number, ShipJob>();
+  private editing = new Set<number>();
+
+  private hold(projectId: number) {
+    if (this.editing.has(projectId) || this.job(projectId)?.state === 'running') throw new Error('A review operation is already running.');
+    this.editing.add(projectId);
+    this.autopilot.hold(projectId);
+  }
+
+  private release(projectId: number) {
+    this.editing.delete(projectId);
+    this.autopilot.release(projectId);
+  }
 
   constructor(ctx: Ctx, autopilot: Autopilot) {
     this.c = ctx;
@@ -22,7 +34,7 @@ export class Shipper {
 
   /** A merge and push is in progress in some project. */
   get running(): boolean {
-    return [...this.jobs.values()].some((j) => j.state === 'running');
+    return this.editing.size > 0 || [...this.jobs.values()].some((j) => j.state === 'running');
   }
 
   job(projectId: number): ShipJob | null {
@@ -121,7 +133,7 @@ export class Shipper {
   /** Validate, then merge and push in the background. Progress arrives as 'ship' events. */
   async start(p: Project, selected: string[]): Promise<ShipJob> {
     // Hold first, then check: autopilot can't pick up a card in between.
-    this.autopilot.hold(p.id);
+    this.hold(p.id);
     try {
       const view = await this.changes(p);
       if (view.blocker) throw new Error(view.blocker);
@@ -130,10 +142,10 @@ export class Shipper {
       const job: ShipJob = { projectId: p.id, state: 'running', step: 'starting', startedAt: Date.now(), merged: [], conflicts: [], pushed: false, error: null };
       this.jobs.set(p.id, job);
       this.emit(job);
-      void this.run(p, view, branches, job).finally(() => this.autopilot.release(p.id));
+      void this.run(p, view, branches, job).finally(() => this.release(p.id));
       return job;
     } catch (e) {
-      this.autopilot.release(p.id);
+      this.release(p.id);
       throw e;
     }
   }
@@ -143,27 +155,37 @@ export class Shipper {
    * another round, to the Backlog, or off the board. A copy pushed to the remote stays there.
    */
   async discard(p: Project, branch: string, fate: CardFate = 'backlog'): Promise<ChangesView> {
-    return this.editBranch(p, branch, async (b) => {
-      if ((await g.currentBranch(p.dir).catch(() => null)) === branch) await g.checkout(p.dir, await g.resolveBase(p.dir, p.baseBranch));
-      await g.discardBranch(p.dir, branch);
-      this.c.db.sql.prepare("UPDATE tasks SET state = 'discarded', updated_at = ? WHERE project_id = ? AND branch = ?").run(Date.now(), p.id, branch);
-      const file = this.boardFile(p);
-      if (!file) return;
-      const what = `work discarded in review · ${b.commits.length} commit${b.commits.length === 1 ? '' : 's'} on ${branch}`;
-      for (const card of b.cards) {
-        try {
-          let from: string | null;
-          const to = fate === 'requeue' ? 'This week' : fate === 'backlog' ? 'Backlog' : 'Deleted';
-          if (fate === 'delete') from = this.c.store.remove(file, card.cardId);
-          else from = this.c.store.card(file, card.cardId) ? this.c.store.move(file, card.cardId, to, `${stamp()} · ${what}`).from : null;
-          this.c.watcher.acknowledge(p.id, file);
-          if (from === null) continue;
-          this.autopilot.tasks.logEvent({ projectId: p.id, cardId: card.cardId, title: card.title, fromLane: from, toLane: to, actor: 'user', note: what, usagePct: null, model: null, effort: null, split: null });
-        } catch {
-          // the board may have moved on; the branch is gone either way
-        }
-      }
+    return this.discardMany(p, [branch], fate);
+  }
+
+  /** Validate every selected branch before discarding any, holding autopilot for the whole batch. */
+  async discardMany(p: Project, branches: string[], fate: CardFate = 'backlog'): Promise<ChangesView> {
+    return this.editBranches(p, branches, async (selected) => {
+      for (const b of selected) await this.discardWork(p, b, fate);
     });
+  }
+
+  private async discardWork(p: Project, b: BranchChange, fate: CardFate) {
+    const branch = b.branch;
+    if ((await g.currentBranch(p.dir).catch(() => null)) === branch) await g.checkout(p.dir, await g.resolveBase(p.dir, p.baseBranch));
+    await g.discardBranch(p.dir, branch);
+    this.c.db.sql.prepare("UPDATE tasks SET state = 'discarded', updated_at = ? WHERE project_id = ? AND branch = ?").run(Date.now(), p.id, branch);
+    const file = this.boardFile(p);
+    if (!file) return;
+    const what = `work discarded in review · ${b.commits.length} commit${b.commits.length === 1 ? '' : 's'} on ${branch}`;
+    for (const card of b.cards) {
+      try {
+        let from: string | null;
+        const to = fate === 'requeue' ? 'This week' : fate === 'backlog' ? 'Backlog' : 'Deleted';
+        if (fate === 'delete') from = this.c.store.remove(file, card.cardId);
+        else from = this.c.store.card(file, card.cardId) ? this.c.store.move(file, card.cardId, to, `${stamp()} · ${what}`).from : null;
+        this.c.watcher.acknowledge(p.id, file);
+        if (from === null) continue;
+        this.autopilot.tasks.logEvent({ projectId: p.id, cardId: card.cardId, title: card.title, fromLane: from, toLane: to, actor: 'user', note: what, usagePct: null, model: null, effort: null, split: null });
+      } catch {
+        // the board may have moved on; the branch is gone either way
+      }
+    }
   }
 
   /** Take one commit out of a card branch. Commits already on a remote are never rewritten. */
@@ -191,22 +213,52 @@ export class Shipper {
 
   /** Run `fn` on a branch waiting for review while autopilot is held, then go back to where the repo was. */
   private async editBranch(p: Project, branch: string, fn: (b: BranchChange) => Promise<void>): Promise<ChangesView> {
-    this.autopilot.hold(p.id);
+    return this.editBranches(p, [branch], async (branches) => fn(branches[0]));
+  }
+
+  private async editBranches(p: Project, branches: string[], fn: (b: BranchChange[]) => Promise<void>): Promise<ChangesView> {
+    this.hold(p.id);
     try {
       const view = await this.changes(p);
       if (view.blocker) throw new Error(view.blocker);
-      const b = view.branches.find((x) => x.branch === branch);
-      if (!b) throw new Error('That branch is no longer waiting for review.');
+      if (!branches.length) throw new Error('Select at least one branch to discard.');
+      const selected = [...new Set(branches)].map((branch) => {
+        const b = view.branches.find((x) => x.branch === branch);
+        if (!b) throw new Error(`The branch ${branch} is no longer waiting for review.`);
+        return b;
+      });
       const original = await g.currentBranch(p.dir).catch(() => null);
       try {
-        await fn(b);
+        await fn(selected);
       } finally {
         const now = await g.currentBranch(p.dir).catch(() => null);
         if (original && now !== original && (await g.branchExists(p.dir, original))) await g.checkout(p.dir, original).catch(() => {});
       }
       return await this.changes(p);
     } finally {
-      this.autopilot.release(p.id);
+      this.release(p.id);
+    }
+  }
+
+  /** Revert only a commit currently shown as unpushed on the configured destination branch. */
+  async revertCommit(p: Project, sha: string): Promise<ChangesView> {
+    this.hold(p.id);
+    try {
+      const view = await this.changes(p);
+      if (view.blocker) throw new Error(view.blocker);
+      const commit = view.unpushed.find((c) => c.sha === sha);
+      if (!commit) throw new Error('That commit is no longer waiting to be pushed. Refresh the review.');
+      const original = await g.revParse(p.dir, 'HEAD');
+      const branch = await g.currentBranch(p.dir);
+      try {
+        if (branch !== view.base) await g.checkout(p.dir, view.base);
+        await g.revertCommit(p.dir, commit.sha);
+      } finally {
+        if (branch !== view.base) await g.checkout(p.dir, branch === 'HEAD' ? original : branch);
+      }
+      return await this.changes(p);
+    } finally {
+      this.release(p.id);
     }
   }
 

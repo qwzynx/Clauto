@@ -514,12 +514,43 @@ export function createApp(opts: { db?: Db } = {}) {
       return c.json({ error: (e as Error).message }, 409);
     }
   });
+  app.post('/api/projects/:id/discard-selected', async (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    const { branches, card = 'backlog' } = await c.req.json<{ branches: string[]; card?: CardFate }>();
+    if (!Array.isArray(branches) || !branches.length || branches.some((b) => typeof b !== 'string' || !b.startsWith('clauto/'))) {
+      return c.json({ error: 'Select at least one card branch to discard' }, 400);
+    }
+    if (!['requeue', 'backlog', 'delete'].includes(card)) return c.json({ error: 'card must be requeue, backlog or delete' }, 400);
+    try {
+      const view = await shipper.discardMany(p, branches, card);
+      pushState();
+      return c.json(view);
+    } catch (e) {
+      pushState();
+      return c.json({ error: (e as Error).message }, 409);
+    }
+  });
   app.post('/api/projects/:id/drop-commit', async (c) => {
     const p = db.getProject(Number(c.req.param('id')));
     if (!p) return c.json({ error: 'not found' }, 404);
     const { branch, sha } = await c.req.json<{ branch: string; sha: string }>();
     try {
       const view = await shipper.dropCommit(p, String(branch), String(sha));
+      pushState();
+      return c.json(view);
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, 409);
+    }
+  });
+
+  app.post('/api/projects/:id/revert-commit', async (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    const { sha } = await c.req.json<{ sha: string }>();
+    if (typeof sha !== 'string' || !/^[0-9a-f]{4,40}$/i.test(sha)) return c.json({ error: 'sha must be a commit hash' }, 400);
+    try {
+      const view = await shipper.revertCommit(p, sha);
       pushState();
       return c.json(view);
     } catch (e) {

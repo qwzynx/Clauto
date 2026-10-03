@@ -30,7 +30,9 @@
   let copied = $state<string | null>(null);
   // Throwing work away instead of merging it: a whole branch (with what happens to its cards), or one commit on it.
   let discarding = $state<{ branch: string; fate: CardFate } | null>(null);
+  let discardingAll = $state<CardFate | null>(null);
   let dropping = $state<{ branch: string; sha: string } | null>(null);
+  let reverting = $state<{ sha: string; subject: string } | null>(null);
   let editing = $state(false);
 
   onMount(() => {
@@ -85,20 +87,21 @@
   });
 
   function toggle(branch: string) {
+    discardingAll = null;
     const next = new Set(selected);
     if (next.has(branch)) next.delete(branch);
     else next.add(branch);
     selected = next;
   }
 
-  async function ship() {
+  async function ship(branches = [...selected]) {
     sending = true;
     try {
-      const j = await api.post<ShipJob>(`/projects/${project.id}/ship`, { branches: [...selected] });
+      const j = await api.post<ShipJob>(`/projects/${project.id}/ship`, { branches });
       app.ship[project.id] = j;
       startedAt = j.startedAt;
     } catch (e) {
-      toast('error', 'Could not merge', (e as Error).message);
+      toast('error', branches.length ? 'Could not merge and push' : 'Could not push', (e as Error).message);
       load();
     } finally {
       sending = false;
@@ -131,6 +134,28 @@
     }
   }
 
+  async function discardSelected(fate: CardFate) {
+    const branches = chosen.map((b) => b.branch);
+    const cards = plural(totals.cards, 'card');
+    editing = true;
+    try {
+      refreshed(await api.post<ChangesView>(`/projects/${project.id}/discard-selected`, { branches, card: fate }));
+      discardingAll = null;
+      toast('info', 'Selected work discarded', fate === 'requeue' ? `${cards} back in This week` : fate === 'backlog' ? `${cards} moved to Backlog` : `${cards} deleted from the board`);
+    } catch (e) {
+      toast('error', 'Could not discard all selected work', (e as Error).message);
+      // Some branches may have been discarded before Git failed. Keep the remaining selection accurate.
+      discardingAll = null;
+      try {
+        refreshed(await api.get<ChangesView>(`/projects/${project.id}/changes`));
+      } catch (refreshError) {
+        loadError = (refreshError as Error).message;
+      }
+    } finally {
+      editing = false;
+    }
+  }
+
   async function dropCommit(branch: string, sha: string) {
     editing = true;
     try {
@@ -147,6 +172,19 @@
     if (await copyText(sha)) {
       copied = sha;
       setTimeout(() => copied === sha && (copied = null), 1400);
+    }
+  }
+
+  async function revertCommit(sha: string) {
+    editing = true;
+    try {
+      refreshed(await api.post<ChangesView>(`/projects/${project.id}/revert-commit`, { sha }));
+      reverting = null;
+      toast('info', 'Commit reverted', `An undo commit was added to ${base}. Push when ready.`);
+    } catch (e) {
+      toast('error', 'Could not revert the commit', (e as Error).message);
+    } finally {
+      editing = false;
     }
   }
 </script>
@@ -173,6 +211,8 @@
         aria-label="Drop commit {c.sha}: {c.subject}"
         title="Drop this commit"><Icon name="trash" size={13} /></button
       >
+    {:else if !b}
+      <button type="button" class="btn btn-ghost btn-xs revert" onclick={() => (reverting = c)} disabled={!canEdit} aria-label="Revert commit {c.sha}: {c.subject}">Revert</button>
     {/if}
   </li>
 {/snippet}
@@ -224,12 +264,58 @@
     {/if}
 
     {#if view.unpushed.length}
-      <SectionHeading title="On {base}, not pushed yet" count={view.unpushed.length} level={3} />
+      <SectionHeading title="On {base}, not pushed yet" count={view.unpushed.length} level={3}>
+        {#snippet right()}
+          <button type="button" class="btn btn-primary btn-sm" onclick={() => ship([])} disabled={!canEdit || !view?.remote} aria-busy={running || undefined}>Push commits</button>
+        {/snippet}
+      </SectionHeading>
       <ul class="commits">{#each view.unpushed as c (c.sha)}{@render commitRow(c)}{/each}</ul>
+      {#if reverting}
+        <div class="revert-confirm" role="group" aria-label="Confirm revert">
+          <p>Revert <code>{reverting.sha}</code> ({reverting.subject})? This adds a new commit on <code>{base}</code> that undoes its changes. Both commits remain in the history. Nothing is pushed yet.</p>
+          <div class="drow">
+            <span class="dbtns">
+              <button type="button" class="btn btn-ghost btn-sm" onclick={() => (reverting = null)} disabled={editing}>Cancel</button>
+              <button type="button" class="btn btn-danger-solid btn-sm" onclick={() => revertCommit(reverting!.sha)} disabled={!canEdit} aria-busy={editing || undefined}>
+                {#if editing}<Spinner size={14} />{/if}Revert commit
+              </button>
+            </span>
+          </div>
+        </div>
+      {/if}
     {/if}
 
     {#if view.branches.length}
-      <SectionHeading title="Finished cards" count={view.branches.length} level={3} />
+      <SectionHeading title="Finished cards" count={view.branches.length} level={3}>
+        {#snippet right()}
+          <button
+            type="button"
+            class="btn btn-danger btn-sm"
+            onclick={() => { discardingAll = discardingAll === null ? 'backlog' : null; discarding = null; }}
+            disabled={!canEdit || !chosen.length}
+            aria-expanded={discardingAll !== null}
+          ><Icon name="trash" size={14} />Discard selected{chosen.length ? ` (${totals.cards})` : ''}</button>
+        {/snippet}
+      </SectionHeading>
+      {#if discardingAll !== null && chosen.length}
+        <div class="discard bulk-discard" role="group" aria-label="Discard selected cards">
+          <p>
+            Discard {plural(totals.cards, 'selected card')}? This throws away {plural(totals.commits, 'commit')} and deletes {plural(chosen.length, 'branch')}.
+            {#if discardingAll === 'requeue'}The selected cards go back to This week, so autopilot does them again.
+            {:else if discardingAll === 'backlog'}The selected cards move to Backlog.
+            {:else}The selected cards are deleted from the board.{/if}
+          </p>
+          <div class="drow">
+            <Segmented size="sm" label="Then the selected cards" options={fates} bind:value={discardingAll} disabled={editing} />
+            <span class="dbtns">
+              <button type="button" class="btn btn-ghost btn-sm" onclick={() => (discardingAll = null)} disabled={editing}>Keep them</button>
+              <button type="button" class="btn btn-danger-solid btn-sm" onclick={() => discardSelected(discardingAll!)} disabled={!canEdit} aria-busy={editing || undefined}>
+                {#if editing}<Spinner size={14} />{/if}Discard {plural(totals.cards, 'card')}
+              </button>
+            </span>
+          </div>
+        </div>
+      {/if}
       <ul class="cards">
         {#each view.branches as b (b.branch)}
           {@const on = selected.has(b.branch)}
@@ -237,7 +323,7 @@
           <li class="bcard" class:off={!on}>
             <div class="bhead">
               <label class="bpick">
-                <input type="checkbox" checked={on} onchange={() => toggle(b.branch)} disabled={running} />
+                <input type="checkbox" checked={on} onchange={() => toggle(b.branch)} disabled={running || editing} />
                 <span class="bmain">
                   <span class="btitle">{b.title}</span>
                   <span class="bmeta">
@@ -253,8 +339,8 @@
               <button
                 type="button"
                 class="btn btn-ghost btn-icon btn-sm"
-                onclick={() => (discarding = asking ? null : { branch: b.branch, fate: 'backlog' })}
-                disabled={!canEdit && !asking}
+                onclick={() => { discarding = asking ? null : { branch: b.branch, fate: 'backlog' }; discardingAll = null; }}
+                disabled={editing || (!canEdit && !asking)}
                 aria-expanded={asking}
                 aria-label="Discard {b.title}"
                 title="Discard this work"><Icon name="trash" size={15} /></button
@@ -319,8 +405,8 @@
       {#if chosen.length}<span class="tabular">{plural(totals.cards, 'card')} · {plural(totals.commits, 'commit')} · {plural(totals.files, 'file')} · <span class="add">+{totals.added}</span> <span class="del">−{totals.removed}</span></span>
       {:else}Not ready yet? The work stays on its branches until you push.{/if}
     </p>
-    <button type="button" class="btn btn-ghost" onclick={() => (open = false)} disabled={running}>Not yet</button>
-    <button type="button" class="btn btn-primary" onclick={ship} disabled={!canShip} aria-busy={running || undefined}>
+    <button type="button" class="btn btn-ghost" onclick={() => (open = false)} disabled={running || editing}>Not yet</button>
+    <button type="button" class="btn btn-primary" onclick={() => ship()} disabled={!canShip} aria-busy={running || undefined}>
       {#if running}<Spinner size={16} />{:else}<Icon name="git-merge" size={16} />{/if}{actionLabel}
     </button>
   {/snippet}
@@ -533,6 +619,9 @@
     align-items: center;
     gap: 8px;
   }
+  .bulk-discard {
+    margin: 0 0 12px;
+  }
   .dbtns {
     display: flex;
     gap: 6px;
@@ -545,6 +634,22 @@
     margin: -2px 0 -2px auto;
     color: var(--ink-3);
     opacity: 0;
+  }
+  .revert {
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+  .revert-confirm {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: var(--r-md);
+    background: var(--critical-wash);
+    font-size: 13px;
+    line-height: 19px;
+    overflow-wrap: anywhere;
+  }
+  .revert-confirm .drow {
+    margin-top: 8px;
   }
   .commit:hover .drop,
   .drop:focus-visible {
