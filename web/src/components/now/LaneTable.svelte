@@ -28,11 +28,11 @@
 {#if media.lg}
   <table class="table lt">
     <colgroup>
-      <col style="width: 21%" /><col style="width: 15%" /><col style="width: 9%" /><col style="width: 11%" /><col style="width: 11%" /><col /><col style="width: 52px" />
+      <col style="width: 21%" /><col style="width: 9%" /><col style="width: 11%" /><col style="width: 9%" /><col style="width: 11%" /><col style="width: 11%" /><col /><col style="width: 52px" />
     </colgroup>
     <thead>
       <tr>
-        <th>Project</th><th class="num">This week</th><th class="num">Doing</th><th class="num">Blocked</th><th class="num">Testing</th><th>Next</th><th><span class="sr-only">Ready to push</span></th>
+        <th>Project</th><th class="num">Backlog</th><th class="num">This week</th><th class="num">Doing</th><th class="num">Blocked</th><th class="num">Testing</th><th>Next</th><th><span class="sr-only">Ready to push</span></th>
       </tr>
     </thead>
     <tbody>
@@ -41,10 +41,11 @@
         <tr>
           <td class="name"><span class="rank tabular">{rank(p)}</span><a href="#/projects/{p.id}" class="pname" title={p.name}>{p.name}</a></td>
           {#if b?.error}
-            <td colspan="4" class="err" title={b.error}><Icon name="alert" size={14} /> board error: {b.error}</td>
+            <td colspan="5" class="err" title={b.error}><Icon name="alert" size={14} /> board error: {b.error}</td>
             <td></td>
           {:else}
-            <td class="num">{n(p, 'This week')}<span class="bl" title="{n(p, 'Backlog')} in Backlog">{n(p, 'Backlog')} backlog</span></td>
+            <td class="num">{n(p, 'Backlog')}</td>
+            <td class="num">{n(p, 'This week')}</td>
             <td class="num">{n(p, 'Doing')}</td>
             <td class="num" class:bad={n(p, 'Blocked') > 0}><span class="bn">{#if n(p, 'Blocked') > 0}<Icon name="block" size={13} />{/if}{n(p, 'Blocked')}</span></td>
             <td class="num">{n(p, 'Testing')}</td>
@@ -56,7 +57,7 @@
     </tbody>
   </table>
 {:else}
-  <p class="legend">TW this week · D doing · B blocked · T testing</p>
+  <p class="legend">BL backlog · TW this week · D doing · B blocked · T testing</p>
   <ul class="rows">
     {#each projects as p (p.id)}
       {@const b = board(p)}
@@ -69,7 +70,8 @@
           <span class="err r2" title={b.error}><Icon name="alert" size={14} /> board error: {b.error}</span>
         {:else}
           <span class="counts tabular r2">
-            <span><span class="sr-only">This week </span><span aria-hidden="true">TW</span> {n(p, 'This week')}<span class="bl"><span class="sr-only">, </span>{n(p, 'Backlog')} backlog</span></span>
+            <span><span class="sr-only">Backlog </span><span aria-hidden="true">BL</span> {n(p, 'Backlog')}</span>
+            <span><span class="sr-only">This week </span><span aria-hidden="true">TW</span> {n(p, 'This week')}</span>
             <span><span class="sr-only">Doing </span><span aria-hidden="true">D</span> {n(p, 'Doing')}</span>
             <span class:bad={n(p, 'Blocked') > 0}><span class="sr-only">Blocked </span>{#if n(p, 'Blocked') > 0}<Icon name="block" size={12} />{:else}<span aria-hidden="true">B</span>{/if} {n(p, 'Blocked')}</span>
             <span><span class="sr-only">Testing </span><span aria-hidden="true">T</span> {n(p, 'Testing')}</span>
@@ -158,12 +160,6 @@
     display: inline-flex;
     align-items: center;
     gap: 3px;
-  }
-  .bl {
-    margin-left: 6px;
-    font-size: 11px;
-    color: var(--ink-3);
-    white-space: nowrap;
   }
   .bad {
     color: var(--critical-ink);
