@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { branchSlug, cleanMessage, subjectFrom } from '../src/autopilot/git.ts';
-import { parseJoin } from '../src/autopilot/branches.ts';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { branchSlug, cleanMessage, subjectFrom, resolveBase } from '../src/autopilot/git.ts';
 import { parsePlan } from '../src/autopilot/task.ts';
 
 test('commit messages lose every AI attribution line but keep the rest', () => {
@@ -46,11 +49,24 @@ test('branch names are the first few telling words of the card title', () => {
   assert.equal(branchSlug('Why is it so?'), 'task');
 });
 
-test('a branch pick counts only when it names one of the open branches', () => {
-  const open = [{ branch: 'clauto/add-cursor-param', cards: [{ title: 'Add a cursor param', summary: null }], files: ['api.ts'] }];
-  assert.equal(parseJoin({ sameBranchAs: 'clauto/add-cursor-param' }, open), 'clauto/add-cursor-param');
-  assert.equal(parseJoin({ sameBranchAs: ' `clauto/add-cursor-param` ' }, open), 'clauto/add-cursor-param');
-  assert.equal(parseJoin({ sameBranchAs: '' }, open), null);
-  assert.equal(parseJoin({ sameBranchAs: 'main' }, open), null);
-  assert.equal(parseJoin(null, open), null);
+test('base resolution never falls back to the current task branch or an incorrect configured base', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clauto-base-'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'develop');
+  git('config', 'user.email', 't@t');
+  git('config', 'user.name', 't');
+  writeFileSync(join(dir, 'base.txt'), 'base\n');
+  git('add', '-A');
+  git('commit', '-qm', 'base');
+  git('checkout', '-qb', 'clauto/previous-task');
+  assert.equal(await resolveBase(dir, 'develop'), 'develop');
+  await assert.rejects(resolveBase(dir, ''), /No base branch found/);
+  await assert.rejects(resolveBase(dir, 'missing'), /Base branch missing does not exist/);
+  await assert.rejects(resolveBase(dir, 'clauto/previous-task'), /cannot be a clauto/);
+  git('branch', 'master', 'develop');
+  assert.equal(await resolveBase(dir, ''), 'master');
+  git('branch', 'main', 'develop');
+  assert.equal(await resolveBase(dir, ''), 'main');
+  await assert.rejects(resolveBase(dir, 'missing'), /Base branch missing does not exist/);
+  assert.equal(git('branch', '--show-current'), 'clauto/previous-task');
 });

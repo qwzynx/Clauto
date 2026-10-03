@@ -73,7 +73,7 @@ function addProject(f: ReturnType<typeof fixture>, extra: Partial<Project> = {})
     name: 'Test',
     dir: f.repo,
     kanbanPath: f.boardFile,
-    testCommand: 'test ! -f FAIL',
+    testCommand: `node -e "process.exit(require('node:fs').existsSync('FAIL') ? 1 : 0)"`,
     runCommand: '',
     runUrl: '',
     dial: 0.5,
@@ -95,6 +95,8 @@ function lanes(file: string): Record<string, string[]> {
 }
 
 async function until(fn: () => boolean, ms = 15000, what = 'condition') {
+  // Git and CLI process startup is slower on Windows.
+  if (process.platform === 'win32') ms *= 3;
   const start = Date.now();
   while (!fn()) {
     if (Date.now() - start > ms) throw new Error(`timed out waiting for ${what}`);
@@ -135,6 +137,7 @@ before(() => mkdirSync(process.env.CLAUTO_DATA_DIR!, { recursive: true }));
 
 test('happy path: This week → Doing → Testing with a note, a task branch and no push', async () => {
   const f = fixture(['Add feature A', 'Add feature B']);
+  addProject(f, { model: 'sonnet', effort: 'medium' });
   start(f);
   await until(() => lanes(f.boardFile).Testing.length === 2, 20000, 'both cards in Testing');
   stop(f);
@@ -144,11 +147,11 @@ test('happy path: This week → Doing → Testing with a note, a task branch and
   // Work is on task branches; main is untouched and checked out again.
   assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
   assert.equal(sh(f.repo, 'log', '--oneline', 'main').split('\n').length, 1);
-  // Short names from the card titles; the second card isn't related to the first, so it gets its own.
+  // Each card gets its own branch, with a short name from its title.
   const branches = sh(f.repo, 'branch', '--format=%(refname:short)').split('\n').filter((b) => b.startsWith('clauto/'));
   assert.deepEqual(branches, ['clauto/add-feature', 'clauto/add-feature-b']);
   assert.match(sh(f.repo, 'show', `${branches[0]}:work.txt`), /Add feature/);
-  assert.equal(joinCalls(f.log).length, 1);
+  assert.equal(joinCalls(f.log).length, 0);
   // Card notes and history.
   const events = f.db.sql.prepare("SELECT to_lane FROM board_events WHERE actor = 'ai' ORDER BY id").all() as { to_lane: string }[];
   // The Icebox is filled once, before the first card; the second card finds it full.
@@ -165,7 +168,9 @@ test('happy path: This week → Doing → Testing with a note, a task branch and
   const first = fakeCalls(f.log)[0];
   assert.equal(first.prompt, 'Add feature A');
   assert.ok(first.args.includes('--append-system-prompt'));
-  assert.ok(!first.args.some((a: string) => a.includes('push') && a.startsWith('Bash')));
+  const allowed = first.args.slice(first.args.indexOf('--allowedTools') + 1, first.args.indexOf('--disallowedTools'));
+  assert.ok(!allowed.some((a: string) => a.includes('push')));
+  assert.ok(first.args.includes('Bash(git push:*)'));
   // Usage is tracked from the reported limits.
   assert.equal(f.inst.usage.state().source, 'server');
 });
@@ -706,22 +711,25 @@ test('review and push: with a push branch, cards merge into that branch and only
   assert.equal(sh(f.remote, 'rev-parse', 'main'), mainBefore);
   assert.equal(sh(f.repo, 'rev-list', '--count', 'alice/work'), '2');
   assert.equal(sh(f.remote, 'rev-parse', 'alice/work'), sh(f.repo, 'rev-parse', 'alice/work'));
+  await until(() => sh(f.repo, 'branch', '--show-current') === 'main', 5000, 'original branch restored');
   assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
   assert.match(readFileSync(f.boardFile, 'utf8'), /merged into alice\/work and pushed/);
   const after = await apiGet(f, `/projects/${p.id}/changes`);
   assert.equal(after.startsFrom, null);
   assert.deepEqual(after.unpushed, []);
 
-  // The next card builds on the push branch.
+  // The next card starts from main even though the push branch holds earlier work.
   const b = parseBoard(readFileSync(f.boardFile, 'utf8'));
   insertCardTop(findLane(b, 'This week')!, { kind: 'card', lines: ['- [ ] [own-file] Two'] });
   writeFileSync(f.boardFile, serializeBoard(b));
   f.inst.autopilot.start();
   await until(() => lanes(f.boardFile).Testing.length === 1, 20000, 'second card in Testing');
   f.inst.autopilot.pause();
-  const task = f.db.sql.prepare('SELECT base FROM tasks ORDER BY id DESC LIMIT 1').get() as { base: string };
-  assert.equal(task.base, 'alice/work');
-  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'alice/work');
+  const task = f.db.sql.prepare('SELECT base, branch FROM tasks ORDER BY id DESC LIMIT 1').get() as { base: string; branch: string };
+  assert.equal(task.base, 'main');
+  assert.equal(sh(f.repo, 'rev-parse', `${task.branch}^`), mainBefore);
+  assert.equal(sh(f.repo, 'rev-list', '--count', `main..${task.branch}`), '1');
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
 });
 
 test('a push branch must be a valid branch outside clauto/*', async () => {
@@ -763,38 +771,46 @@ test('review and push: a conflicting branch is skipped and kept; a dirty tree bl
   assert.deepEqual(lanes(f.boardFile).Testing, ['Add feature B']);
 });
 
-test('a related card goes on the branch of the card it builds on, and they are reviewed and merged together', async () => {
+test('related cards get independent branches from the configured base and can be merged separately', async () => {
   const f = fixture(['[own-file] List endpoint', '[own-file] [related] Paginate the list', '[own-file] Settings dark mode'], { remote: true });
+  sh(f.repo, 'checkout', '-qb', 'develop');
+  writeFileSync(join(f.repo, 'base.txt'), 'configured base\n');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'base change');
+  const baseSha = sh(f.repo, 'rev-parse', 'HEAD');
+  sh(f.repo, 'checkout', '-qb', 'clauto/previous-task');
+  writeFileSync(join(f.repo, 'previous.txt'), 'previous task\n');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'previous task');
+  addProject(f, { baseBranch: 'develop' });
   start(f);
   await until(() => lanes(f.boardFile).Testing.length === 3, 25000, 'all cards in Testing');
   f.inst.autopilot.pause();
   const p = f.db.listProjects()[0];
 
-  // The second card was asked about the first card's branch and said it belongs there; the third got its own.
-  const joins = joinCalls(f.log);
-  assert.equal(joins.length, 2);
-  assert.match(joins[0].prompt, /clauto\/own-file-list\n {3}- \[own-file\] List endpoint: made the change\n {3}Files: \w+\.txt/);
-  // The quick look runs on the smallest model, whatever the card would get.
-  assert.deepEqual([joins[0].args[joins[0].args.indexOf('--model') + 1], joins[0].args[joins[0].args.indexOf('--effort') + 1]], ['haiku', 'low']);
-  assert.deepEqual(sh(f.repo, 'branch', '--list', 'clauto/*', '--format=%(refname:short)').split('\n'), ['clauto/own-file-list', 'clauto/own-file-settings']);
-  assert.deepEqual(sh(f.repo, 'log', '--reverse', '--format=%s', 'main..clauto/own-file-list').split('\n'), ['[own-file] List endpoint', '[own-file] [related] Paginate the list']);
-  assert.match(readFileSync(f.boardFile, 'utf8'), /Paginate the list %%clauto:[0-9a-f]{6}%%\n(\t↳ .*\n)*\t↳ .* · clauto\/own-file-list@[0-9a-f]+/);
-  assert.equal(f.inst.shipper.readyCount(p.id), 2);
+  assert.equal(joinCalls(f.log).length, 0);
+  const tasks = f.db.sql.prepare('SELECT branch, base, title FROM tasks ORDER BY id').all() as { branch: string; base: string; title: string }[];
+  assert.equal(new Set(tasks.map((t) => t.branch)).size, 3);
+  for (const task of tasks) {
+    assert.equal(task.base, 'develop');
+    assert.equal(sh(f.repo, 'rev-parse', `${task.branch}^`), baseSha);
+    assert.equal(sh(f.repo, 'log', '--format=%s', `develop..${task.branch}`), task.title);
+    assert.equal(sh(f.repo, 'ls-tree', '--name-only', task.branch, 'previous.txt'), '');
+  }
+  assert.equal(f.inst.shipper.readyCount(p.id), 3);
 
   const view = await apiGet(f, `/projects/${p.id}/changes`);
-  assert.deepEqual(view.branches.map((b: any) => [b.branch, b.cards.map((c: any) => c.title), b.commits.length, b.ready]), [
-    ['clauto/own-file-list', ['[own-file] List endpoint', '[own-file] [related] Paginate the list'], 2, true],
-    ['clauto/own-file-settings', ['[own-file] Settings dark mode'], 1, true],
-  ]);
+  assert.deepEqual(view.branches.filter((b: any) => b.ready).map((b: any) => [b.branch, b.cards.map((c: any) => c.title), b.commits.length]),
+    tasks.map((t) => [t.branch, [t.title], 1]));
 
-  // Merging the shared branch finishes both of its cards.
+  // Merging the first card leaves the related card available for separate review.
   assert.equal((await apiPost(f, `/projects/${p.id}/ship`, { branches: ['clauto/own-file-list'] })).status, 200);
   await until(() => f.inst.shipper.job(p.id)?.state !== 'running', 15000, 'merge finished');
   assert.equal(f.inst.shipper.job(p.id)!.error, null);
-  assert.deepEqual(lanes(f.boardFile).Done.sort(), ['[own-file] List endpoint', '[own-file] [related] Paginate the list']);
-  assert.deepEqual(lanes(f.boardFile).Testing, ['[own-file] Settings dark mode']);
-  assert.equal(sh(f.repo, 'rev-list', '--count', 'main'), '3');
-  assert.equal(f.inst.shipper.readyCount(p.id), 1);
+  assert.deepEqual(lanes(f.boardFile).Done, ['[own-file] List endpoint']);
+  assert.deepEqual(lanes(f.boardFile).Testing.sort(), ['[own-file] Settings dark mode', '[own-file] [related] Paginate the list']);
+  assert.equal(sh(f.repo, 'rev-list', '--count', 'develop'), '3');
+  assert.equal(f.inst.shipper.readyCount(p.id), 2);
 });
 
 test('review: discarding a card deletes its branch, and its card is redone, shelved or deleted', async () => {

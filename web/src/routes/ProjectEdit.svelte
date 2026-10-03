@@ -335,7 +335,7 @@
           <Field label="Test command" for="f-test" layout="row" hint="Runs after each card. A second failure sends the card to Blocked.">
             <input id="f-test" class="input input-mono" bind:value={form.testCommand} placeholder="npm test" spellcheck="false" autocapitalize="off" autocomplete="off" />
           </Field>
-          <Field label="Base branch" for="f-base" layout="row" hint="Cards branch off, and merge back into, this branch.">
+          <Field label="Base branch" for="f-base" layout="row" hint="Each new card gets its own branch starting here.">
             <input id="f-base" class="input input-mono" bind:value={form.baseBranch} placeholder="main" spellcheck="false" autocapitalize="off" autocomplete="off" list="branch-names" />
           </Field>
           <Field label="Push branch" for="f-push" layout="row" hint="Where Review & push merges finished cards and pushes them. Leave empty to use the base branch.">
@@ -343,7 +343,7 @@
               <details class="why">
                 <summary><Icon name="chevron" size={12} />Why a push branch?</summary>
                 <p>
-                  Sharing the repo with others? Pick a branch of your own, e.g. <code>you/autopilot</code>. New cards start from it, and it's created from the base branch if it doesn't exist yet.
+                  Sharing the repo with others? Pick a branch of your own, e.g. <code>you/autopilot</code>, to collect and push finished cards. New cards still start from the base branch.
                 </p>
               </details>
             {/snippet}

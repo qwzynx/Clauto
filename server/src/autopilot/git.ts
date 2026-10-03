@@ -58,15 +58,13 @@ export async function branchExists(dir: string, name: string): Promise<boolean> 
 }
 
 export async function resolveBase(dir: string, preferred: string): Promise<string> {
-  if (preferred && (await branchExists(dir, preferred))) return preferred;
+  if (preferred) {
+    if (preferred.startsWith('clauto/')) throw new Error('The base branch cannot be a clauto/* task branch.');
+    if (await branchExists(dir, preferred)) return preferred;
+    throw new Error(`Base branch ${preferred} does not exist locally. Check the project's base branch setting.`);
+  }
   for (const b of ['main', 'master']) if (await branchExists(dir, b)) return b;
-  return currentBranch(dir);
-}
-
-/** Where a new card starts: the push branch once it exists here, else the base branch. */
-export async function startBranch(dir: string, base: string, push: string): Promise<string> {
-  if (push && (await branchExists(dir, push))) return push;
-  return resolveBase(dir, base);
+  throw new Error('No base branch found. Set the project\'s base branch to an existing local branch.');
 }
 
 /** Why `name` can't be a push branch, or null. Follows `git check-ref-format --branch`. */

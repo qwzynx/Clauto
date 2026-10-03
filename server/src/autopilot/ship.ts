@@ -144,7 +144,7 @@ export class Shipper {
    */
   async discard(p: Project, branch: string, fate: CardFate): Promise<ChangesView> {
     return this.editBranch(p, branch, async (b) => {
-      if ((await g.currentBranch(p.dir).catch(() => null)) === branch) await g.checkout(p.dir, await g.startBranch(p.dir, p.baseBranch, p.pushBranch));
+      if ((await g.currentBranch(p.dir).catch(() => null)) === branch) await g.checkout(p.dir, await g.resolveBase(p.dir, p.baseBranch));
       await g.discardBranch(p.dir, branch);
       this.c.db.sql.prepare("UPDATE tasks SET state = 'discarded', updated_at = ? WHERE project_id = ? AND branch = ?").run(Date.now(), p.id, branch);
       const file = this.boardFile(p);
