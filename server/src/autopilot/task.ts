@@ -453,6 +453,7 @@ export class TaskRunner {
           append,
           cwd: p.dir,
           allowedTools: allowedToolsFor(p),
+          autoPermissions: p.autoPermissions,
           jsonSchema: RESULT_SCHEMA,
           resumeId: first ? null : this.get(task.id).session_id,
           estimate: first ? (opts.est ?? null) : null,
@@ -494,7 +495,7 @@ export class TaskRunner {
         }
         if (r.denials.length && structured?.status !== 'done') {
           const list = [...new Set(r.denials)].slice(0, 5).join(', ');
-          return this.block(p, file, this.get(task.id), `Needed permissions outside the allowlist: ${list}. Allow them in the project's settings, then move the card back to This week.`);
+          return this.block(p, file, this.get(task.id), `Needed permissions that were denied: ${list}. Allow them in the project's settings, then move the card back to This week.`);
         }
         summary = String(structured?.summary || firstLine(r.text) || 'completed');
         // A later run (e.g. the test fix) proposes commits for the whole card, so its plan replaces the earlier one.

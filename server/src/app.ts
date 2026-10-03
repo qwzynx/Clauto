@@ -345,6 +345,7 @@ export function createApp(opts: { db?: Db } = {}) {
       append: choice.appendNote,
       cwd,
       allowedTools: project ? allowedToolsFor(project) : ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch'],
+      autoPermissions: project?.autoPermissions,
       resumeId: resume?.session_id ?? null,
       estimate,
       features: resume ? null : f,
@@ -621,6 +622,7 @@ function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {
   if (problem) throw new Error(`Push branch "${cfg.pushBranch}": ${problem}`);
   cfg.dial = clamp(Number(cfg.dial), 0, 1);
   cfg.allowedTools = (cfg.allowedTools ?? []).map((t) => String(t).trim()).filter(Boolean);
+  cfg.autoPermissions = cfg.autoPermissions !== false;
   if (!cfg.model) delete cfg.model;
   if (!cfg.effort) delete cfg.effort;
   return cfg;

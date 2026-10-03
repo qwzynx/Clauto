@@ -82,13 +82,14 @@
       {#if !p.enabled}<span class="tag">paused</span>{/if}
     </div>
     <div class="path" title={p.dir}>{p.dir || 'no folder set'}</div>
-    {#if p.model || p.testCommand || p.pushBranch || p.allowPush || p.autoDone}
+    {#if p.model || p.testCommand || p.pushBranch || p.allowPush || p.autoDone || !p.autoPermissions}
       <div class="tags">
         {#if p.model}<span class="tag">{p.model}{p.effort ? ` · ${p.effort}` : ''}</span>{/if}
         {#if p.testCommand}<span class="tag mono" title="Test command">{p.testCommand}</span>{/if}
         {#if p.pushBranch}<span class="tag mono" title="Push branch">→ {p.pushBranch}</span>{/if}
         {#if p.allowPush}<span class="tag tag-warning" title="Autopilot may push clauto/* branches"><Icon name="lock-open" size={12} />push allowed</span>{/if}
         {#if p.autoDone}<span class="tag">auto-Done</span>{/if}
+        {#if !p.autoPermissions}<span class="tag" title="Only listed permission rules are allowed">allowlist only</span>{/if}
       </div>
     {/if}
     <div class="live">

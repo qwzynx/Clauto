@@ -33,6 +33,11 @@ export interface ProjectConfig {
   effort?: Effort;
   /** Extra permission rules on top of the defaults (Claude syntax, e.g. "Bash(npm run lint)"). */
   allowedTools: string[];
+  /**
+   * Runs use Claude's auto permission mode: actions outside allowedTools are approved or refused by
+   * Claude's safety check instead of always being denied. Pushing stays denied either way.
+   */
+  autoPermissions: boolean;
   extraInstructions: string;
   baseBranch: string;
   /**

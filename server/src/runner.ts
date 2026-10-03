@@ -18,6 +18,8 @@ export interface ExecuteParams {
   cwd: string;
   allowedTools?: string[];
   disallowedTools?: string[];
+  /** Use Claude's auto permission mode instead of denying everything outside allowedTools. */
+  autoPermissions?: boolean;
   jsonSchema?: object;
   resumeId?: string | null;
   estimate: Estimate | null;
@@ -119,7 +121,9 @@ export class Runner {
         model: p.choice.model,
         effort: p.choice.effort,
         allowedTools: p.allowedTools,
-        disallowedTools: p.disallowedTools,
+        // Pushing is Clauto's job (and only when the project allows it), never the AI's, even in auto mode.
+        disallowedTools: p.autoPermissions ? [...(p.disallowedTools ?? []), 'Bash(git push:*)'] : p.disallowedTools,
+        permissionMode: p.autoPermissions ? 'auto' : 'dontAsk',
         // Every run, whatever its folder, is kept out of the vaults: the AI only sees notes Clauto copies into the prompt.
         deny: vaultDenyRules(
           this.db.listProjects().map((pr) => pr.kanbanPath).filter(Boolean),

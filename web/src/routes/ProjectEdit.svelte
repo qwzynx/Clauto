@@ -33,6 +33,7 @@
     runUrl: '',
     dial: 0.5,
     allowedTools: [],
+    autoPermissions: true,
     extraInstructions: '',
     baseBranch: 'main',
     pushBranch: '',
@@ -378,8 +379,15 @@
 
       <Panel labelledby="s-perm">
         <PanelHeader title="Permissions" id="s-perm" />
+        <div class="trows">
+          <Toggle bind:checked={form.autoPermissions} label="Auto permissions" hint="Claude's safety check approves actions outside the list and refuses risky ones. Off: only listed rules are allowed." />
+        </div>
         <p class="desc">
-          Runs are unattended, so anything not listed is denied, and a card that needs it goes to Blocked with the reason. Locked rules are always on. Pushing is never on this list.
+          {#if form.autoPermissions}
+            Listed rules are allowed without a check; anything else goes through Claude's safety check. A card that gets refused goes to Blocked with the reason. Locked rules are always on. Pushing is always denied.
+          {:else}
+            Runs are unattended, so anything not listed is denied, and a card that needs it goes to Blocked with the reason. Locked rules are always on. Pushing is never on this list.
+          {/if}
         </p>
         <ChipInput id="f-tools" bind:value={form.allowedTools} locked={lockedTools} {suggestions} label="Add a permission rule" placeholder="Add a rule, e.g. Bash(npm run lint:*)" />
       </Panel>

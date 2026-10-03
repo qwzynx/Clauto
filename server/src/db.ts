@@ -112,6 +112,7 @@ export const DEFAULT_PROJECT: ProjectConfig = {
   runUrl: '',
   dial: 0.5,
   allowedTools: [],
+  autoPermissions: true,
   extraInstructions: '',
   baseBranch: 'main',
   pushBranch: '',

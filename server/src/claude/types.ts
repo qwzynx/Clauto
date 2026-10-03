@@ -24,6 +24,8 @@ export interface RunOptions {
   effort: string;
   allowedTools?: string[];
   disallowedTools?: string[];
+  /** 'auto' lets Claude's safety check approve actions outside allowedTools; 'dontAsk' (default) denies them. */
+  permissionMode?: 'auto' | 'dontAsk';
   /** Permission deny rules, e.g. "Read(//home/me/Vault/**)". They win over any allowed tool. */
   deny?: string[];
   jsonSchema?: object;

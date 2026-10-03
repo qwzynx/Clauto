@@ -78,6 +78,7 @@ function addProject(f: ReturnType<typeof fixture>, extra: Partial<Project> = {})
     runUrl: '',
     dial: 0.5,
     allowedTools: [],
+    autoPermissions: true,
     extraInstructions: '',
     baseBranch: 'main',
     pushBranch: '',

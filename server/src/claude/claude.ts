@@ -23,7 +23,7 @@ export const MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
 
 export async function runClaude(opts: RunOptions): Promise<RunResult> {
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--model', opts.model, '--effort', opts.effort];
-  args.push('--permission-mode', 'dontAsk');
+  args.push('--permission-mode', opts.permissionMode ?? 'dontAsk');
   // Commits and PRs are the user's: Claude never adds itself as co-author (both the old and the new setting).
   const settings: Record<string, unknown> = { includeCoAuthoredBy: false, attribution: { commit: '', pr: '' } };
   if (opts.deny?.length) settings.permissions = { deny: opts.deny };

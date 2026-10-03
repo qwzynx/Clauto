@@ -56,6 +56,14 @@ test('parses the real Claude stream: text, session, usage, cost and 5h/7d limits
   assert.equal(settings.includeCoAuthoredBy, false);
 });
 
+test('auto permission mode reaches the CLI', async () => {
+  const { bin, dir } = replay('claude-stream.jsonl');
+  process.env.CLAUTO_CLAUDE_BIN = bin;
+  await runClaude({ cwd: dir, prompt: 'x', model: 'haiku', effort: 'low', permissionMode: 'auto' });
+  const argv = readFileSync(join(dir, 'argv'), 'utf8').split('\n');
+  assert.equal(argv[argv.indexOf('--permission-mode') + 1], 'auto');
+});
+
 test('rate info conversion', () => {
   const r = parseClaudeRate({ status: 'rejected', unifiedWindows: { five_hour: { utilization: 1, resetsAt: 10 } } });
   assert.deepEqual([r.status, r.windowPct, r.windowResetsAt, r.weekPct], ['rejected', 100, 10000, null]);
