@@ -11,6 +11,7 @@
   import UsageDial from '../components/UsageDial.svelte';
   import LaneChip from '../components/LaneChip.svelte';
   import ShipDialog from '../components/ShipDialog.svelte';
+  import TryButton from '../components/TryButton.svelte';
   import FolderPicker from '../components/FolderPicker.svelte';
   import FormBar from '../components/projects/FormBar.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
@@ -28,6 +29,8 @@
     dir: '',
     kanbanPath: '',
     testCommand: '',
+    runCommand: '',
+    runUrl: '',
     dial: 0.5,
     allowedTools: [],
     extraInstructions: '',
@@ -147,6 +150,12 @@
       boardLoading = false;
     }
   }
+
+  // Keep the board's lanes current as cards move (Testing lists the cards you can try).
+  $effect(() => {
+    const e = app.lastBoardEvent;
+    if (e && e.projectId === id) untrack(() => api.get<BoardView>(`/projects/${e.projectId}/board`).then((b) => (board = b)).catch(() => {}));
+  });
 
   async function save() {
     submitted = true;
@@ -343,6 +352,21 @@
         <datalist id="branch-names">{#each branches as b (b)}<option value={b}></option>{/each}</datalist>
       </Panel>
 
+      <Panel labelledby="s-try">
+        <PanelHeader title="Try it" id="s-try" />
+        <p class="desc">
+          Press <em>Try it</em> on a card in Testing, here or in Review &amp; push, to start that version of the app. Its branch is checked out on its own, outside your project folder, so autopilot and your own changes are left alone. Only one runs at a time.
+        </p>
+        <div class="fields">
+          <Field label="Run command" for="f-run" layout="row" hint="Starts the app. Dependencies aren't shared with your project folder, so install them here too.">
+            <input id="f-run" class="input input-mono" bind:value={form.runCommand} placeholder="npm install && npm run dev" spellcheck="false" autocapitalize="off" autocomplete="off" />
+          </Field>
+          <Field label="App address" for="f-run-url" layout="row" hint="Opened once it answers. Leave empty to open the first address the run command prints.">
+            <input id="f-run-url" class="input input-mono" type="url" bind:value={form.runUrl} placeholder="http://localhost:5173" spellcheck="false" autocapitalize="off" autocomplete="off" />
+          </Field>
+        </div>
+      </Panel>
+
       <Panel labelledby="s-auto">
         <PanelHeader title="Autopilot" id="s-auto" />
         <div class="trows">
@@ -387,6 +411,16 @@
                 {#if l.name.toLowerCase() === 'this week' && l.cards.length}
                   <li class="next">
                     {#each l.cards.slice(0, 5) as c, i (c.id)}<div class="nx" class:first={i === 0} title={c.title}>{#if i === 0}<span class="nl">next</span>{/if}{c.title}</div>{/each}
+                  </li>
+                {/if}
+                {#if l.name.toLowerCase() === 'testing' && l.cards.length && project}
+                  <li class="next">
+                    {#each l.cards.filter((c) => c.id) as c (c.id)}
+                      <div class="tc">
+                        <span class="nx first" title={c.title}>{c.title}</span>
+                        <TryButton {project} cardId={c.id} title={c.title} />
+                      </div>
+                    {/each}
                   </li>
                 {/if}
               {/each}
@@ -663,6 +697,17 @@
     font-size: 13px;
     line-height: 20px;
     color: var(--ink-3);
+  }
+  .tc {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    min-height: 36px;
+  }
+  .tc .nx {
+    flex: 1;
+    min-width: 0;
   }
   .nx.first {
     color: var(--ink-1);

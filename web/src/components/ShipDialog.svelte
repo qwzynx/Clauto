@@ -15,6 +15,7 @@
   import Icon from './Icon.svelte';
   import Segmented from './Segmented.svelte';
   import LaneChip from './LaneChip.svelte';
+  import TryButton from './TryButton.svelte';
 
   // Review & push: pick the finished cards, merge them into the base branch and push. Frozen props.
   let { project, onclose }: { project: Project; onclose: () => void } = $props();
@@ -248,6 +249,7 @@
                 </span>
                 <span class="diff tabular"><span class="add">+{b.added}</span> <span class="del">−{b.removed}</span></span>
               </label>
+              <TryButton {project} branch={b.branch} title={b.title} />
               <button
                 type="button"
                 class="btn btn-ghost btn-icon btn-sm"
@@ -456,6 +458,9 @@
     flex-shrink: 0;
     margin-top: -6px;
     color: var(--ink-3);
+  }
+  .bhead > :global(.try) {
+    margin-top: -6px;
   }
   .bhead > .btn:hover:not(:disabled),
   .bhead > .btn[aria-expanded='true'] {

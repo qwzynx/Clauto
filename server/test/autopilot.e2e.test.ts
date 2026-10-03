@@ -74,6 +74,8 @@ function addProject(f: ReturnType<typeof fixture>, extra: Partial<Project> = {})
     dir: f.repo,
     kanbanPath: f.boardFile,
     testCommand: 'test ! -f FAIL',
+    runCommand: '',
+    runUrl: '',
     dial: 0.5,
     allowedTools: [],
     extraInstructions: '',

@@ -108,6 +108,8 @@ export const DEFAULT_PROJECT: ProjectConfig = {
   dir: '',
   kanbanPath: '',
   testCommand: '',
+  runCommand: '',
+  runUrl: '',
   dial: 0.5,
   allowedTools: [],
   extraInstructions: '',

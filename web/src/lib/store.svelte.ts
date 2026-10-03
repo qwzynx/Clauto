@@ -1,4 +1,4 @@
-import type { AppState, BoardEvent, PushEvent, RunSummary, ShipJob } from '../../../shared/types.ts';
+import type { AppState, BoardEvent, Preview, PushEvent, RunSummary, ShipJob } from '../../../shared/types.ts';
 import { PREF, readPref, writePref } from './prefs.svelte.ts';
 
 export interface Toast {
@@ -67,6 +67,17 @@ export const pending = $state({
   /** project id → an enable/pause request is in flight */
   projects: {} as Record<number, boolean>,
 });
+
+/** Called on every change to a project's tried card (lib/preview.ts opens its tab from here). */
+export const previewWatchers = new Set<(projectId: number, preview: Preview | null) => void>();
+
+export function setPreview(projectId: number, preview: Preview | null) {
+  if (app.state) {
+    const rest = (app.state.previews ?? []).filter((p) => p.projectId !== projectId);
+    app.state.previews = preview ? [...rest, preview] : rest;
+  }
+  for (const fn of previewWatchers) fn(projectId, preview);
+}
 
 export function toggleSidebar(open = !ui.sidebar) {
   ui.sidebar = open;
@@ -209,6 +220,9 @@ export function connect() {
         break;
       case 'ship':
         app.ship[e.job.projectId] = e.job;
+        break;
+      case 'preview':
+        setPreview(e.projectId, e.preview);
         break;
       case 'toast':
         toast(e.level, e.title, e.body);

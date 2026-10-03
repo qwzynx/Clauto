@@ -21,6 +21,7 @@ import { Hub } from './hub.ts';
 import { Notifier } from './notify.ts';
 import { Autopilot } from './autopilot/loop.ts';
 import { Shipper } from './autopilot/ship.ts';
+import { Previewer } from './autopilot/preview.ts';
 import { allowedToolsFor, DEFAULT_CLAUDE_TOOLS } from './autopilot/task.ts';
 import { branchNameProblem, branchNames, isRepo } from './autopilot/git.ts';
 import { MODELS } from './claude/claude.ts';
@@ -85,6 +86,7 @@ export function createApp(opts: { db?: Db } = {}) {
   const ctx = { db, store, watcher, usage, estimator, runner, hub, notifier, guard, settings };
   const autopilot = new Autopilot(ctx);
   const shipper = new Shipper(ctx, autopilot);
+  const previews = new Previewer(db, hub, join(dataDir(), 'previews'));
 
   // --- live state push (debounced) ---
   let pushTimer: NodeJS.Timeout | null = null;
@@ -148,6 +150,7 @@ export function createApp(opts: { db?: Db } = {}) {
       pinSet: auth.pinSet(),
       apiKeyHint: apiKeyHint(db),
       version: VERSION,
+      previews: previews.list(),
     };
   }
 
@@ -523,6 +526,19 @@ export function createApp(opts: { db?: Db } = {}) {
     }
   });
 
+  // try a finished card: its branch, started on its own with the project's run command
+  app.post('/api/projects/:id/try', async (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    const { branch, cardId } = await c.req.json<{ branch?: string; cardId?: string }>();
+    try {
+      return c.json(await previews.start(p, { branch: branch ? String(branch) : undefined, cardId: cardId ? String(cardId) : undefined }));
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, 409);
+    }
+  });
+  app.delete('/api/projects/:id/try', (c) => c.json({ ok: previews.stop(Number(c.req.param('id'))) }));
+
   // autopilot
   app.post('/api/autopilot', async (c) => {
     const { action } = await c.req.json<{ action: 'start' | 'pause' | 'pause-after' | 'stop' }>();
@@ -578,6 +594,7 @@ export function createApp(opts: { db?: Db } = {}) {
 
   function close() {
     watcher.close();
+    previews.stopAll();
     if (usageTimer) clearInterval(usageTimer);
   }
 
@@ -597,6 +614,9 @@ function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {
     cfg[k] = v ? resolve(v) : '';
   }
   cfg.pushBranch = String(cfg.pushBranch ?? '').trim();
+  cfg.runCommand = String(cfg.runCommand ?? '').trim();
+  cfg.runUrl = String(cfg.runUrl ?? '').trim();
+  if (cfg.runUrl && !/^https?:\/\/\S+$/i.test(cfg.runUrl)) throw new Error('App address must start with http:// or https://');
   const problem = branchNameProblem(cfg.pushBranch);
   if (problem) throw new Error(`Push branch "${cfg.pushBranch}": ${problem}`);
   cfg.dial = clamp(Number(cfg.dial), 0, 1);

@@ -90,6 +90,7 @@ In **Projects → Add project**, set:
 - **Kanban board**: the Obsidian Kanban `.md` file, or the folder it's in. Clauto reads and writes only this file in your vault, plus it reads the notes a card links to (see *Linked notes* below). Use *Create board / Add missing lanes* to get the standard lanes: Icebox, Backlog, This week, Doing, Blocked, Testing, Done. You can also copy [`templates/Project Board.md`](templates/Project%20Board.md) into your vault's templates folder and make boards from it in Obsidian.
 - **Test command**, **base branch**, the **dial** (or a pinned model and effort; a card can override either with a tag like `#opus max` or `#sonnet`), **allowed permissions**, and optional extra instructions. A tag always wins and takes any Claude model, on the ladder or not (`#fable high`, `#claude-opus-5-5 xhigh`); the effort can also be written `#opus/max`, `#opus-max`, `#opus_max` or `#{{opus max}}`. The dial reads Low / Auto / Max. On Auto (the default), autopilot sizes up each card and picks what does it best: even a typo fix starts from the middle of the ladder, and bigger cards climb to the strongest model and effort. Low and Max keep it to the cheaper or stronger part of the ladder.
 - **Push branch** (optional): the branch *Review & push* merges finished cards into and pushes. Leave it empty to use the base branch. When several people run Clauto on the same repo, each can pick a branch of their own (e.g. `alice/autopilot`) and open pull requests from it, so nobody pushes straight to `main`. If the branch doesn't exist yet, the first merge creates it from its copy on the remote, or else from the base branch. From then on, new cards start from it.
+- **Run command** and **app address** (optional): how to start the app, so you can try a card before merging it (see *Trying a card* below).
 
 Projects are an ordered list, and autopilot goes through them by priority (drag to reorder).
 
@@ -137,6 +138,15 @@ Every project has a **Review & push** button (on the Projects list and the proje
   - If the tests fail, the base branch is reset to where it was and nothing is pushed.
   - If the push fails (e.g. the remote moved on), the merge stays local and the dialog offers to push again.
 - Merging is refused while autopilot or a prompt is working in the project, or while the repo has uncommitted changes. Autopilot leaves the project alone while a merge runs.
+
+### Trying a card
+
+Press **Try it** on a card in Testing (in the project's board panel, or in *Review & push*) to start that version of the app:
+
+- Clauto checks the card's branch out into a separate folder (a git worktree under `previews/` in its data folder), so your project folder and autopilot carry on undisturbed. The checkout is detached, so the branch can still be merged or discarded while it runs.
+- It runs the project's **run command** there, e.g. `npm install && npm run dev`. Dependencies aren't shared with your project folder, so install them in the command. The folder is reused, so later installs are quick.
+- It opens the app in a new tab at the **app address** once that answers, or else at the first local address the command prints (`Local: http://localhost:5173/`). Opened from a phone, a `localhost` address points at the computer running Clauto.
+- One app runs per project: trying another card stops the first. **Stop** ends it, and so does stopping Clauto. If the command exits by itself, the notification shows the end of its output.
 
 ## Subscription or API key
 

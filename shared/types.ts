@@ -19,6 +19,13 @@ export interface ProjectConfig {
   /** A kanban .md file, or a folder containing one. */
   kanbanPath: string;
   testCommand: string;
+  /**
+   * Starts the app so you can try a finished card (e.g. "npm install && npm run dev"). It runs in a
+   * separate checkout of the card's branch, so autopilot and your own checkout are left alone.
+   */
+  runCommand: string;
+  /** Where the app opens once it runs. Empty: the first web address the run command prints. */
+  runUrl: string;
   /** Dial position (0..1) used for autopilot runs. */
   dial: number;
   /** Pin a model/effort for autopilot runs instead of using the dial. */
@@ -243,6 +250,28 @@ export interface AppState {
   /** How the stored API key ends ("…a1b2"), 'env' when it comes from ANTHROPIC_API_KEY, null when there is none. */
   apiKeyHint: string | null;
   version: string;
+  /** Card branches running for you to try, at most one per project. */
+  previews: Preview[];
+}
+
+/** A card's branch checked out on its own and started with the project's run command, so you can try it. */
+export interface Preview {
+  projectId: number;
+  branch: string;
+  title: string;
+  /** Ids of the cards done on the branch. */
+  cards: string[];
+  /** Short sha of what runs. */
+  sha: string | null;
+  /** 'preparing': checking the branch out; 'running': the run command is up; 'exited': it stopped by itself. */
+  state: 'preparing' | 'running' | 'exited' | 'error';
+  /** Where to open the app, once known. */
+  url: string | null;
+  /** The separate checkout it runs in. */
+  dir: string;
+  startedAt: number;
+  /** Why it stopped or failed, with the end of its output. */
+  error: string | null;
 }
 
 export interface CommitInfo {
@@ -308,4 +337,5 @@ export type PushEvent =
   | { type: 'run-done'; run: RunSummary }
   | { type: 'board'; event: BoardEvent }
   | { type: 'ship'; job: ShipJob }
+  | { type: 'preview'; projectId: number; preview: Preview | null }
   | { type: 'toast'; level: 'info' | 'warn' | 'error'; title: string; body: string };
