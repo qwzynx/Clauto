@@ -71,9 +71,9 @@
   const lines = $derived(run ? (running ? [...parseLog(run.log), ...(app.logs[id] ?? []).slice(liveBase)] : parseLog(run.log)) : []);
   const fit = $derived(run ? fitOf(run) : null);
   const project = $derived(run?.projectId ? app.state?.projects.find((p) => p.id === run!.projectId)?.name : undefined);
-  const api$ = $derived(app.state?.usage.source === 'api');
+  const api$ = $derived(run?.provider === 'claude' && app.state?.usage.source === 'api');
   // The bar shows usage *now*, so it only reads true for a run that is fresh.
-  const barUsage = $derived(run && (running || Date.now() - run.startedAt < 30 * 60_000) ? app.state?.usage : undefined);
+  const barUsage = $derived(run && (running || Date.now() - run.startedAt < 30 * 60_000) ? app.state?.providerUsage[run.provider] : undefined);
   const tokens = $derived(
     run?.tokens
       ? Object.entries(run.tokens)
@@ -96,7 +96,7 @@
       <span class="tag">{run.kind}</span>
       <span class="gap" aria-hidden="true"></span>
       <button type="button" class="btn btn-secondary btn-sm" onclick={copyPrompt}><Icon name="copy" size={14} />Copy prompt</button>
-      {#if run.kind === 'prompt'}
+      {#if run.kind === 'prompt' && !running}
         <button type="button" class="btn btn-secondary btn-sm" onclick={() => followUp(run!.id)}><Icon name="arrow" size={14} />Follow up</button>
       {/if}
       {#if running}
@@ -122,8 +122,12 @@
   <div class="stack">
     <Panel label="Run facts">
       <dl class="facts">
+        <div><dt>Provider</dt><dd>{run.provider === 'codex' ? 'Codex (ChatGPT)' : 'Claude'}</dd></div>
         <div><dt>Model</dt><dd>{run.model}</dd></div>
         <div><dt>Effort</dt><dd>{run.effort}</dd></div>
+        {#if run.provider === 'codex'}
+          <div><dt>Used</dt><dd class="tabular">{run.tokens ? ((run.tokens.input ?? 0) + (run.tokens.output ?? 0) + (run.tokens.cacheRead ?? 0)).toLocaleString() : '–'}<span class="sub"> tokens</span></dd></div>
+        {:else}
         <div><dt>Used</dt><dd class="tabular">{running ? '–' : pct(run.actualWindow, 2)}<span class="sub"> of 5h</span></dd></div>
         <div>
           <dt>Estimated</dt>
@@ -132,8 +136,9 @@
             {#if fit}<span class="fit" class:ok={fit.ok} title={fit.text}><span aria-hidden="true">{fit.glyph}</span><span class="sr-only">{fit.text}</span></span>{/if}
           </dd>
         </div>
+        {/if}
       </dl>
-      {#if run.estimate || run.actualWindow !== null}
+      {#if run.provider === 'claude' && (run.estimate || run.actualWindow !== null)}
         <div class="bar"><EstimateBar estimate={run.estimate} usage={barUsage} actual={run.actualWindow} /></div>
       {/if}
       <div class="info tabular">

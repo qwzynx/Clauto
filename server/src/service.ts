@@ -55,7 +55,7 @@ export function sh(cmd: string, args: string[]): string {
  */
 export function servicePath(): string {
   const home = homedir();
-  const found = ['claude', 'git'].map((c) => which(c)).filter((p): p is string => !!p).map(dirname);
+  const found = ['claude', 'codex', 'git'].map((c) => which(c)).filter((p): p is string => !!p).map(dirname);
   const common = isMac
     ? [join(home, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin']
     : [join(home, '.local/bin'), join(home, '.cargo/bin'), '/usr/local/bin', '/usr/bin', '/bin'];

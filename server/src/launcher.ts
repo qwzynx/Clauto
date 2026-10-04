@@ -364,7 +364,7 @@ export interface InstallOptions {
 
 export async function install(o: InstallOptions): Promise<void> {
   say('\nInstalling Clauto\n');
-  if (!has('claude')) warn('`claude` is not on your PATH; install Claude Code and log in');
+  if (!has('claude') && !has('codex')) warn('Install Claude Code or Codex CLI and log in before running prompts or autopilot');
 
   if (!webBuilt()) buildWeb();
   ok('web UI built');

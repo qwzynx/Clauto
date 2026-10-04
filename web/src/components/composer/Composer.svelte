@@ -5,7 +5,7 @@
 
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import type { AppState, EstimateResponse, ManualOverride, PresetId } from '../../../../shared/types.ts';
+  import type { AppState, EstimateResponse, ManualOverride, PresetId, Provider, RunSummary } from '../../../../shared/types.ts';
   import Panel from '../../ui/Panel.svelte';
   import PanelHeader from '../../ui/PanelHeader.svelte';
   import Kbd from '../../ui/Kbd.svelte';
@@ -36,6 +36,7 @@
   const dial = persisted<number>(PREF.dial, 0.5);
   const project = persisted<number | null>(PREF.project, null);
   const manualOpen = persisted<boolean>('clauto.ui.manual', false);
+  const provider = persisted<Provider>('clauto.provider', untrack(() => s.settings.defaultProvider));
 
   let manual = $state<ManualOverride>({});
   let est = $state<EstimateResponse | null>(null);
@@ -51,8 +52,19 @@
   $effect(() => {
     if (project.value !== null && !s.projects.some((p) => p.id === project.value)) project.value = null;
   });
-  onMount(() => {
-    api.get<string[]>('/models').then((m) => (models = m)).catch(() => {});
+  $effect(() => {
+    const selected = provider.value;
+    api.get<string[]>(`/models?provider=${selected}`).then((m) => { if (provider.value === selected) models = m; }).catch(() => {});
+  });
+  $effect(() => {
+    const id = ui.followUp;
+    if (!id) return;
+    api.get<RunSummary>(`/runs/${id}`).then((r) => {
+      if (ui.followUp !== id) return;
+      provider.value = r.provider;
+      project.value = r.projectId;
+      manual = { model: r.model, effort: r.effort as ManualOverride['effort'] };
+    }).catch(() => {});
   });
 
   // Live estimate, throttled rather than debounced so the dial's caption keeps up while dragging.
@@ -61,7 +73,7 @@
   let lastSent = 0;
   let seq = 0;
   $effect(() => {
-    const body = { prompt: draft.value, dial: dial.value, projectId: project.value, manual: { ...manual } };
+    const body = { prompt: draft.value, dial: dial.value, projectId: project.value, provider: provider.value, manual: { ...manual } };
     clearTimeout(timer);
     timer = setTimeout(async () => {
       lastSent = Date.now();
@@ -76,12 +88,12 @@
     return () => clearTimeout(timer);
   });
 
-  const usage = $derived(s.usage);
+  const usage = $derived(s.providerUsage[provider.value]);
   const logs = $derived(runId !== null ? (app.logs[runId] ?? []) : []);
   const done = $derived(runId !== null ? (app.finished[runId] ?? null) : null);
   const running = $derived(runId !== null && !done);
   const isManual = $derived(!!(manual.model || manual.effort));
-  const modelOptions = $derived([...new Set([...s.settings.ladder.map((r) => r.model), ...models])]);
+  const modelOptions = $derived(provider.value === 'codex' ? [...new Set([s.settings.codexModel, ...models])] : [...new Set([...s.settings.ladder.map((r) => r.model), ...models])]);
   const choice = $derived(est?.choice ?? null);
   const preset = $derived<PresetId>(choice?.preset ?? (dial.value < 0.34 ? 'low' : dial.value < 0.67 ? 'balanced' : 'max'));
   const AT: Record<PresetId, number> = { low: 0.15, balanced: 0.5, max: 0.9 };
@@ -140,6 +152,7 @@
         prompt: draft.value,
         dial: dial.value,
         projectId: project.value,
+        provider: provider.value,
         manual,
         resumeRunId: ui.followUp ?? undefined,
       });
@@ -206,6 +219,10 @@
 
 <div bind:this={root} class="cmpwrap {cls}" {style}>
   <Panel label="Prompt">
+    <label class="t-label" for="prompt-provider">Provider</label>
+    <select id="prompt-provider" class="input" bind:value={provider.value} disabled={running || ui.followUp !== null} onchange={() => { manual = {}; est = null; }}>
+      <option value="claude">Claude</option><option value="codex">Codex (ChatGPT)</option>
+    </select>
     <PanelHeader title="Prompt">
       {#snippet meta()}
         {#if ui.followUp !== null}
@@ -237,7 +254,11 @@
         ></textarea>
 
         <div class="est">
-          <EstimateBar compact estimate={done ? (done.estimate ?? est?.estimate ?? null) : (est?.estimate ?? null)} {usage} actual={done ? done.actualWindow : null} />
+          {#if provider.value === 'codex'}
+            <p class="t-small">Codex reports tokens after a run. Account quotas are shown separately above.</p>
+          {:else}
+            <EstimateBar compact estimate={done ? (done.estimate ?? est?.estimate ?? null) : (est?.estimate ?? null)} {usage} actual={done ? done.actualWindow : null} />
+          {/if}
         </div>
 
         {#if busyProject}

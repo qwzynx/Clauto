@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import type { AppState } from '../../../../shared/types.ts';
   import Panel from '../../ui/Panel.svelte';
-  import UsageZone from './UsageZone.svelte';
+  import UsagePanel from './UsagePanel.svelte';
   import AutopilotZone from './AutopilotZone.svelte';
   import LimitBanner from './LimitBanner.svelte';
   import { ui } from '../../lib/store.svelte.ts';
@@ -25,8 +25,9 @@
 <div bind:this={root} class="now {cls}" {style}>
   <Panel label="Now: usage and autopilot">
     <LimitBanner usage={s.usage} settings={s.settings} />
+    <LimitBanner usage={s.providerUsage.codex} settings={s.settings} provider="Codex" />
     <div class="zones">
-      <div class="zone"><UsageZone {s} /></div>
+      <div class="zone"><UsagePanel {s} /></div>
       <div class="zone zone-2"><AutopilotZone {s} /></div>
     </div>
   </Panel>

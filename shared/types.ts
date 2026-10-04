@@ -1,6 +1,9 @@
 // Types shared by the server and the web UI.
 
 export type PresetId = 'low' | 'balanced' | 'max';
+export type Provider = 'claude' | 'codex';
+export type ProviderMode = Provider | 'both';
+export const PROVIDER_NAMES: Record<Provider, string> = { claude: 'Claude', codex: 'Codex (ChatGPT)' };
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -14,6 +17,9 @@ export interface Rung {
 }
 
 export interface ProjectConfig {
+  provider: ProviderMode;
+  /** In paired autopilot, this provider implements and the other reviews and fixes. */
+  leadProvider: Provider;
   name: string;
   dir: string;
   /** A kanban .md file, or a folder containing one. */
@@ -59,6 +65,9 @@ export interface Project extends ProjectConfig {
 export type Billing = 'subscription' | 'api';
 
 export interface Settings {
+  defaultProvider: Provider;
+  /** "default" uses the Codex CLI's default model. */
+  codexModel: string;
   /** 'subscription' runs on the logged-in Claude plan; 'api' bills an Anthropic API key per token. */
   billing: Billing;
   /** With API billing, the spend (USD) that counts as 100% of a 5-hour window and of a week. */
@@ -128,6 +137,7 @@ export interface Estimate {
 }
 
 export interface Choice {
+  provider?: Provider;
   model: string;
   effort: Effort;
   appendNote: string;
@@ -148,6 +158,7 @@ export interface ManualOverride {
 export type RunStatus = 'running' | 'done' | 'error' | 'killed';
 
 export interface RunSummary {
+  provider: Provider;
   id: number;
   kind: 'prompt' | 'task' | 'probe' | 'ideas' | 'branch';
   projectId: number | null;
@@ -230,6 +241,7 @@ export interface Stats {
   estAccuracy: number | null;
   runsToday: number;
   usageSeries: { t: number; window: number | null; week: number | null }[];
+  codexUsageSeries: { t: number; window: number | null; week: number | null }[];
   estVsActual: { est: number; lo: number; hi: number; actual: number; kind: string }[];
   tasksPerDay: { day: string; testing: number; blocked: number; done: number }[];
 }
@@ -247,6 +259,8 @@ export interface AppState {
   settings: Settings;
   boards: BoardSummary[];
   usage: UsageState;
+  providerUsage: Record<Provider, UsageState>;
+  providerErrors: Record<Provider, string | null>;
   autopilot: AutopilotStatus;
   projects: Project[];
   lastEvent: BoardEvent | null;

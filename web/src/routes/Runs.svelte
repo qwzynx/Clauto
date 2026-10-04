@@ -23,6 +23,7 @@
   ] as const;
   const saved = persisted<{ kind?: Kind }>(PREF.runsFilters, { kind: '' });
   let kind = $state<Kind>(kinds.some(([k]) => k === saved.value?.kind) ? (saved.value.kind as Kind) : '');
+  let provider = $state('');
   const kindLabel = $derived(kinds.find(([k]) => k === kind)?.[1].toLowerCase() ?? '');
 
   let runs = $state<RunSummary[]>([]);
@@ -36,7 +37,7 @@
     loading = true;
     error = '';
     try {
-      const list = await api.get<RunSummary[]>(`/runs?limit=200${kind ? `&kind=${kind}` : ''}`);
+      const list = await api.get<RunSummary[]>(`/runs?limit=200${kind ? `&kind=${kind}` : ''}${provider ? `&provider=${provider}` : ''}`);
       if (my !== seq) return;
       runs = list;
       loaded = true;
@@ -49,6 +50,7 @@
   }
   $effect(() => {
     void kind;
+    void provider;
     untrack(load);
   });
 
@@ -78,6 +80,7 @@
 
 <PageHeader title="Runs" {subtitle}>
   {#snippet actions()}
+    <select class="input" aria-label="Run provider" bind:value={provider}><option value="">Both providers</option><option value="claude">Claude</option><option value="codex">Codex (ChatGPT)</option></select>
     <Segmented label="Kind of run" options={kinds} bind:value={kind} onchange={(k) => (saved.value = { kind: k })} />
   {/snippet}
 </PageHeader>

@@ -1,0 +1,98 @@
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnJsonLines } from '../claude/spawn.ts';
+import { emptyTokens, OUTAGE_RE, RATE_LIMIT_RE, type RunOptions, type RunResult } from '../claude/types.ts';
+
+export const codexBin = () => process.env.CLAUTO_CODEX_BIN ?? 'codex';
+
+/** Saved ChatGPT authentication only; inherited API keys must not change who pays. */
+export function codexEnv(): NodeJS.ProcessEnv {
+  const { OPENAI_API_KEY: _openai, CODEX_API_KEY: _codex, CODEX_ACCESS_TOKEN: _token, ...env } = process.env;
+  return env;
+}
+
+/** Codex structured outputs require every object property and disallow extra properties. */
+export function strictSchema(schema: any): any {
+  if (!schema || typeof schema !== 'object') return schema;
+  if (Array.isArray(schema)) return schema.map(strictSchema);
+  const out: any = Object.fromEntries(Object.entries(schema).map(([k, v]) => [k, strictSchema(v)]));
+  if (out.type === 'object' && out.properties) {
+    for (const key of Object.keys(out.properties)) {
+      if (!(schema.required ?? []).includes(key)) out.properties[key] = { anyOf: [out.properties[key], { type: 'null' }] };
+    }
+    out.required = Object.keys(out.properties);
+    out.additionalProperties = false;
+  }
+  return out;
+}
+
+export function codexArgs(opts: RunOptions & { readOnly?: boolean; deniedPaths?: string[] }, schemaFile?: string): string[] {
+  // A controlled profile preserves vault read denials, including on resumed sessions. Never bypass the sandbox.
+  const fs: Record<string, string> = { ':root': 'read', ':workspace_roots': opts.readOnly ? 'read' : 'write' };
+  for (const p of opts.deniedPaths ?? []) fs[p] = 'deny';
+  const permissions = `{ extends = ${JSON.stringify(opts.readOnly ? ':read-only' : ':workspace')}, filesystem = { ${Object.entries(fs).map(([p, access]) => `${JSON.stringify(p)} = ${JSON.stringify(access)}`).join(', ')} }, network = { enabled = false } }`;
+  const args = ['exec'];
+  if (opts.resumeId) args.push('resume');
+  args.push('--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--strict-config',
+    '-c', 'forced_login_method="chatgpt"', '-c', 'approval_policy="never"',
+    '-c', 'default_permissions="clauto"', '-c', `permissions.clauto=${permissions}`,
+    '-c', `model_reasoning_effort=${JSON.stringify(opts.effort === 'max' ? 'xhigh' : opts.effort)}`);
+  if (opts.model && opts.model !== 'default') args.push('--model', opts.model);
+  if (schemaFile) args.push('--output-schema', schemaFile);
+  if (opts.resumeId) args.push(opts.resumeId);
+  args.push('-');
+  return args;
+}
+
+export async function runCodex(opts: RunOptions & { readOnly?: boolean; deniedPaths?: string[] }): Promise<RunResult> {
+  const res: RunResult = { ok: false, text: '', structured: null, sessionId: opts.resumeId ?? null, tokens: emptyTokens(), costUnits: 0, models: {}, rate: null, denials: [], rateLimited: false, unavailable: false, error: null, killed: false };
+  const emit = opts.onEvent ?? (() => {});
+  let completed = false;
+  const temp = opts.jsonSchema ? mkdtempSync(join(tmpdir(), 'clauto-codex-')) : null;
+  try {
+    const schemaFile = temp ? join(temp, 'schema.json') : undefined;
+    if (schemaFile) writeFileSync(schemaFile, JSON.stringify(strictSchema(opts.jsonSchema)));
+    const out = await spawnJsonLines({
+      bin: codexBin(), args: codexArgs(opts, schemaFile), cwd: opts.cwd, env: codexEnv(), signal: opts.signal,
+      stdin: opts.prompt + (opts.append ? `\n\nClauto instructions:\n${opts.append}` : ''),
+      onJson: (d: any) => {
+        if (d.type === 'thread.started' && typeof d.thread_id === 'string') {
+          res.sessionId = d.thread_id;
+          emit({ kind: 'session', id: d.thread_id });
+        }
+        if (d.type === 'item.completed' && d.item?.type === 'agent_message') {
+          res.text = d.item.text ?? '';
+          emit({ kind: 'text', text: res.text });
+        } else if (d.type === 'item.started' || d.type === 'item.completed') {
+          const i = d.item ?? {};
+          if (i.type === 'command_execution' || i.type === 'file_change' || i.type === 'mcp_tool_call') {
+            emit({ kind: 'tool', text: `${i.type}: ${i.command ?? i.tool ?? JSON.stringify(i.changes ?? [])}` });
+          }
+        }
+        if (d.type === 'turn.completed') {
+          completed = true;
+          const u = d.usage ?? {};
+          res.tokens = { input: Math.max(0, (u.input_tokens ?? 0) - (u.cached_input_tokens ?? 0)), cacheRead: u.cached_input_tokens ?? 0, output: u.output_tokens ?? 0, cacheWrite: 0, thinking: u.reasoning_output_tokens ?? 0 };
+        }
+        if (d.type === 'turn.failed') res.error = String(d.error?.message ?? 'Codex turn failed');
+        // Error events can describe recoverable reconnects; only a failed turn/exit determines failure.
+        if (d.type === 'error') emit({ kind: 'info', text: String(d.message ?? d.error?.message ?? 'Codex reconnecting') });
+      },
+    });
+    res.killed = out.killed;
+    res.ok = completed && out.code === 0 && !res.killed && !res.error;
+    if (!res.ok) {
+      res.error = res.killed ? 'stopped' : res.error || out.stderrTail || out.nonJson.join('\n') || `codex exited with code ${out.code}`;
+      res.rateLimited = !res.killed && RATE_LIMIT_RE.test(res.error);
+      res.unavailable = !res.killed && !res.rateLimited && (OUTAGE_RE.test(res.error) || /ENOENT|command not found|not recognized/i.test(res.error));
+    }
+    if (opts.jsonSchema && res.ok) {
+      try { res.structured = JSON.parse(res.text); }
+      catch { res.ok = false; res.error = 'Codex returned invalid structured output'; }
+    }
+    return res;
+  } finally {
+    if (temp) rmSync(temp, { recursive: true, force: true });
+  }
+}

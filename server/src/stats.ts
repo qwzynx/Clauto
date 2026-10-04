@@ -44,12 +44,15 @@ export function computeStats(db: Db, windowRatio: number): Stats {
 
   const since = Date.now() - 7 * 24 * 3600_000;
   const snapshots = q
-    .prepare('SELECT ts, window_pct, week_pct FROM usage_snapshots WHERE ts >= ? ORDER BY ts')
+    .prepare("SELECT ts, window_pct, week_pct FROM usage_snapshots WHERE provider = 'claude' AND ts >= ? ORDER BY ts")
     .all(since) as { ts: number; window_pct: number | null; week_pct: number | null }[];
   const step = Math.max(1, Math.ceil(snapshots.length / 300));
   const usageSeries = snapshots
     .filter((_, i) => i % step === 0 || i === snapshots.length - 1)
     .map((r) => ({ t: r.ts, window: r.window_pct, week: r.week_pct }));
+  const codexSnapshots = q.prepare("SELECT ts, window_pct, week_pct FROM usage_snapshots WHERE provider = 'codex' AND ts >= ? ORDER BY ts").all(since) as { ts: number; window_pct: number | null; week_pct: number | null }[];
+  const codexStep = Math.max(1, Math.ceil(codexSnapshots.length / 300));
+  const codexUsageSeries = codexSnapshots.filter((_, i) => i % codexStep === 0 || i === codexSnapshots.length - 1).map((r) => ({ t: r.ts, window: r.window_pct, week: r.week_pct }));
 
   const days = 14;
   const firstDay = startOfDay(new Date(Date.now() - (days - 1) * 24 * 3600_000));
@@ -73,6 +76,7 @@ export function computeStats(db: Db, windowRatio: number): Stats {
     estAccuracy: pairs.length >= 3 ? hits / Math.min(40, pairs.length) : null,
     runsToday,
     usageSeries,
+    codexUsageSeries,
     estVsActual: pairs
       .map((r) => ({ est: r.e.mid * windowRatio, lo: r.e.lo * windowRatio, hi: r.e.hi * windowRatio, actual: r.actual * windowRatio, kind: r.kind }))
       .reverse(),

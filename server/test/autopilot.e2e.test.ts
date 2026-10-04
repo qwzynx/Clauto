@@ -13,6 +13,7 @@ const CLI = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 const root = mkdtempSync(join(tmpdir(), 'clauto-e2e-'));
 process.env.CLAUTO_DATA_DIR = join(root, 'data');
 process.env.CLAUTO_CLAUDE_BIN = FAKE;
+process.env.CLAUTO_CODEX_BIN = fileURLToPath(new URL('./fake-cli/fake-codex.mjs', import.meta.url));
 process.env.CLAUTO_NO_DESKTOP = '1';
 // No Claude login here, so usage checks go through the fake CLI instead of Claude's real usage report.
 process.env.CLAUDE_CONFIG_DIR = join(root, 'claude');
@@ -70,6 +71,8 @@ function fixture(cardsInThisWeek: string[], opts: { boardInRepo?: boolean; remot
 
 function addProject(f: ReturnType<typeof fixture>, extra: Partial<Project> = {}): Project {
   return f.db.createProject({
+    provider: 'claude',
+    leadProvider: 'claude',
     name: 'Test',
     dir: f.repo,
     kanbanPath: f.boardFile,
@@ -134,6 +137,107 @@ const workCalls = (log: string) => allCalls(log).filter((c) => !isIdeas(c) && !i
 const fakeCalls = (log: string) => workCalls(log).filter((c) => c.prompt !== PROBE);
 
 before(() => mkdirSync(process.env.CLAUTO_DATA_DIR!, { recursive: true }));
+
+for (const lead of ['claude', 'codex'] as const) {
+  test(`paired autopilot: ${lead} implements and the other provider reviews before committing`, async () => {
+    const f = fixture(['Build the paired feature']);
+    addProject(f, { provider: 'both', leadProvider: lead });
+    start(f);
+    await until(() => lanes(f.boardFile).Testing.length === 1, 20000, 'paired card in Testing');
+    stop(f);
+    const task = f.db.sql.prepare('SELECT * FROM tasks').get() as any;
+    assert.equal(task.reviewed, 1);
+    assert.ok(task.review_session_id && task.review_session_id !== task.session_id);
+    const runs = f.db.sql.prepare("SELECT provider, prompt, actual_window, cost_units FROM runs WHERE kind = 'task' ORDER BY id").all() as any[];
+    assert.deepEqual(runs.map((r) => r.provider), [lead, lead === 'claude' ? 'codex' : 'claude']);
+    assert.match(runs[1].prompt, /Review the implementation/);
+    const codex = runs.find((r) => r.provider === 'codex');
+    assert.equal(codex.cost_units, null);
+    assert.equal(codex.actual_window, null);
+    assert.match(readFileSync(f.boardFile, 'utf8'), /reviewed by/);
+    assert.match(readFileSync(f.boardFile, 'utf8'), /Codex 150 tokens/);
+    assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+    assert.match(sh(f.repo, 'show', `${task.branch}:${lead === 'codex' ? 'codex-work.txt' : 'review.txt'}`), /Codex implementation|Reviewed and fixed/);
+  });
+}
+
+test('Codex-only autopilot ignores a capped Claude account and uses Codex for ideas too', async () => {
+  const f = fixture(['Build with Codex']);
+  addProject(f, { provider: 'codex' });
+  f.inst.usage.setWeeklyCapHit(true);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Codex card in Testing');
+  stop(f);
+  const runs = f.db.sql.prepare('SELECT kind, provider FROM runs').all() as any[];
+  assert.ok(runs.length >= 2);
+  assert.ok(runs.every((r) => r.provider === 'codex'));
+  assert.equal(lanes(f.boardFile).Icebox.length, 5);
+  assert.equal(f.inst.usage.state().weeklyCapHit, true);
+});
+
+test('paired review resumes its own session after a usage limit without repeating implementation', async () => {
+  const f = fixture(['[rate-codex] Build with review']);
+  const p = addProject(f, { provider: 'both', leadProvider: 'claude' });
+  start(f);
+  await until(() => f.inst.autopilot.tasks.pending()?.state === 'reviewing' && !f.inst.autopilot.working, 15000, 'review waiting');
+  f.inst.autopilot.pause();
+  const task = f.inst.autopilot.tasks.pending()!;
+  assert.ok(task.review_session_id);
+  // Even if settings change, an interrupted task keeps its saved workflow and provider.
+  f.db.updateProject(p.id, { ...p, provider: 'codex' });
+  assert.equal(await f.inst.autopilot.syncUsage('codex'), true);
+  assert.equal(f.inst.runner.usageFor('codex').state().rateLimitedUntil, null);
+  f.inst.autopilot.start();
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'resumed review in Testing');
+  stop(f);
+  const runs = f.db.sql.prepare("SELECT provider, session_id FROM runs WHERE kind = 'task' ORDER BY id").all() as any[];
+  assert.deepEqual(runs.map((r) => r.provider), ['claude', 'codex', 'codex']);
+  assert.equal(runs[1].session_id, runs[2].session_id);
+  assert.notEqual(runs[0].session_id, runs[1].session_id);
+});
+
+test('paired autopilot waits for both accounts and blocks a failed review', async () => {
+  const f = fixture(['[error-codex] Review must pass']);
+  addProject(f, { provider: 'both', leadProvider: 'claude' });
+  f.inst.runner.usageFor('codex').setWeeklyCapHit(true);
+  start(f);
+  await until(() => f.inst.autopilot.status.mode === 'waiting', 5000, 'paired budget wait');
+  assert.equal(f.db.sql.prepare("SELECT COUNT(*) AS n FROM runs WHERE kind = 'task'").get()!.n, 0);
+  assert.equal(lanes(f.boardFile)['This week'].length, 1);
+  f.inst.runner.usageFor('codex').setWeeklyCapHit(false);
+  f.inst.autopilot.wake();
+  await until(() => lanes(f.boardFile).Blocked.length === 1, 15000, 'failed review blocked');
+  stop(f);
+  assert.equal(lanes(f.boardFile).Testing.length, 0);
+  assert.match(readFileSync(f.boardFile, 'utf8'), /Review by codex: Task failed/);
+});
+
+test('Codex prompt API preserves follow-up sessions and filters provider histories', async () => {
+  const f = fixture([]);
+  const p = addProject(f);
+  const request = { prompt: 'Hello', dial: 0.5, provider: 'codex', projectId: p.id };
+  assert.equal((await apiPost(f, '/prompt', { ...request, provider: 'unknown' })).status, 400);
+  const sent = await apiPost(f, '/prompt', request);
+  assert.equal(sent.status, 200);
+  const first = await sent.json() as any;
+  await until(() => f.db.sql.prepare('SELECT status FROM runs WHERE id = ?').get(first.runId)?.status === 'done', 5000, 'Codex prompt completion');
+  const detail = await apiGet(f, `/runs/${first.runId}`);
+  assert.equal(detail.provider, 'codex');
+  assert.equal(detail.actualWindow, null);
+  assert.equal(detail.tokens.output, 50);
+  assert.equal((await apiPost(f, '/prompt', { ...request, provider: 'claude', resumeRunId: first.runId })).status, 400);
+  assert.equal((await apiPost(f, '/prompt', { ...request, projectId: null, resumeRunId: first.runId })).status, 400);
+  const continued = await apiPost(f, '/prompt', { prompt: 'Continue', dial: 0.5, projectId: p.id, resumeRunId: first.runId });
+  assert.equal(continued.status, 200);
+  const next = await continued.json() as any;
+  await until(() => f.db.sql.prepare('SELECT status FROM runs WHERE id = ?').get(next.runId)?.status === 'done', 5000, 'follow-up completion');
+  const sessions = f.db.sql.prepare('SELECT session_id FROM runs WHERE id IN (?, ?) ORDER BY id').all(first.runId, next.runId) as { session_id: string }[];
+  assert.ok(sessions[0].session_id);
+  assert.equal(sessions[0].session_id, sessions[1].session_id);
+  assert.equal((await apiGet(f, '/runs?provider=codex')).length, 2);
+  assert.equal((await apiGet(f, '/runs?provider=claude')).length, 0);
+  assert.equal((await apiGet(f, '/state')).providerUsage.codex.window.usedPct, 12);
+});
 
 test('happy path: This week → Doing → Testing with a note, a task branch and no push', async () => {
   const f = fixture(['Add feature A', 'Add feature B']);

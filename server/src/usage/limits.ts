@@ -1,5 +1,5 @@
 import type { Db } from '../db.ts';
-import type { UsageState, WindowState } from '../../../shared/types.ts';
+import type { Provider, UsageState, WindowState } from '../../../shared/types.ts';
 import type { RateInfo } from '../claude/types.ts';
 
 export const WINDOW_MS = 5 * 3600_000;
@@ -104,12 +104,14 @@ export class UsageTracker {
   /** Non-null while runs bill an API key: usage is then exact spend against these budgets. */
   private budget: () => ApiBudget | null;
   private spend: SpendSource | null;
+  readonly provider: Provider;
 
-  constructor(db: Db, now: () => number = Date.now, budget: () => ApiBudget | null = () => null, spend: SpendSource | null = null) {
+  constructor(db: Db, now: () => number = Date.now, budget: () => ApiBudget | null = () => null, spend: SpendSource | null = null, provider: Provider = 'claude') {
     this.db = db;
     this.now = now;
     this.budget = budget;
     this.spend = spend;
+    this.provider = provider;
   }
 
   /** The machine's spend, when its transcripts can be read. */
@@ -127,7 +129,7 @@ export class UsageTracker {
   }
 
   private load(): Meta {
-    const m = this.db.getMeta<Meta | null>('usage', null);
+    const m = this.db.getMeta<Meta | null>(this.provider === 'claude' ? 'usage' : 'usage:codex', null);
     if (!m) return fresh();
     if (m.v !== VERSION) {
       // Ratios learned before v3 blamed the user's own Claude Code sessions on Clauto's runs; start over.
@@ -138,7 +140,7 @@ export class UsageTracker {
   }
 
   private save(m: Meta) {
-    this.db.setMeta('usage', m);
+    this.db.setMeta(this.provider === 'claude' ? 'usage' : 'usage:codex', m);
   }
 
   /**
@@ -420,9 +422,9 @@ export class UsageTracker {
   private snapshot(s: UsageState) {
     this.db.sql
       .prepare(
-        'INSERT INTO usage_snapshots (ts, window_pct, window_resets, week_pct, week_resets, source) VALUES (?, ?, ?, ?, ?, ?)',
+        'INSERT INTO usage_snapshots (ts, window_pct, window_resets, week_pct, week_resets, source, provider) VALUES (?, ?, ?, ?, ?, ?, ?)',
       )
-      .run(this.now(), s.window.usedPct, s.window.resetsAt, s.week.usedPct, s.week.resetsAt, s.source);
+      .run(this.now(), s.window.usedPct, s.window.resetsAt, s.week.usedPct, s.week.resetsAt, s.source, this.provider);
   }
 }
 

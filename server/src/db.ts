@@ -72,9 +72,19 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE board_events ADD COLUMN model TEXT;
    ALTER TABLE board_events ADD COLUMN effort TEXT;
    ALTER TABLE board_events ADD COLUMN split TEXT;`,
+  `ALTER TABLE runs ADD COLUMN provider TEXT NOT NULL DEFAULT 'claude';
+   ALTER TABLE tasks ADD COLUMN provider TEXT NOT NULL DEFAULT 'claude';
+   ALTER TABLE tasks ADD COLUMN workflow TEXT NOT NULL DEFAULT 'claude';
+   ALTER TABLE tasks ADD COLUMN review_session_id TEXT;
+   ALTER TABLE tasks ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE usage_snapshots ADD COLUMN provider TEXT NOT NULL DEFAULT 'claude';
+   CREATE INDEX runs_provider ON runs(provider, started_at);
+   CREATE INDEX usage_provider ON usage_snapshots(provider, ts);`,
 ];
 
 export const DEFAULT_SETTINGS: Settings = {
+  defaultProvider: 'claude',
+  codexModel: 'default',
   billing: 'subscription',
   apiWindowUsd: 5,
   apiWeekUsd: 40,
@@ -104,6 +114,8 @@ export const DEFAULT_SETTINGS: Settings = {
 };
 
 export const DEFAULT_PROJECT: ProjectConfig = {
+  provider: 'claude',
+  leadProvider: 'claude',
   name: '',
   dir: '',
   kanbanPath: '',

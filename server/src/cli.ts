@@ -129,8 +129,10 @@ async function main() {
       const s = (await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()) as AppState;
       console.log(`Clauto on http://localhost:${port}`);
       console.log(`autopilot: ${s.autopilot.mode} (${s.autopilot.reason})`);
-      const u = s.usage;
-      if (u.source !== 'none') console.log(`usage: 5h ${u.window.usedPct ?? '?'}%  week ${u.week.usedPct ?? '?'}%  (${u.source})`);
+      for (const provider of ['claude', 'codex'] as const) {
+        const u = s.providerUsage?.[provider] ?? (provider === 'claude' ? s.usage : null);
+        if (u) console.log(`${provider}: window ${u.window.usedPct ?? '?'}%  week ${u.week.usedPct ?? '?'}%  (${u.source})`);
+      }
       break;
     }
     case 'help':

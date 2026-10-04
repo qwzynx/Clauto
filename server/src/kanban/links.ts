@@ -59,6 +59,13 @@ export function vaultRoot(boardFile: string): string {
  * board. Nothing that holds `cwd` is ever denied, or the AI couldn't work there at all.
  */
 export function vaultDenyRules(kanbanPaths: string[], cwd: string): string[] {
+  return vaultDenyPaths(kanbanPaths, cwd).flatMap((p) => {
+    const r = ruleRoot(p);
+    return [`Read(${r})`, `Read(${r}/**)`, `Edit(${r})`, `Edit(${r}/**)`];
+  });
+}
+
+export function vaultDenyPaths(kanbanPaths: string[], cwd: string): string[] {
   const dir = canonical(cwd);
   const paths = new Set<string>();
   for (const k of kanbanPaths) {
@@ -74,12 +81,7 @@ export function vaultDenyRules(kanbanPaths: string[], cwd: string): string[] {
       at = up;
     }
   }
-  return [...paths]
-    .filter((p) => !holds(p, dir))
-    .flatMap((p) => {
-      const r = ruleRoot(p);
-      return [`Read(${r})`, `Read(${r}/**)`, `Edit(${r})`, `Edit(${r}/**)`];
-    });
+  return [...paths].filter((p) => !holds(p, dir));
 }
 
 /** Read the notes a card links to. Links that don't resolve to a note inside the vault are skipped. */

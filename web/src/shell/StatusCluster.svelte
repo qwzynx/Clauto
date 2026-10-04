@@ -14,17 +14,19 @@
 
   const ap = $derived(autopilotView());
   const g = $derived(gauges());
+  const codex = $derived(gauges('codex'));
+  const accounts = $derived(g && codex ? [{ ...g.window, short: 'Claude' }, { ...codex.window, short: 'Codex' }] : []);
   const stale = $derived(app.link !== 'live');
   const linkText = $derived(app.link === 'reconnecting' ? 'Reconnecting…' : 'Offline');
 
   const aria = $derived(
     ap && g
-      ? `Autopilot ${ap.headline.toLowerCase()}${ap.time ? `, ${ap.time}` : ''}. ${g.window.label} ${pct(g.window.value)}, ${g.week.label.toLowerCase()} ${pct(g.week.value)}. Open status`
+      ? `Autopilot ${ap.headline.toLowerCase()}${ap.time ? `, ${ap.time}` : ''}. Claude ${pct(g.window.value)}, Codex ${pct(codex?.window.value)}. Open status`
       : 'Loading status',
   );
   const tip = $derived(
     g
-      ? `${g.window.summary}. ${g.week.summary}.${stale ? ` Updated ${ago(app.lastMessageAt, app.now)}.` : ''}`
+      ? `Claude: ${g.window.summary}. Codex: ${codex?.window.summary ?? 'unknown'}.${stale ? ` Updated ${ago(app.lastMessageAt, app.now)}.` : ''}`
       : '',
   );
 </script>
@@ -55,12 +57,11 @@
     </span>
     {#if compact}
       <span class="cg">
-        <Gauge size="xs" value={g.window.value} limit={g.window.limit} label={g.window.label} />
-        <span class="cp tabular" class:over={isOver(g.window)}>{pct(g.window.value)}</span>
+        <span class="cp tabular">C {pct(g.window.value)} · CX {pct(codex?.window.value)}</span>
       </span>
     {:else}
       <span class="sep" aria-hidden="true"></span>
-      {#each [g.window, g.week] as m (m.short)}
+      {#each accounts as m (m.short)}
         <span class="m" aria-hidden="true">
           <span class="ml tabular" class:over={isOver(m)}>{m.short} {pct(m.value)}</span>
           <span class="mb"><Meter size="xs" value={m.value} limit={m.limit} label={m.label} /></span>
@@ -135,8 +136,7 @@
     font-weight: 600;
     color: var(--ink-2);
   }
-  .ml.over,
-  .cp.over {
+  .ml.over {
     color: var(--critical-ink);
   }
   .mb {

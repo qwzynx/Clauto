@@ -1,6 +1,7 @@
-import { AUTOPILOT_EFFORTS, type AutopilotEffort, type AutopilotStatus, type Choice, type Project } from '../../../shared/types.ts';
+import { AUTOPILOT_EFFORTS, PROVIDER_NAMES, type AutopilotEffort, type AutopilotStatus, type Choice, type Project, type Provider } from '../../../shared/types.ts';
 import type { Ctx, Outcome, TaskRow } from './task.ts';
-import { TaskRunner, taskPrompt, fmtPct } from './task.ts';
+import { TaskRunner, taskPrompt, taskProvider, fmtPct } from './task.ts';
+import { projectProvider, providerSettings, otherProvider, unknownEstimate } from '../providers.ts';
 import { IdeaKeeper, IDEA_LANE } from './ideas.ts';
 import { inActiveHours, nextActiveStart, nextMidnight } from './hours.ts';
 import { WEEKDAYS, weekCapToday, weekdayIndex } from '../../../shared/limits.ts';
@@ -48,7 +49,7 @@ export class Autopilot {
   private abort: AbortController | null = null;
   private checking = false;
   /** Waiting on a known reset time, so the return is announced once. */
-  private awaitingReset = false;
+  private awaitingReset = new Set<Provider>();
   /** Project problems already notified about, so each is announced once. */
   private warned = new Set<string>();
   /** Projects whose finished work is being merged and pushed; autopilot leaves them alone meanwhile. */
@@ -89,8 +90,10 @@ export class Autopilot {
     this.pauseAfter = false;
     this.setPaused(false);
     // Starting again is a good moment to see whether Claude is back.
-    const down = this.down();
-    if (down) this.c.db.setMeta('providerDown', { ...down, nextCheckAt: Date.now() });
+    for (const provider of ['claude', 'codex'] as const) {
+      const down = this.down(provider);
+      if (down) this.c.db.setMeta(provider === 'claude' ? 'providerDown' : 'providerDown:codex', { ...down, nextCheckAt: Date.now() });
+    }
     this.c.db.setMeta('autopilotEnabled', true);
     this.set({ enabled: true, mode: this.busy ? 'working' : 'idle', reason: this.busy ? this.status.reason : 'starting' });
     // A paused run that is still winding down wakes autopilot itself when it ends.
@@ -229,12 +232,13 @@ export class Autopilot {
     const pending = this.tasks.pending();
     if (pending) {
       if (this.held.has(pending.project_id)) return this.sleepUntil(Date.now() + 5000, 'waiting for a merge to finish');
-      let gate = this.gate(0);
+      const provider = taskProvider(pending);
+      let gate = this.gate(0, provider);
       if (!gate) {
-        await this.checkUsage();
+        await this.checkUsage(provider);
         // Paused or stopped while the limits were being read.
         if (!this.status.enabled) return this.rest();
-        gate = this.gate(0);
+        gate = this.gate(0, provider);
       }
       if (gate) return this.sleepUntil(gate.until, gate.reason);
       return this.runExclusive(() => this.tasks.resume(pending, this.abort!.signal), pending);
@@ -270,7 +274,8 @@ export class Autopilot {
       }
       for (const k of [...this.warned]) if (k.startsWith(`${p.id}:`)) this.warned.delete(k);
 
-      const preGate = this.gate(0);
+      const provider = projectProvider(p);
+      const preGate = this.gate(0, provider) ?? (p.provider === 'both' ? this.gate(0, otherProvider(provider)) : null);
       if (preGate) {
         reasons.push(`${p.name}: ${preGate.reason}`);
         earliest = Math.min(earliest, preGate.until);
@@ -287,19 +292,20 @@ export class Autopilot {
       if (!card) continue;
 
       const prev = this.tasks.latestForCard(p.id, card.id);
-      if (prev && ['picked', 'running', 'verifying', 'committing'].includes(prev.state)) continue;
+      if (prev && ['picked', 'running', 'reviewing', 'verifying', 'committing'].includes(prev.state)) continue;
 
-      const { prompt, tag } = taskPrompt(card, this.c.settings().ladder, file);
+      const { prompt, tag } = taskPrompt(card, providerSettings(settings, provider).ladder, file);
       const choice = this.choiceFor(p, prompt, tag);
-      const est = this.c.estimator.estimate(features(prompt, choice, 'task', p.id), choice.model);
+      const est = provider === 'codex' ? unknownEstimate() : this.c.estimator.estimate(features(prompt, choice, 'task', p.id), choice.model);
       // About to start work: first make sure the limits are current (this also confirms a reset that just passed).
-      if (!checked) {
+      if (!checked || provider === 'codex' || p.provider === 'both') {
         checked = true;
-        await this.checkUsage();
+        await this.checkUsage(provider);
+        if (p.provider === 'both') await this.checkUsage(otherProvider(provider));
         if (!this.status.enabled) return this.rest();
         if (this.held.has(p.id)) continue;
       }
-      const gate = this.gate(est.window?.hi ?? 0);
+      const gate = this.gate(est.window?.hi ?? 0, provider) ?? (p.provider === 'both' ? this.gate(0, otherProvider(provider)) : null);
       if (gate) {
         reasons.push(`${p.name}: ${gate.reason}`);
         earliest = Math.min(earliest, gate.until);
@@ -314,11 +320,11 @@ export class Autopilot {
           const outcome = await this.ideas.fill(p, file, this.abort!.signal);
           if (outcome === 'finished' || outcome === 'blocked') this.ideasTried.add(p.id);
           return outcome;
-        });
+        }, undefined, provider);
       }
       this.ideasTried.delete(p.id);
       this.set({ current: { taskId: 0, projectId: p.id, title: card.title, step: 'starting', startedAt: Date.now() } });
-      return this.runExclusive(() => this.tasks.start(p, file, card, choice, est, this.abort!.signal));
+      return this.runExclusive(() => this.tasks.start(p, file, card, choice, est, this.abort!.signal), undefined, provider);
     }
 
     // Held back by a limit (budget, cap, reset) rather than simply having nothing to do.
@@ -359,11 +365,12 @@ export class Autopilot {
    * its effort always runs as written.
    */
   choiceFor(p: Project, prompt: string, tag: Tag | null): Choice {
-    const settings = this.c.settings();
+    const provider = projectProvider(p);
+    const settings = providerSettings(this.c.settings(), provider);
     const auto = isAuto(p.dial);
     const cx = cardComplexity(prompt);
     const manual = tag ? tagOverride(settings.ladder, tag, p.dial, cx, auto) : { model: p.model || undefined, effort: p.effort };
-    const base = choose(settings, p.dial, prompt, manual, auto, cx);
+    const base = { ...choose(settings, p.dial, prompt, manual, auto, cx), provider };
     const effort = this.status.effort;
     if (effort === 'auto' || tag?.effort) return base;
     const down = LEAN[effort] < 1;
@@ -379,65 +386,68 @@ export class Autopilot {
    * Budget checks. Returns why and until when to wait, or null
    * if a run needing `needPct` of the window may start now.
    */
-  gate(needPct: number): { reason: string; until: number } | null {
+  gate(needPct: number, provider: Provider = 'claude'): { reason: string; until: number } | null {
     const s = this.c.settings();
-    let st = this.c.usage.state();
+    const name = PROVIDER_NAMES[provider];
+    const usage = this.c.runner.usageFor(provider);
+    let st = usage.state();
     const now = Date.now();
     const soon = (t: number | null) => t ?? now + s.probeIntervalMin * 60_000;
 
     if (st.weeklyCapHit && s.resumeOnWeeklyReset && (st.week.usedPct ?? 0) < s.weeklyCapPct) {
-      this.c.usage.setWeeklyCapHit(false);
-      st = this.c.usage.state();
+      usage.setWeeklyCapHit(false);
+      st = usage.state();
     }
     const capped = (): { reason: string; until: number } => {
       // With auto-resume, sleep until the remembered weekly reset; otherwise the user has to change the limits.
       if (s.resumeOnWeeklyReset && st.week.resetsAt) {
-        this.awaitingReset = true;
-        return { reason: `weekly cap of ${s.weeklyCapPct}% reached — resumes after the weekly reset ${fmtWhen(st.week.resetsAt)}`, until: st.week.resetsAt };
+        this.awaitingReset.add(provider);
+        return { reason: `${name} weekly cap of ${s.weeklyCapPct}% reached — resumes after the weekly reset ${fmtWhen(st.week.resetsAt)}`, until: st.week.resetsAt };
       }
-      return { reason: `weekly cap of ${s.weeklyCapPct}% reached — change the limits to continue`, until: now + 3600_000 };
+      return { reason: `${name} weekly cap of ${s.weeklyCapPct}% reached — change the limits to continue`, until: now + 3600_000 };
     };
     if (st.weeklyCapHit) return capped();
     if (st.week.usedPct !== null && st.week.usedPct >= s.weeklyCapPct) {
-      this.c.usage.setWeeklyCapHit(true);
+      usage.setWeeklyCapHit(true);
       const until = s.resumeOnWeeklyReset && st.week.resetsAt ? `the weekly reset ${fmtWhen(st.week.resetsAt)}` : 'you change the limits';
-      this.c.notifier.send('limits', 'Weekly cap reached', `Claude is at ${fmtPct(st.week.usedPct)} of the week. Autopilot stops until ${until}.`);
+      this.c.notifier.send('limits', 'Weekly cap reached', `${provider} is at ${fmtPct(st.week.usedPct)} of the week. Autopilot stops until ${until}.`);
       return capped();
     }
     // Planned by day, using up today's share of the cap is a pause that lifts on its own at midnight.
     const today = weekCapToday(s);
     if (today < s.weeklyCapPct && st.week.usedPct !== null && st.week.usedPct >= today) {
       const day = WEEKDAYS[weekdayIndex(new Date(now))];
-      return { reason: `today's share of the weekly cap used (${fmtPct(st.week.usedPct)} of the ${today}% planned through ${day}) — continues tomorrow`, until: nextMidnight() };
+      return { reason: `${name}: today's share of the weekly cap used (${fmtPct(st.week.usedPct)} of the ${today}% planned through ${day}) — continues tomorrow`, until: nextMidnight() };
     }
-    const down = this.down();
+    const down = this.down(provider);
     if (down) {
-      if (now >= down.nextCheckAt) void this.checkProvider();
+      if (now >= down.nextCheckAt) void this.checkProvider(provider);
       const next = down.nextCheckAt > now ? `next check ${fmtWhen(down.nextCheckAt)}` : 'checking now';
-      return { reason: `Claude is unavailable (${down.error.slice(0, 80)}) · ${next}`, until: down.nextCheckAt };
+      return { reason: `${provider} is unavailable (${down.error.slice(0, 80)}) · ${next}`, until: down.nextCheckAt };
     }
     if (st.rateLimitedUntil) {
-      this.awaitingReset = true;
-      return { reason: `Claude usage limit hit, resets ${fmtWhen(st.rateLimitedUntil)}`, until: st.rateLimitedUntil };
+      this.awaitingReset.add(provider);
+      return { reason: `${provider} usage limit hit, resets ${fmtWhen(st.rateLimitedUntil)}`, until: st.rateLimitedUntil };
     }
-    const hitAt = this.c.db.getMeta<number | null>('limitHitUnknown', null);
+    const limitKey = provider === 'claude' ? 'limitHitUnknown' : 'limitHitUnknown:codex';
+    const hitAt = this.c.db.getMeta<number | null>(limitKey, null);
     if (hitAt) {
       // Claude didn't say when the limit resets. A 5-hour window ends at most 5 hours after the hit, so check then
       // (Claude's usage report, when readable, lifts the wait sooner).
       const at = hitAt + WINDOW_MS;
       if (now < at) {
-        this.awaitingReset = true;
-        return { reason: `Claude usage limit hit, checking again ${fmtWhen(at)}`, until: at };
+        this.awaitingReset.add(provider);
+        return { reason: `${provider} usage limit hit, checking again ${fmtWhen(at)}`, until: at };
       }
-      this.c.db.setMeta('limitHitUnknown', null);
+      this.c.db.setMeta(limitKey, null);
     }
-    if (this.awaitingReset) {
-      this.awaitingReset = false;
-      this.c.notifier.send('limits', 'Usage limit reset', 'Claude is available again. Autopilot continues.');
+    if (this.awaitingReset.has(provider)) {
+      this.awaitingReset.delete(provider);
+      this.c.notifier.send('limits', 'Usage limit reset', `${provider} is available again. Autopilot continues.`);
     }
     const used = st.window.usedPct ?? 0;
     if (used >= s.windowBudgetPct) {
-      return { reason: `5-hour budget used (${fmtPct(used)} of ${s.windowBudgetPct}%)`, until: soon(st.window.resetsAt) };
+      return { reason: `${name} ${provider === 'claude' ? '5-hour' : 'window'} budget used (${fmtPct(used)} of ${s.windowBudgetPct}%)`, until: soon(st.window.resetsAt) };
     }
     // Would this task overshoot the budget? In a fresh window run anyway, or nothing big would ever run.
     if (used > 5 && used + needPct > s.windowBudgetPct) {
@@ -450,7 +460,17 @@ export class Autopilot {
    * Read the limits from Claude's usage report. Costs no usage, so it runs every few minutes regardless.
    * False when it can't be read (no Claude login on this machine, or API billing).
    */
-  async syncUsage(): Promise<boolean> {
+  async syncUsage(provider: Provider = 'claude'): Promise<boolean> {
+    if (provider === 'codex') {
+      const usage = this.c.runner.usageFor(provider);
+      const before = usage.state();
+      const ok = await this.c.runner.syncCodexUsage();
+      if (!ok) return false;
+      this.c.db.setMeta('limitHitUnknown:codex', null);
+      const after = usage.state();
+      if (this.status.enabled && !this.busy && (before.rateLimitedUntil !== after.rateLimitedUntil || before.window.usedPct !== after.window.usedPct || before.week.usedPct !== after.week.usedPct)) this.wake(1000);
+      return true;
+    }
     if (this.c.settings().billing === 'api') return false;
     // The transcripts are read up to the same moment, so the reading is compared with everything spent before it.
     const [rate] = await Promise.all([fetchClaudeUsage(), this.c.usage.refreshSpend()]);
@@ -468,10 +488,11 @@ export class Autopilot {
    * Right before work starts: current limits from Claude's usage report, or, when that can't be read,
    * from the cheapest possible prompt, but only if the numbers are stale (a run just now reported them).
    */
-  private async checkUsage() {
+  private async checkUsage(provider: Provider = 'claude') {
     this.busy = true;
     try {
-      if (await this.syncUsage()) return;
+      if (await this.syncUsage(provider)) return;
+      if (provider === 'codex') return;
       if (this.c.settings().billing === 'api') return;
       const st = this.c.usage.state();
       if (st.updatedAt && Date.now() - st.updatedAt < USAGE_FRESH_MS) return;
@@ -484,25 +505,34 @@ export class Autopilot {
     }
   }
 
-  private down(): ProviderDown | null {
-    return this.c.db.getMeta<ProviderDown | null>('providerDown', null);
+  private down(provider: Provider = 'claude'): ProviderDown | null {
+    return this.c.db.getMeta<ProviderDown | null>(provider === 'claude' ? 'providerDown' : 'providerDown:codex', null);
   }
 
   /** Remember that Claude is unreachable and when to check again, backing off each time it still is. */
-  private markDown(error: string | null) {
-    const prev = this.down();
+  private markDown(error: string | null, provider: Provider = 'claude') {
+    const prev = this.down(provider);
     const checks = prev ? prev.checks + 1 : 0;
     const wait = Math.min(OUTAGE_FIRST_CHECK_MS * 2 ** checks, this.c.settings().probeIntervalMin * 60_000);
     const now = Date.now();
     const text = (error ?? 'no response').replace(/\s+/g, ' ').trim();
-    this.c.db.setMeta('providerDown', { since: prev?.since ?? now, error: text, checks, nextCheckAt: now + wait });
-    if (!prev) this.c.notifier.send('errors', 'Claude is unavailable', `Autopilot pauses without blocking cards and checks again every few minutes. ${text}`);
+    this.c.db.setMeta(provider === 'claude' ? 'providerDown' : 'providerDown:codex', { since: prev?.since ?? now, error: text, checks, nextCheckAt: now + wait });
+    if (!prev) this.c.notifier.send('errors', `${provider} is unavailable`, `Autopilot pauses without blocking cards and checks again every few minutes. ${text}`);
   }
 
   /** Cheapest possible run, only to learn whether Claude answers again after an outage. */
-  private async checkProvider() {
+  private async checkProvider(provider: Provider = 'claude') {
     if (this.checking || this.busy) return;
     this.checking = true;
+    if (provider === 'codex') {
+      try {
+        if (await this.syncUsage(provider)) {
+          this.c.db.setMeta('providerDown:codex', null);
+          this.wake(1000);
+        } else this.markDown(this.c.runner.providerErrors.codex, provider);
+      } finally { this.checking = false; }
+      return;
+    }
     let r;
     try {
       r = await this.probeRun();
@@ -534,16 +564,17 @@ export class Autopilot {
     });
   }
 
-  private async runExclusive(fn: () => Promise<Outcome>, resumed?: TaskRow) {
+  private async runExclusive(fn: () => Promise<Outcome>, resumed?: TaskRow, provider: Provider = 'claude') {
     this.busy = true;
     this.abort = new AbortController();
     if (resumed) this.c.notifier.send('info', 'Resuming task', resumed.title);
     try {
       const outcome = await fn();
       const waiting = this.tasks.pending();
-      if (outcome === 'unavailable') this.markDown(waiting ? this.tasks.unavailableError : this.ideas.unavailableError);
+      provider = waiting ? taskProvider(waiting) : provider;
+      if (outcome === 'unavailable') this.markDown(waiting ? this.tasks.unavailableError : this.ideas.unavailableError, provider);
       if (outcome === 'rate-limited') {
-        if (!this.c.usage.state().rateLimitedUntil) this.c.db.setMeta('limitHitUnknown', Date.now());
+        if (!this.c.runner.usageFor(provider).state().rateLimitedUntil) this.c.db.setMeta(provider === 'claude' ? 'limitHitUnknown' : 'limitHitUnknown:codex', Date.now());
         if (waiting) this.c.notifier.send('limits', 'Usage limit hit', 'Autopilot will continue this task after the limit resets.');
       }
     } catch (e) {

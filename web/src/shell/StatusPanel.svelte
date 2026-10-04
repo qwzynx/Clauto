@@ -10,13 +10,15 @@
   import { tooltip } from '../lib/tooltip.ts';
   import { shell } from '../lib/commands.svelte.ts';
   import { autopilotView, gauges, isOver } from './status.svelte.ts';
+  import type { Provider } from '../../../shared/types.ts';
 
   // The remote control: autopilot headline, reason and current task, Start / Pause / Stop now, effort, both gauges.
   // Shown in the status popover (≥768) and the status sheet (phone).
   let { onclose }: { onclose: () => void } = $props();
 
   const ap = $derived(autopilotView());
-  const g = $derived(gauges());
+  let provider = $state<Provider>('claude');
+  const g = $derived(gauges(provider));
   const s = $derived(app.state);
   const offline = $derived(app.link !== 'live');
   const current = $derived(s?.autopilot.current && s.autopilot.current.taskId ? s.autopilot.current : null);
@@ -24,15 +26,15 @@
   const enabledCount = $derived(s?.projects.filter((p) => p.enabled).length ?? 0);
   const canStop = $derived(ap?.stoppable === true);
   const busy = $derived(pending.autopilot !== null);
-  const isApi = $derived(s?.settings.billing === 'api');
+  const isApi = $derived(s?.providerUsage[provider].source === 'api');
   const source = $derived(
     !s
       ? ''
-      : s.usage.source === 'api'
+      : s.providerUsage[provider].source === 'api'
         ? 'API budgets'
-        : s.usage.source === 'server'
-          ? `Live · updated ${ago(s.usage.updatedAt, app.now)}`
-          : s.usage.source === 'local'
+        : s.providerUsage[provider].source === 'server'
+          ? `Live · updated ${ago(s.providerUsage[provider].updatedAt, app.now)}`
+          : s.providerUsage[provider].source === 'local'
             ? 'Estimated from Clauto runs'
             : 'No usage data yet',
   );
@@ -144,10 +146,10 @@
   {#if g}
     <section class="gauges" aria-label="Usage">
       <div class="g-head">
-        <span class="t-label">Usage</span>
+        <select class="input" aria-label="Usage provider" bind:value={provider}><option value="claude">Claude usage</option><option value="codex">Codex usage</option></select>
         <span class="g-src">{source}</span>
         {#if !isApi}
-          <button class="btn btn-ghost btn-icon btn-xs" type="button" onclick={() => refreshUsage()} aria-label="Refresh usage" aria-busy={pending.usage} disabled={offline || pending.usage} use:tooltip={'Refresh usage'}>
+          <button class="btn btn-ghost btn-icon btn-xs" type="button" onclick={() => refreshUsage(provider)} aria-label="Refresh usage" aria-busy={pending.usage} disabled={offline || pending.usage} use:tooltip={'Refresh usage'}>
             <Icon name="refresh" size={14} class={pending.usage ? 'spin' : ''} />
           </button>
         {/if}

@@ -25,6 +25,8 @@
   let { id }: { id: number | null } = $props();
 
   const blank: ProjectConfig = {
+    provider: 'claude',
+    leadProvider: 'claude',
     name: '',
     dir: '',
     kanbanPath: '',
@@ -223,7 +225,7 @@
     ['xhigh', 'XHigh'],
     ['max', 'Max'],
   ] as const satisfies readonly (readonly [Effort, string])[];
-  const modelOptions = $derived([...new Set([...(app.state?.settings.ladder.map((r) => r.model) ?? []), ...models])]);
+  const modelOptions = $derived(form.provider === 'codex' || (form.provider === 'both' && form.leadProvider === 'codex') ? [app.state?.settings.codexModel ?? 'default'] : [...new Set([...(app.state?.settings.ladder.map((r) => r.model) ?? []), ...models])]);
   const lockedTools = $derived(form.testCommand.trim() ? [...defaults, `Bash(${form.testCommand.trim()}:*)`] : defaults);
   const suggestions = ['Bash(npm run lint:*)', 'Bash(npm run build:*)', 'Bash(npm install:*)', 'Bash(pnpm *)', 'Bash(cargo build:*)', 'Bash(cargo test:*)', 'Bash(python -m pytest:*)', 'Bash(make:*)', 'WebFetch', 'WebSearch'];
   const heading = $derived(id === null ? 'New project' : project?.name || form.name.trim() || 'Project');
@@ -301,6 +303,22 @@
 
       <Panel labelledby="s-model">
         <PanelHeader title="Model & effort" id="s-model" />
+        <div class="fields">
+          <Field label="Autopilot provider" for="f-provider">
+            <select id="f-provider" class="input" bind:value={form.provider} onchange={() => { form.model = undefined; form.effort = undefined; pinModel = false; }}>
+              <option value="claude">Claude</option><option value="codex">Codex (ChatGPT)</option><option value="both">Both · implement, then review</option>
+            </select>
+          </Field>
+          {#if form.provider === 'both'}
+            <Field label="Who implements first?" for="f-lead">
+              <select id="f-lead" class="input" bind:value={form.leadProvider} onchange={() => { form.model = undefined; form.effort = undefined; pinModel = false; }}>
+                <option value="claude">Claude implements → Codex reviews</option><option value="codex">Codex implements → Claude reviews</option>
+              </select>
+              <p class="hint">The second provider checks the card against the changes and fixes concrete issues. Tests run after review. Each provider uses its own account and budget.</p>
+            </Field>
+          {/if}
+          {#if form.provider !== 'claude'}<p class="hint">Codex uses your ChatGPT login and a workspace sandbox with network access off. Claude permission rules below apply to Claude only.</p>{/if}
+        </div>
         <div class="model">
           <div class="dial" class:dim={pinModel}>
             <UsageDial bind:value={form.dial} size={160} labels={{ balanced: 'Auto' }} caption={pinModel ? 'pinned' : form.dial < 0.34 ? 'leaner' : form.dial < 0.67 ? 'auto' : 'stronger'} sub="per card" />

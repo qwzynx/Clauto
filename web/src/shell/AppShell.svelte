@@ -55,8 +55,9 @@
   // ---- the window title carries the status (shows in a taskbar entry) --------
   $effect(() => {
     const ap = autopilotView();
-    const g = gauges();
-    document.title = ap && g ? `${ap.short} · 5h ${pct(g.window.value)} — Clauto` : 'Clauto';
+    const claude = gauges('claude');
+    const codex = gauges('codex');
+    document.title = ap && claude && codex ? `${ap.short} · Claude ${pct(claude.window.value)} · Codex ${pct(codex.window.value)} — Clauto` : 'Clauto';
   });
 
   $effect(trackSeen);

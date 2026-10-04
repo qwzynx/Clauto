@@ -3,7 +3,7 @@ import { app, ui } from '../lib/store.svelte.ts';
 import { countdown, countdownShort, elapsed, pct } from '../lib/format.ts';
 import { weekCapToday } from '../../../shared/limits.ts';
 import type { Tone } from '../ui/StatusDot.svelte';
-import type { AutopilotMode } from '../../../shared/types.ts';
+import type { AutopilotMode, Provider } from '../../../shared/types.ts';
 
 export interface AutopilotView {
   mode: AutopilotMode;
@@ -53,17 +53,18 @@ export interface GaugeView {
   summary: string;
 }
 
-export function gauges(): { window: GaugeView; week: GaugeView } | null {
+export function gauges(provider: Provider = 'claude'): { window: GaugeView; week: GaugeView } | null {
   const s = app.state;
   if (!s) return null;
-  const api = s.settings.billing === 'api';
+  const usage = s.providerUsage[provider];
+  const api = usage.source === 'api';
   const mk = (kind: 'window' | 'week'): GaugeView => {
-    const w = s.usage[kind];
+    const w = usage[kind];
     const limit = kind === 'window' ? s.settings.windowBudgetPct : weekCapToday(s.settings, new Date(app.now));
-    const label = kind === 'window' ? '5-hour window' : 'This week';
+    const label = kind === 'window' ? (provider === 'codex' ? 'Usage window' : '5-hour window') : 'This week';
     const what = kind === 'window' ? 'budget' : 'cap today';
     const reset = w.resetsAt ? ` · resets in ${countdownShort(w.resetsAt, app.now)}` : '';
-    const extra = api && s.usage.spentUsd ? ` ($${s.usage.spentUsd[kind].toFixed(2)})` : '';
+    const extra = api && usage.spentUsd ? ` ($${usage.spentUsd[kind].toFixed(2)})` : '';
     return {
       value: w.usedPct,
       limit,

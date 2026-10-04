@@ -2,10 +2,13 @@ import type { Db } from './db.ts';
 import type { Hub } from './hub.ts';
 import type { UsageTracker } from './usage/limits.ts';
 import type { Estimator, Features } from './usage/estimator.ts';
-import type { Choice, Estimate, RunSummary } from '../../shared/types.ts';
+import type { Choice, Estimate, Provider, RunSummary } from '../../shared/types.ts';
 import type { RunResult } from './claude/types.ts';
 import { runClaude } from './claude/claude.ts';
-import { vaultDenyRules } from './kanban/links.ts';
+import { vaultDenyRules, vaultDenyPaths } from './kanban/links.ts';
+import { runCodex } from './codex/codex.ts';
+import { fetchCodexUsage } from './codex/usage.ts';
+import { UsageTracker as Tracker } from './usage/limits.ts';
 import { apiKey } from './billing.ts';
 
 export interface ExecuteParams {
@@ -31,7 +34,7 @@ export interface ExecuteParams {
 export interface ExecuteResult {
   runId: number;
   result: RunResult;
-  actual: { window: number; week: number };
+  actual: { window: number | null; week: number | null };
 }
 
 /** Runs one CLI invocation end to end: DB row, live log, usage accounting. */
@@ -41,12 +44,33 @@ export class Runner {
   private usage: UsageTracker;
   private estimator: Estimator;
   private controllers = new Map<number, AbortController>();
+  private codexUsage: UsageTracker;
+  readonly providerErrors: Record<Provider, string | null> = { claude: null, codex: null };
+  private codexSync: Promise<boolean> | null = null;
 
   constructor(db: Db, hub: Hub, usage: UsageTracker, estimator: Estimator) {
     this.db = db;
     this.hub = hub;
     this.usage = usage;
     this.estimator = estimator;
+    this.codexUsage = new Tracker(db, Date.now, () => null, null, 'codex');
+  }
+
+  usageFor(provider: Provider = 'claude'): UsageTracker {
+    return provider === 'codex' ? this.codexUsage : this.usage;
+  }
+
+  syncCodexUsage(): Promise<boolean> {
+    if (this.codexSync) return this.codexSync;
+    this.codexSync = fetchCodexUsage().then(({ rate, error }) => {
+      this.providerErrors.codex = error;
+      if (rate) this.codexUsage.applyRate(rate);
+      return !!rate;
+    }).catch(() => {
+      this.providerErrors.codex = 'Codex usage is unavailable. Check your CLI installation and ChatGPT login.';
+      return false;
+    }).finally(() => { this.codexSync = null; });
+    return this.codexSync;
   }
 
   get activeCount() {
@@ -65,8 +89,8 @@ export class Runner {
     const c = p.choice;
     const res = this.db.sql
       .prepare(
-        `INSERT INTO runs (kind, project_id, task_id, model, effort, preset, prompt, appended, features, status, started_at, estimate)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
+        `INSERT INTO runs (kind, project_id, task_id, model, effort, preset, prompt, appended, features, status, started_at, estimate, provider)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
       )
       .run(
         p.kind,
@@ -80,6 +104,7 @@ export class Runner {
         p.features ? JSON.stringify(p.features) : null,
         Date.now(),
         p.estimate ? JSON.stringify(p.estimate) : null,
+        c.provider ?? 'claude',
       );
     const runId = Number(res.lastInsertRowid);
     return { runId, done: this.execute(runId, p) };
@@ -111,10 +136,12 @@ export class Runner {
 
     let result: RunResult;
     try {
-      const api = this.db.getSettings().billing === 'api';
+      const codex = p.choice.provider === 'codex';
+      const api = !codex && this.db.getSettings().billing === 'api';
       const key = api ? apiKey(this.db) : null;
       if (api && !key) throw new Error('API billing is on but no API key is set (Settings → Claude account)');
-      result = await runClaude({
+      const invoke = codex ? runCodex : runClaude;
+      result = await invoke({
         cwd: p.cwd,
         prompt: p.prompt,
         append: p.append || undefined,
@@ -132,6 +159,8 @@ export class Runner {
         jsonSchema: p.jsonSchema,
         resumeId: p.resumeId,
         apiKey: key,
+        readOnly: p.kind === 'ideas' || p.kind === 'probe' || !p.allowedTools?.some((t) => t === 'Edit' || t === 'Write'),
+        deniedPaths: vaultDenyPaths(this.db.listProjects().map((pr) => pr.kanbanPath).filter(Boolean), p.cwd),
         signal: controller.signal,
         onEvent: (e) => {
           if (e.kind === 'session') {
@@ -163,10 +192,12 @@ export class Runner {
       p.signal?.removeEventListener('abort', onOuterAbort);
     }
 
-    const actual = this.usage.recordRun(result.costUnits, result.rate);
+    const usage = this.usageFor(p.choice.provider);
+    const actual = p.choice.provider === 'codex' ? { window: null, week: null } : usage.recordRun(result.costUnits, result.rate);
+    if (p.choice.provider === 'codex' && !result.killed && !result.unavailable) await this.syncCodexUsage();
     if (result.rateLimited) {
-      if (result.rate) this.usage.applyRate({ ...result.rate, status: 'rejected' });
-      else this.usage.markRateLimited(null);
+      if (result.rate) usage.applyRate({ ...result.rate, status: 'rejected' });
+      else usage.markRateLimited(p.choice.provider === 'codex' ? usage.state().rateLimitedUntil ?? usage.state().window.resetsAt ?? Date.now() + 5 * 60_000 : null);
     }
     if (result.error) line(result.error, 'error');
     for (const d of result.denials) line(`permission denied: ${d}`, 'error');
@@ -184,7 +215,7 @@ export class Runner {
         result.text,
         result.structured ? JSON.stringify(result.structured) : null,
         JSON.stringify(result.tokens),
-        result.costUnits,
+        p.choice.provider === 'codex' ? null : result.costUnits,
         Object.keys(result.models).length ? JSON.stringify(result.models) : null,
         actual.window,
         actual.week,
@@ -207,6 +238,7 @@ export class Runner {
 
 export function toSummary(r: Record<string, any>): RunSummary {
   return {
+    provider: r.provider ?? 'claude',
     id: r.id,
     kind: r.kind,
     projectId: r.project_id,

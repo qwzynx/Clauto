@@ -1,16 +1,16 @@
 # Clauto
 
-Usage-aware prompting and an Obsidian Kanban autopilot for **Claude Code**.
+Usage-aware prompting and an Obsidian Kanban autopilot for **Claude Code and Codex (ChatGPT)**.
 
-1. **Prompt mode.** Type a prompt and see what it will cost before you send it, as a range (`~2–4% of 5h window`). A dial with Low / Balanced / Max picks the model and effort, or you choose them yourself. Your prompt is sent exactly as written. The only addition is a short "work economically" note on Low, appended after it. After each run, Clauto compares actual usage with the estimate and uses the difference to improve future estimates.
+1. **Prompt mode.** Choose Claude or Codex, then type a prompt. Claude shows an estimated usage range (`~2–4% of 5h window`); Codex records tokens and reads your ChatGPT quotas separately. A dial with Low / Balanced / Max picks the model and effort, or you choose them yourself. Your prompt is sent exactly as written. The only addition is a short "work economically" note on Low, appended after it. After each Claude run, Clauto compares actual usage with the estimate and uses the difference to improve future estimates.
 2. **Autopilot.** Clauto takes the top card of *This week* on each project's board and moves it **This week → Doing → Testing**, or to **Blocked** with the reason written on the card. It stays within a budget per 5-hour window and a weekly cap.
 
-Everything runs locally: one Node process, one SQLite file, and the `claude` CLI you already use. It works on Linux, macOS and Windows.
+Everything runs locally: one Node process, one SQLite file, and the `claude` and/or `codex` CLIs you already use. It works on Linux, macOS and Windows.
 
 ## Requirements
 
 - Node ≥ 24.12 (the TypeScript server runs directly with Node's type stripping, with no build step)
-- `claude` (Claude Code) on your `PATH`, already logged in
+- `claude` (Claude Code) and/or the current `codex` CLI on your `PATH`, already logged in
 - git, with your name and email set (`git config --global user.name "Your Name"` and `git config --global user.email you@example.com`), since autopilot commits as you
 
 Only git has to be there beforehand (`winget install Git.Git` on Windows, `xcode-select --install` on macOS, your package manager on Linux). If Node or Claude Code is missing, the installer offers to install it for you.
@@ -93,6 +93,20 @@ In **Projects → Add project**, set:
 - **Run command** and **app address** (optional): how to start the app, so you can try a card before merging it (see *Trying a card* below).
 
 Projects are an ordered list, and autopilot goes through them by priority (drag to reorder).
+
+## Claude, Codex, or both
+
+Choose **Claude** or **Codex (ChatGPT)** in the prompt composer. Follow-ups stay with the original provider and project. Each project's **Model & effort → Autopilot provider** selects Claude, Codex, or **Both**. Existing projects continue using Claude.
+
+In **Both** mode, choose either **Claude implements → Codex reviews** or **Codex implements → Claude reviews**. The reviewer sees the original card, linked notes, implementation summary and repository changes. It fixes concrete issues and checks missed requirements before Clauto runs the test command and commits. Runs are sequential on the same task branch. A paused or interrupted review resumes its own saved session, and both providers appear separately in Runs. Icebox ideas use the lead provider.
+
+For Codex, install with `npm install -g @openai/codex`, then run `codex login` and sign in with ChatGPT. **Settings → Account & billing** has the default prompt provider and Codex model. `default` uses the CLI's built-in model; you can enter a model available to your account. Codex's dial adjusts reasoning effort; Max maps to xhigh. `CLAUTO_CODEX_BIN` can override the executable path. Restart the service after installing a CLI so it sees the updated PATH.
+
+The Usage panel defaults to **both accounts**, with individual gauges and a dropdown to focus on either. The top bar, usage-history chart, run list and run detail also identify the provider. Window budgets and weekly caps apply separately to each account; paired cards wait for room on both. Codex quotas come from the official `codex app-server` `account/rateLimits/read` RPC, every five minutes and after runs, without sending a usage-check prompt. Unavailable readings show an explanation and the last successful reading's timestamp. Codex token counts are saved per run; dollar costs and per-run quota estimates remain unknown instead of borrowing Claude's estimates. Account percentages are never summed.
+
+Codex uses a controlled permission profile with project writes, read-only git metadata and no command network access. Idea runs are read-only. Configured vault paths are denied, as with Claude. This requires a current CLI with permission-profile support; older versions fail without falling back to unrestricted execution. Claude's tool allowlist and auto-permission toggle apply only to Claude. Codex does not load the user's config or exec-policy rules, and inherited OpenAI API keys are removed so ChatGPT login is used. Network-dependent setup commands may need to be run outside the Codex task first.
+
+Protocol references: [non-interactive Codex](https://learn.chatgpt.com/docs/non-interactive-mode), [account rate limits](https://learn.chatgpt.com/docs/app-server), and [permission profiles](https://learn.chatgpt.com/docs/permissions).
 
 ## How autopilot works
 

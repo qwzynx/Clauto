@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { AppState } from '../../../../shared/types.ts';
+  import { PROVIDER_NAMES, type AppState, type Provider } from '../../../../shared/types.ts';
   import { weekCapToday } from '../../../../shared/limits.ts';
   import Gauge from '../../ui/Gauge.svelte';
   import PanelHeader from '../../ui/PanelHeader.svelte';
@@ -13,8 +13,9 @@
   import { ago, countdown, clockTime } from '../../lib/format.ts';
   import { composerState } from '../composer/state.svelte.ts';
 
-  let { s }: { s: AppState } = $props();
-  const usage = $derived(s.usage);
+  let { s, provider = 'claude', compact = false }: { s: AppState; provider?: Provider; compact?: boolean } = $props();
+  const gaugeSize = $derived(!compact && media.lg ? 'lg' : 'md');
+  const usage = $derived(s.providerUsage[provider]);
   const settings = $derived(s.settings);
 
   const weekLimit = $derived(weekCapToday(settings, new Date(app.now)));
@@ -28,13 +29,13 @@
 </script>
 
 <div class="uz">
-  <PanelHeader title="Usage" eyebrow>
+  <PanelHeader title={PROVIDER_NAMES[provider]} eyebrow>
     {#snippet actions()}
       <div class="uz-tools">
         {#if usage.source === 'api'}
           <a href="#/settings/account" class="src link" use:tooltip={'Billed to an Anthropic API key; % of the spending budgets set in Settings'}>API key · budgets</a>
         {:else if usage.source === 'server'}
-          <span class="src" use:tooltip={'Percentages reported by Claude, updated every few minutes and after every run'}>
+          <span class="src" use:tooltip={'Account usage reported by the provider, including use outside Clauto'}>
             <StatusDot tone="good" size="sm" ping={usage.updatedAt} />
             <span class="tabular">{ago(usage.updatedAt, app.now)}</span>
           </span>
@@ -47,10 +48,10 @@
           <button
             type="button"
             class="btn btn-ghost btn-icon btn-sm"
-            aria-label="Refresh usage"
+            aria-label={`Refresh ${PROVIDER_NAMES[provider]} usage`}
             aria-busy={pending.usage || undefined}
-            use:tooltip={'Update usage from Claude'}
-            onclick={() => refreshUsage()}
+            use:tooltip={`Update usage from ${PROVIDER_NAMES[provider]}`}
+            onclick={() => refreshUsage(provider)}
           >
             {#if pending.usage}<Spinner size={16} />{:else}<Icon name="refresh" size={16} />{/if}
           </button>
@@ -58,26 +59,28 @@
       </div>
     {/snippet}
   </PanelHeader>
+  {#if s.providerErrors[provider]}<p class="usage-error" role="status">{s.providerErrors[provider]}</p>{/if}
+  {#if usage.source === 'none' && !s.providerErrors[provider]}<p class="usage-error">Usage not reported yet. Refresh to check this account.</p>{/if}
 
   <div class="uz-gauges">
     <div class="uz-g">
-      <div use:tooltip={'Autopilot budget per 5h window'}>
+      <div use:tooltip={provider === 'codex' ? 'Autopilot budget per Codex usage window' : 'Autopilot budget per 5h window'}>
         <Gauge
-          size={media.lg ? 'lg' : 'md'}
-          label="5-hour window"
+          size={gaugeSize}
+          label={provider === 'codex' ? 'Usage window' : '5-hour window'}
           value={usage.window.usedPct}
           limit={settings.windowBudgetPct}
           limitLabel="autopilot budget"
-          estimate={composerState.estimate}
+          estimate={provider === 'claude' ? composerState.estimate : null}
         />
       </div>
-      <div class="uz-name">5-hour window</div>
+      <div class="uz-name">{provider === 'codex' ? 'Usage window' : '5-hour window'}</div>
       {#if usage.spentUsd}<div class="uz-usd tabular">{usd(usage.spentUsd.window, settings.apiWindowUsd)}</div>{/if}
       <div class="uz-sub tabular" use:tooltip={usage.window.resetsAt ? clockTime(usage.window.resetsAt) : 'No active window'}>{windowReset}</div>
     </div>
     <div class="uz-g">
       <div use:tooltip={weekLimitLabel}>
-        <Gauge size={media.lg ? 'lg' : 'md'} label="This week" value={usage.week.usedPct} limit={weekLimit} limitLabel={weekLimitLabel.toLowerCase()} />
+        <Gauge size={gaugeSize} label="This week" value={usage.week.usedPct} limit={weekLimit} limitLabel={weekLimitLabel.toLowerCase()} />
       </div>
       <div class="uz-name">This week</div>
       {#if usage.spentUsd}<div class="uz-usd tabular">{usd(usage.spentUsd.week, settings.apiWeekUsd)}</div>{/if}
@@ -87,6 +90,7 @@
 </div>
 
 <style>
+  .usage-error { font-size: 12px; color: var(--ink-3); margin: 4px 0 10px; overflow-wrap: anywhere; }
   .uz {
     min-width: 0;
   }

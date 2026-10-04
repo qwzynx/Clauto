@@ -5,7 +5,7 @@
   import { countdown } from '../../lib/format.ts';
 
   // Rate limited (critical) or weekly cap reached (warning), across the top of the Now panel.
-  let { usage, settings }: { usage: UsageState; settings: Settings } = $props();
+  let { usage, settings, provider = 'Claude' }: { usage: UsageState; settings: Settings; provider?: string } = $props();
   const limited = $derived(!!usage.rateLimitedUntil);
   const capped = $derived(!limited && usage.weeklyCapHit);
 </script>
@@ -14,12 +14,13 @@
   <div class="lb rise" class:crit={limited} class:warn={capped} role="status" style="--rise: -8px">
     <span class="lb-icon"><Icon name={limited ? 'block' : 'alert'} size={16} /></span>
     <p class="lb-text">
+      {provider} ·
       {#if limited}
         Limit reached · resets in <span class="tabular strong">{countdown(usage.rateLimitedUntil, app.now)}</span>
       {:else if settings.resumeOnWeeklyReset && usage.week.resetsAt}
         Weekly cap reached · autopilot resumes in <span class="tabular strong">{countdown(usage.week.resetsAt, app.now)}</span>
       {:else}
-        Weekly cap reached. Autopilot is stopped until you <a href="#/settings/limits" class="link">change the limits</a>.
+        Weekly cap reached. Work using this account waits until you <a href="#/settings/limits" class="link">change the limits</a>.
       {/if}
     </p>
   </div>

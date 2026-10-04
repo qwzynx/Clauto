@@ -13,7 +13,9 @@ import type { PathGuard } from '../paths.ts';
 import { resolveBoardFile } from '../paths.ts';
 import { linkedNotes, notesSection } from '../kanban/links.ts';
 import { killTree } from '../platform.ts';
-import type { BoardEvent, CardView, Choice, Estimate, ModelShare, Project, Rung, Settings } from '../../../shared/types.ts';
+import type { BoardEvent, CardView, Choice, Estimate, ModelShare, Project, Provider, ProviderMode, Rung, Settings } from '../../../shared/types.ts';
+import { otherProvider, providerChoice } from '../providers.ts';
+import { weekCapToday } from '../../../shared/limits.ts';
 import * as g from './git.ts';
 
 export interface Ctx {
@@ -30,6 +32,10 @@ export interface Ctx {
 }
 
 export interface TaskRow {
+  provider: Provider;
+  workflow: ProviderMode;
+  review_session_id: string | null;
+  reviewed: number;
   id: number;
   project_id: number;
   card_id: string;
@@ -53,8 +59,12 @@ export interface TaskRow {
 }
 
 /** 'merged': the task branch was merged into the base branch from the review dialog; 'discarded': its work was thrown away there. */
-export type TaskState = 'picked' | 'running' | 'verifying' | 'committing' | 'testing' | 'done' | 'blocked' | 'abandoned' | 'merged' | 'discarded';
-export const ACTIVE_STATES: TaskState[] = ['picked', 'running', 'verifying', 'committing'];
+export type TaskState = 'picked' | 'running' | 'reviewing' | 'verifying' | 'committing' | 'testing' | 'done' | 'blocked' | 'abandoned' | 'merged' | 'discarded';
+export const ACTIVE_STATES: TaskState[] = ['picked', 'running', 'reviewing', 'verifying', 'committing'];
+
+export function taskProvider(t: TaskRow): Provider {
+  return t.state === 'reviewing' ? otherProvider(t.provider) : t.provider;
+}
 
 export const RESULT_SCHEMA = {
   type: 'object',
@@ -81,7 +91,7 @@ export const RESULT_SCHEMA = {
 };
 
 /** 'paused': the user paused autopilot mid-run; the task stays unfinished and continues on resume. */
-export type Outcome = 'finished' | 'blocked' | 'rate-limited' | 'unavailable' | 'paused';
+export type Outcome = 'finished' | 'blocked' | 'rate-limited' | 'unavailable' | 'paused' | 'budget-wait';
 
 export const DEFAULT_CLAUDE_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'TodoWrite', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(ls:*)'];
 
@@ -261,10 +271,10 @@ export class TaskRunner {
     const now = Date.now();
     const res = this.c.db.sql
       .prepare(
-        `INSERT INTO tasks (project_id, card_id, title, round, state, model, effort, estimate, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'picked', ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (project_id, card_id, title, round, state, model, effort, estimate, created_at, updated_at, provider, workflow)
+         VALUES (?, ?, ?, ?, 'picked', ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(p.id, card.id, card.title, (prev?.round ?? 0) + 1, choice.model, choice.effort, JSON.stringify(est), now, now);
+      .run(p.id, card.id, card.title, (prev?.round ?? 0) + 1, choice.model, choice.effort, JSON.stringify(est), now, now, choice.provider ?? 'claude', p.provider ?? 'claude');
     let task = this.get(Number(res.lastInsertRowid));
     this.onStep(task, 'preparing git branch');
 
@@ -306,6 +316,7 @@ export class TaskRunner {
       return 'blocked';
     }
     const choice: Choice = {
+      provider: task.provider,
       model: task.model ?? 'sonnet',
       effort: (task.effort as Choice['effort']) ?? 'medium',
       appendNote: '',
@@ -330,7 +341,7 @@ export class TaskRunner {
       }
     }
     if (task.state === 'committing') return this.finish(p, file, this.get(task.id), task.tests_passed === 1);
-    if (task.state === 'verifying') return this.work(task, p, file, choice, signal, { verifyOnly: true });
+    if (task.state === 'verifying' || task.state === 'reviewing') return this.work(task, p, file, choice, signal, { verifyOnly: true });
     return this.work(task, p, file, choice, signal, {
       prompt: 'Clauto was interrupted while you were working on this task. Check the current state of the repository and finish the task.',
     });
@@ -429,7 +440,7 @@ export class TaskRunner {
         if (r.unavailable) {
           // Not the task's fault: it stays unfinished, without using up an attempt, and resumes once Claude is back.
           this.unavailableError = r.error;
-          this.onStep(this.get(task.id), 'waiting for Claude to come back');
+          this.onStep(this.get(task.id), `waiting for ${choice.provider ?? 'claude'} to come back`);
           return 'unavailable';
         }
         const structured = r.structured ?? tryJson(r.text);
@@ -459,6 +470,15 @@ export class TaskRunner {
       }
       skipRun = false;
 
+      // Save the handoff before starting it. A crash, pause or quota wait resumes the reviewer,
+      // never the implementer's session in a different CLI.
+      const reviewTask = this.get(task.id);
+      if (reviewTask.workflow === 'both' && !reviewTask.reviewed) {
+        this.step(reviewTask, 'reviewing', `${otherProvider(reviewTask.provider)} is reviewing and fixing`);
+        const outcome = await this.review(this.get(task.id), p, file, signal);
+        if (outcome) return outcome;
+      }
+
       const test = await runTests(p.dir, p.testCommand, signal);
       if (signal.aborted) return this.halt(p, file, task, signal);
       if (test.ok) {
@@ -467,7 +487,7 @@ export class TaskRunner {
       }
       const t = this.get(task.id);
       const attempts = t.attempts + 1;
-      this.update(task.id, { attempts, tests_passed: 0 });
+      this.update(task.id, { attempts, tests_passed: 0, reviewed: 0 });
       const lastLines = test.output.trim().split('\n').slice(-3).join(' | ');
       if (attempts >= 2) return this.block(p, file, this.get(task.id), `Tests failed twice: ${lastLines}`);
       nextPrompt = `The test command \`${p.testCommand}\` failed:\n\n${tail(test.output)}\n\nFix the problem so the tests pass.`;
@@ -475,6 +495,36 @@ export class TaskRunner {
     }
     const t = this.get(task.id);
     return this.finish(p, file, t, t.tests_passed === 1);
+  }
+
+  private async review(task: TaskRow, p: Project, file: string, signal: AbortSignal): Promise<Outcome | null> {
+    const provider = otherProvider(task.provider);
+    const usage = this.c.runner.usageFor(provider).state();
+    const settings = this.c.settings();
+    if (usage.rateLimitedUntil || usage.weeklyCapHit || (usage.window.usedPct ?? 0) >= settings.windowBudgetPct || (usage.week.usedPct ?? 0) >= weekCapToday(settings)) return 'budget-wait';
+    const card = this.c.store.card(file, task.card_id);
+    const original = card ? taskPrompt(card.card, settings.ladder, file).prompt : task.title;
+    const choice = providerChoice(settings, provider, p.dial, original);
+    const { result: r, actual } = await this.c.runner.run({
+      kind: 'task', projectId: p.id, taskId: task.id, choice, cwd: p.dir,
+      prompt: `Review the implementation of this card independently. Inspect the current changes and look for missed requirements, regressions and missing tests. Fix concrete issues you find; avoid unrelated refactoring. Check the entire card, then propose commits for all of its changes.\n\nCard:\n${original}\n\nImplementer's summary:\n${task.summary ?? ''}`,
+      append: taskInstructions(p, choice), allowedTools: allowedToolsFor(p), autoPermissions: p.autoPermissions,
+      jsonSchema: RESULT_SCHEMA, resumeId: task.review_session_id, estimate: null, features: null, signal,
+      onSession: (id) => this.update(task.id, { review_session_id: id }),
+    });
+    if (actual.window !== null) this.update(task.id, { usage_pct: this.get(task.id).usage_pct + actual.window });
+    if (r.killed) return this.halt(p, file, task, signal);
+    if (r.rateLimited) return 'rate-limited';
+    if (r.unavailable) { this.unavailableError = r.error; return 'unavailable'; }
+    const result = r.structured ?? tryJson(r.text);
+    if (!r.ok || result?.status !== 'done') return this.block(p, file, this.get(task.id), `Review by ${provider}: ${String(result?.question || r.error || result?.summary || 'could not complete review')}`);
+    const plan = parsePlan(result.commits);
+    this.step(task, 'verifying', 'review complete · running tests', {
+      reviewed: 1,
+      summary: `${String(result.summary || task.summary || 'completed')} · reviewed by ${provider}`,
+      ...(plan ? { commit_plan: JSON.stringify(plan) } : {}),
+    });
+    return null;
   }
 
   /** The user cut the task short: a pause leaves it unfinished (branch and changes intact) to continue later; a stop blocks it. */
@@ -515,10 +565,17 @@ export class TaskRunner {
     const sha = shas.at(-1);
     const change = sha ? `${task.branch}@${sha}${shas.length > 1 ? ` (${shas.length} commits)` : ''}` : 'no file changes';
     const tests = !p.testCommand ? '' : testsPassed ? ' · tests pass' : '';
-    this.move(p, file, fresh, to, `${fresh.summary ?? 'done'} · ${fmtPct(fresh.usage_pct)} (est ${fmtRange(parseEst(fresh))}) · ${change}${tests}${pushNote}`, fresh.usage_pct);
+    this.move(p, file, fresh, to, `${fresh.summary ?? 'done'} · ${this.usageLabel(fresh)} · ${change}${tests}${pushNote}`, fresh.provider === 'codex' || fresh.workflow === 'both' ? null : fresh.usage_pct);
     this.step(fresh, to === 'Done' ? 'done' : 'testing', to);
-    this.c.notifier.send(to === 'Done' ? 'done' : 'testing', `Ready in ${to}: ${task.title}`, `${p.name} · ${fresh.summary ?? ''} · ${fmtPct(fresh.usage_pct)}`);
+    this.c.notifier.send(to === 'Done' ? 'done' : 'testing', `Ready in ${to}: ${task.title}`, `${p.name} · ${fresh.summary ?? ''} · ${this.usageLabel(fresh)}`);
     return 'finished';
+  }
+
+  private usageLabel(task: TaskRow): string {
+    if (task.provider === 'claude' && task.workflow !== 'both') return `${fmtPct(task.usage_pct)} (est ${fmtRange(parseEst(task))})`;
+    const rows = this.c.db.sql.prepare("SELECT tokens FROM runs WHERE task_id = ? AND provider = 'codex' AND tokens IS NOT NULL").all(task.id) as { tokens: string }[];
+    const count = rows.reduce((n, r) => { const t = JSON.parse(r.tokens); return n + t.input + t.output + t.cacheRead + t.cacheWrite; }, 0);
+    return `${task.workflow === 'both' ? `Claude ~${fmtPct(task.usage_pct)} · ` : ''}Codex ${count.toLocaleString()} tokens`;
   }
 
   /** Move to Blocked with the reason on the card. WIP is committed to the task branch so the tree stays clean. */
@@ -535,7 +592,8 @@ export class TaskRunner {
     }
     const fresh = this.get(task.id);
     try {
-      this.move(p, file, fresh, 'Blocked', `⛔ ${reason}${fresh.usage_pct ? ` · ${fmtPct(fresh.usage_pct)}` : ''}`, fresh.usage_pct || null);
+      const mixed = fresh.provider === 'codex' || fresh.workflow === 'both';
+      this.move(p, file, fresh, 'Blocked', `⛔ ${reason}${mixed ? ` · ${this.usageLabel(fresh)}` : fresh.usage_pct ? ` · ${fmtPct(fresh.usage_pct)}` : ''}`, mixed ? null : fresh.usage_pct || null);
     } catch (e) {
       reason += ` (could not move card: ${(e as Error).message})`;
     }

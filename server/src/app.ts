@@ -16,6 +16,7 @@ import { UsageTracker } from './usage/limits.ts';
 import { LocalSpend } from './usage/spend.ts';
 import { Estimator, features } from './usage/estimator.ts';
 import { choose } from './usage/presets.ts';
+import { providerChoice, unknownEstimate } from './providers.ts';
 import { Runner, toSummary } from './runner.ts';
 import { Hub } from './hub.ts';
 import { Notifier } from './notify.ts';
@@ -37,6 +38,7 @@ import type {
   ModelShare,
   Project,
   ProjectConfig,
+  Provider,
   Settings,
 } from '../../shared/types.ts';
 import { AUTOPILOT_EFFORTS, EFFORTS } from '../../shared/types.ts';
@@ -103,9 +105,9 @@ export function createApp(opts: { db?: Db } = {}) {
   });
 
   async function syncUsage(): Promise<boolean> {
-    const ok = await autopilot.syncUsage();
-    if (ok) pushState();
-    return ok;
+    const results = await Promise.allSettled([autopilot.syncUsage(), autopilot.syncUsage('codex')]);
+    pushState();
+    return results.some((r) => r.status === 'fulfilled' && r.value);
   }
 
   function refreshProjects() {
@@ -143,6 +145,8 @@ export function createApp(opts: { db?: Db } = {}) {
       settings: settings(),
       boards: boards(),
       usage: usage.state(),
+      providerUsage: { claude: usage.state(), codex: runner.usageFor('codex').state() },
+      providerErrors: { ...runner.providerErrors },
       autopilot: autopilot.status,
       projects: db.listProjects(),
       lastEvent: lastEvent(),
@@ -244,6 +248,8 @@ export function createApp(opts: { db?: Db } = {}) {
     next.weeklyDays = Array.isArray(next.weeklyDays) && next.weeklyDays.length === 7 ? next.weeklyDays.map((d) => clamp(Math.round(Number(d)), 0, 100)) : prev.weeklyDays;
     next.probeIntervalMin = clamp(next.probeIntervalMin, 10, 15);
     next.billing = next.billing === 'api' ? 'api' : 'subscription';
+    next.defaultProvider = next.defaultProvider === 'codex' ? 'codex' : 'claude';
+    next.codexModel = typeof next.codexModel === 'string' && next.codexModel.trim() ? next.codexModel.trim() : 'default';
     next.apiWindowUsd = clamp(Number(next.apiWindowUsd) || prev.apiWindowUsd, 0.1, 100_000);
     next.apiWeekUsd = clamp(Number(next.apiWeekUsd) || prev.apiWeekUsd, 0.1, 100_000);
     if (!Array.isArray(next.ladder) || !next.ladder.length) next.ladder = prev.ladder;
@@ -263,7 +269,7 @@ export function createApp(opts: { db?: Db } = {}) {
     const limitsChanged = (['weeklyCapPct', 'weeklyRamp', 'weeklyDays', 'windowBudgetPct', 'billing', 'apiWindowUsd', 'apiWeekUsd'] as const).some(
       (k) => JSON.stringify(next[k]) !== JSON.stringify(prev[k]),
     );
-    if (limitsChanged) usage.setWeeklyCapHit(false);
+    if (limitsChanged) { usage.setWeeklyCapHit(false); runner.usageFor('codex').setWeeklyCapHit(false); }
     // A limit hit on one kind of billing says nothing about the other.
     if (next.billing !== prev.billing) {
       usage.clearRateLimited();
@@ -283,9 +289,15 @@ export function createApp(opts: { db?: Db } = {}) {
     return c.json(usage.state());
   });
   app.post('/api/usage/refresh', async (c) => {
+    const b = await c.req.json<{ provider?: Provider }>().catch(() => ({} as { provider?: Provider }));
+    if (b.provider === 'codex') {
+      const ok = await runner.syncCodexUsage();
+      pushState();
+      return c.json({ ok, usage: runner.usageFor('codex').state(), error: runner.providerErrors.codex });
+    }
     // API spend is counted locally and always current; a check would only cost money.
     if (settings().billing === 'api') return c.json({ ok: true, usage: usage.state(), error: null });
-    if (await syncUsage()) return c.json({ ok: true, usage: usage.state(), error: null });
+    if (await autopilot.syncUsage()) { pushState(); return c.json({ ok: true, usage: usage.state(), error: null }); }
     // Without a readable Claude login, the cheapest prompt still reports the limits.
     const rung = settings().ladder[0];
     const r = await runner.run({
@@ -303,20 +315,22 @@ export function createApp(opts: { db?: Db } = {}) {
     return c.json({ ok: r.result.ok, usage: usage.state(), error: r.result.error });
   });
   app.get('/api/models', async (c) => {
-    return c.json(MODELS);
+    return c.json(c.req.query('provider') === 'codex' ? [settings().codexModel] : MODELS);
   });
 
   // prompt mode
   app.post('/api/estimate', async (c) => {
-    const b = await c.req.json<{ prompt: string; projectId?: number | null; dial: number; manual?: ManualOverride }>();
+    const b = await c.req.json<{ prompt: string; projectId?: number | null; dial: number; manual?: ManualOverride; provider?: Provider }>();
+    if (b.provider !== undefined && !['claude', 'codex'].includes(b.provider)) return c.json({ error: 'Choose Claude or Codex' }, 400);
     const project = b.projectId ? db.getProject(b.projectId) : undefined;
-    const choice = choose(settings(), clamp(b.dial, 0, 1), b.prompt ?? '', b.manual);
-    const estimate = estimator.estimate(features(b.prompt ?? '', choice, 'prompt', project?.id ?? null), choice.model);
+    const choice = providerChoice(settings(), b.provider ?? settings().defaultProvider, clamp(b.dial, 0, 1), b.prompt ?? '', b.manual);
+    const estimate = choice.provider === 'codex' ? unknownEstimate() : estimator.estimate(features(b.prompt ?? '', choice, 'prompt', project?.id ?? null), choice.model);
     return c.json({ choice, estimate });
   });
 
   app.post('/api/prompt', async (c) => {
-    const b = await c.req.json<{ prompt: string; projectId?: number | null; dial: number; manual?: ManualOverride; resumeRunId?: number }>();
+    const b = await c.req.json<{ prompt: string; projectId?: number | null; dial: number; manual?: ManualOverride; resumeRunId?: number; provider?: Provider }>();
+    if (b.provider !== undefined && !['claude', 'codex'].includes(b.provider)) return c.json({ error: 'Choose Claude or Codex' }, 400);
     if (!b.prompt?.trim()) return c.json({ error: 'empty prompt' }, 400);
     const project = b.projectId ? db.getProject(b.projectId) : undefined;
     if (project && autopilot.status.current?.projectId === project.id && autopilot.status.mode === 'working') {
@@ -325,17 +339,19 @@ export function createApp(opts: { db?: Db } = {}) {
     if (project && shipper.job(project.id)?.state === 'running') {
       return c.json({ error: `${project.name} is being merged and pushed right now. Try again in a moment.` }, 409);
     }
-    const choice = choose(settings(), clamp(b.dial, 0, 1), b.prompt, b.manual);
+    const resume = b.resumeRunId
+      ? db.sql.prepare('SELECT session_id, provider, project_id, status FROM runs WHERE id = ?').get(b.resumeRunId) as { session_id: string | null; provider: Provider; project_id: number | null; status: string } | undefined
+      : undefined;
+    if (b.resumeRunId && (!resume?.session_id || resume.status === 'running')) return c.json({ error: 'This run has no resumable session yet' }, 400);
+    if (resume && (resume.project_id !== (project?.id ?? null) || (b.provider && b.provider !== resume.provider))) return c.json({ error: 'Continue with the original provider and project, or start a new prompt' }, 400);
+    const choice = providerChoice(settings(), resume?.provider ?? b.provider ?? settings().defaultProvider, clamp(b.dial, 0, 1), b.prompt, b.manual);
     const f = features(b.prompt, choice, 'prompt', project?.id ?? null);
-    const estimate = estimator.estimate(f, choice.model);
+    const estimate = choice.provider === 'codex' ? unknownEstimate() : estimator.estimate(f, choice.model);
     let cwd = project?.dir;
     if (!cwd) {
       cwd = join(dataDir(), 'scratch');
       mkdirSync(cwd, { recursive: true });
     }
-    const resume = b.resumeRunId
-      ? (db.sql.prepare('SELECT session_id FROM runs WHERE id = ?').get(b.resumeRunId) as { session_id: string | null } | undefined)
-      : undefined;
     const { runId, done } = runner.start({
       kind: 'prompt',
       projectId: project?.id ?? null,
@@ -360,11 +376,9 @@ export function createApp(opts: { db?: Db } = {}) {
   app.get('/api/runs', (c) => {
     const limit = clamp(Number(c.req.query('limit') ?? 50), 1, 500);
     const kind = c.req.query('kind');
-    const rows = (
-      kind
-        ? db.sql.prepare('SELECT * FROM runs WHERE kind = ? ORDER BY id DESC LIMIT ?').all(kind, limit)
-        : db.sql.prepare("SELECT * FROM runs WHERE kind != 'probe' ORDER BY id DESC LIMIT ?").all(limit)
-    ) as Record<string, any>[];
+    const provider = c.req.query('provider');
+    const rows = db.sql.prepare(`SELECT * FROM runs WHERE ${kind ? 'kind = ?' : "kind != 'probe'"}${provider ? ' AND provider = ?' : ''} ORDER BY id DESC LIMIT ?`)
+      .all(...(kind ? [kind] : []), ...(provider ? [provider] : []), limit) as Record<string, any>[];
     return c.json(rows.map(toSummary));
   });
   app.get('/api/runs/:id', (c) => {
@@ -639,6 +653,8 @@ export function createApp(opts: { db?: Db } = {}) {
 
 function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {
   const cfg: ProjectConfig = { ...DEFAULT_PROJECT, ...pick(input) };
+  if (!['claude', 'codex', 'both'].includes(cfg.provider)) throw new Error('Choose Claude, Codex or both');
+  if (!['claude', 'codex'].includes(cfg.leadProvider)) throw new Error('Choose a lead provider');
   cfg.name = String(cfg.name || '').trim() || 'Untitled project';
   for (const k of ['dir', 'kanbanPath'] as const) {
     const v = String(cfg[k] || '').trim().replace(/^~(?=[\\/]|$)/, homedir());

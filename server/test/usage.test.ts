@@ -531,7 +531,7 @@ test('autopilot effort: Auto follows the project, the other settings lean each c
 
   assert.equal(ap.status.effort, 'auto');
   const auto = ap.choiceFor(project(), small, null);
-  assert.deepEqual(auto, choose(DEFAULT_SETTINGS, PRESET_DIAL.balanced, small, { model: undefined, effort: undefined }, true, cardComplexity(small)));
+  assert.deepEqual(auto, { ...choose(DEFAULT_SETTINGS, PRESET_DIAL.balanced, small, { model: undefined, effort: undefined }, true, cardComplexity(small)), provider: 'claude' });
   // Auto keeps a project's own pin.
   assert.deepEqual(ap.choiceFor(project({ model: 'opus', effort: 'high' }), small, null), { ...auto, model: 'opus', effort: 'high' });
   const autoBig = ap.choiceFor(project(), big, null);

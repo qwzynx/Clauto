@@ -42,11 +42,11 @@ export async function setAutopilotEffort(effort: AutopilotEffort): Promise<boole
 }
 
 /** Ask Claude for fresh usage numbers now. */
-export async function refreshUsage(): Promise<boolean> {
+export async function refreshUsage(provider: 'claude' | 'codex' = 'claude'): Promise<boolean> {
   if (pending.usage) return false;
   pending.usage = true;
   try {
-    const r = await api.post<{ ok: boolean; error: string | null }>('/usage/refresh', {});
+    const r = await api.post<{ ok: boolean; error: string | null }>('/usage/refresh', { provider });
     if (!r.ok) toast('error', 'Usage check failed', r.error ?? '');
     return !!r.ok;
   } catch (e) {

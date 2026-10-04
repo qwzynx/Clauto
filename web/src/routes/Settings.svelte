@@ -241,6 +241,21 @@
     <div class="col">
       <!-- 1 · Account & billing -->
       <Section id="account" icon="user" title="Account & billing">
+        <Field label="Default prompt provider" for="default-provider">
+          <select id="default-provider" class="input" bind:value={s.defaultProvider}>
+            <option value="claude">Claude</option><option value="codex">Codex (ChatGPT)</option>
+          </select>
+        </Field>
+        <div class="well">
+          <h3 class="t-label">Codex · ChatGPT account</h3>
+          <p class="hint">Install the current Codex CLI with <code>npm install -g @openai/codex</code>, then run <code>codex login</code> on this computer and sign in with ChatGPT. Clauto uses that login for Codex runs.</p>
+          <Field label="Codex model" for="codex-model">
+            <input id="codex-model" class="input" bind:value={s.codexModel} placeholder="default" spellcheck="false" />
+            <p class="hint">Use “default” for the CLI default, or enter a model available to your account. The dial adjusts reasoning effort; Max uses xhigh.</p>
+          </Field>
+          <button type="button" class="btn btn-sm" onclick={() => refreshUsage('codex')} disabled={pending.usage}>Check Codex usage</button>
+          {#if app.state?.providerErrors.codex}<p class="hint">{app.state.providerErrors.codex}</p>{/if}
+        </div>
         <div class="row-between">
           <p class="note">
             {#if s.billing === 'api'}
@@ -298,7 +313,7 @@
       </Section>
 
       <!-- 2 · Autopilot limits -->
-      <Section id="limits" icon="sliders" title="Autopilot limits" intro="Autopilot runs cards while there's budget left in the current 5-hour window, and stops completely once the week reaches the cap.">
+      <Section id="limits" icon="sliders" title="Autopilot limits" intro="These limits apply separately to Claude and Codex. Paired cards wait until both accounts have room; a single-provider project uses only its selected account.">
         <LimitRow
           bind:value={s.windowBudgetPct}
           id="lim-window"

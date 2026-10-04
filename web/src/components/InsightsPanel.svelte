@@ -13,10 +13,13 @@
 
   // <1280: tabs, one chart at a time. ≥1280: all three side by side.
   const saved = persisted<string>(PREF.insightsTab, 'usage');
+  const provider = persisted<'claude' | 'codex'>('clauto.chart-provider', 'claude');
+  const points = $derived(provider.value === 'codex' ? s.stats.codexUsageSeries : s.stats.usageSeries);
+  const avg = $derived(provider.value === 'codex' ? null : s.stats.avgTaskPct);
   let tab = $state(['usage', 'estimates', 'cards'].includes(saved.value) ? saved.value : 'usage');
   const items = $derived([
-    { id: 'usage', label: 'Usage', meta: pct(s.stats.avgTaskPct) },
-    { id: 'estimates', label: 'Estimates', meta: s.stats.estAccuracy === null ? '–' : `${Math.round(s.stats.estAccuracy * 100)}%` },
+    { id: 'usage', label: 'Usage', meta: pct(avg) },
+    { id: 'estimates', label: 'Claude estimates', meta: s.stats.estAccuracy === null ? '–' : `${Math.round(s.stats.estAccuracy * 100)}%` },
     { id: 'cards', label: 'Cards', meta: String(s.stats.tasksThisWeek) },
   ]);
   const base = $derived(media.desktop ? 200 : 184);
@@ -47,9 +50,10 @@
   <Panel label="Insights">
     <div class="in" bind:this={inner}>
     <h2 class="sr-only">Insights</h2>
+    <select class="input" aria-label="Usage chart provider" bind:value={provider.value}><option value="claude">Claude usage history</option><option value="codex">Codex usage history</option></select>
     {#if media.desktop}
       <div class="cols">
-        <div class="col"><UsageChart points={s.stats.usageSeries} settings={s.settings} avg={s.stats.avgTaskPct} {height} /></div>
+        <div class="col"><UsageChart {points} settings={s.settings} {avg} {height} provider={provider.value} /></div>
         <div class="col"><EstVsActual points={s.stats.estVsActual} accuracy={s.stats.estAccuracy} {height} /></div>
         <div class="col"><TasksChart days={s.stats.tasksPerDay} doneThisWeek={s.stats.tasksThisWeek} {height} /></div>
       </div>
@@ -57,7 +61,7 @@
       <Tabs {items} bind:value={tab} label="Insights" id="ins" onchange={(v) => (saved.value = v)} />
       <div class="tp" role="tabpanel" id="ins-panel-{tab}" aria-labelledby="ins-tab-{tab}">
         {#if tab === 'usage'}
-          <UsageChart points={s.stats.usageSeries} settings={s.settings} avg={s.stats.avgTaskPct} {height} />
+          <UsageChart {points} settings={s.settings} {avg} {height} provider={provider.value} />
         {:else if tab === 'estimates'}
           <EstVsActual points={s.stats.estVsActual} accuracy={s.stats.estAccuracy} {height} />
         {:else}

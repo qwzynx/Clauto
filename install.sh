@@ -103,6 +103,7 @@ ensure_node() { # private install dir
 has_claude() { command -v claude >/dev/null || [ -x "$HOME/.local/bin/claude" ]; }
 
 ensure_claude() {
+  command -v codex >/dev/null && return
   has_claude && return
   echo "Clauto runs your prompts through Claude Code, which isn't installed."
   if confirm "Install Claude Code with its official installer (https://claude.ai/install.sh)?"; then

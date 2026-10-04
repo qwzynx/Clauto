@@ -209,7 +209,7 @@ export class Estimator {
     const rows = this.db.sql
       .prepare(
         `SELECT id, kind, features, cost_units, model, models, project_id FROM runs
-         WHERE status = 'done' AND cost_units > 0 AND features IS NOT NULL AND kind != 'probe'
+         WHERE provider = 'claude' AND status = 'done' AND cost_units > 0 AND features IS NOT NULL AND kind != 'probe'
          ORDER BY id DESC LIMIT ${HISTORY}`,
       )
       .all() as unknown as Row[];

@@ -35,7 +35,7 @@
           <a class="link-row" href="#/runs/{r.id}" title={firstLine(r.prompt)}>{firstLine(r.prompt)}</a>
           {#if tail}<span class="tail" title={tail}>{tail}</span>{/if}
         </td>
-        <td class="c-model"><span class="t-small">{r.model} · {r.effort}</span></td>
+        <td class="c-model" title={`${r.provider === 'codex' ? 'Codex' : 'Claude'} · ${r.model} · ${r.effort}`}><span class="t-small">{r.provider === 'codex' ? 'Codex' : 'Claude'} · {r.model} · {r.effort}</span></td>
         <td class="c-kind">{r.kind}</td>
         <td class="c-when tabular" title={dateTime(r.startedAt)}>
           {#if running}<span class="live">{duration(app.now - r.startedAt)}</span>{:else}{ago(r.startedAt, app.now)}{/if}

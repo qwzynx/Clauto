@@ -2,6 +2,7 @@ import type { Choice, Project, Rung } from '../../../shared/types.ts';
 import type { Ctx, Outcome, TaskRunner } from './task.ts';
 import { stamp, tryJson } from './task.ts';
 import { features } from '../usage/estimator.ts';
+import { projectProvider, providerChoice, unknownEstimate } from '../providers.ts';
 import { findLane, cards, cardId, cardTitle, findCard } from '../kanban/parser.ts';
 
 /** Autopilot keeps exactly this many of its own ideas in a project's Icebox before it starts a card. */
@@ -115,7 +116,8 @@ export class IdeaKeeper {
   async fill(p: Project, file: string, signal: AbortSignal): Promise<Outcome> {
     const n = this.missing(p, file);
     if (!n) return 'finished';
-    const choice = ideaChoice(this.c.settings().ideas);
+    const provider = projectProvider(p);
+    const choice = provider === 'codex' ? providerChoice(this.c.settings(), provider, 0.5, 'Suggest ideas') : { ...ideaChoice(this.c.settings().ideas), provider };
     const taken = this.titles(file);
     const prompt = ideasPrompt(n, taken);
     const feats = features(prompt, choice, 'ideas', p.id);
@@ -130,7 +132,7 @@ export class IdeaKeeper {
       allowedTools: IDEA_TOOLS,
       disallowedTools: ['Edit', 'Write', 'NotebookEdit'],
       jsonSchema: ideasSchema(n),
-      estimate: this.c.estimator.estimate(feats, choice.model),
+      estimate: provider === 'codex' ? unknownEstimate() : this.c.estimator.estimate(feats, choice.model),
       features: feats,
       signal,
     });

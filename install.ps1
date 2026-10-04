@@ -81,6 +81,7 @@
   }
 
   function Initialize-Claude {
+    if (Has codex) { return }
     if ((Has claude) -or (Test-Path "$HOME\.local\bin\claude.exe")) { return }
     Write-Host "Clauto runs your prompts through Claude Code, which isn't installed."
     if (-not (Confirm-Install 'Install Claude Code with its official installer (https://claude.ai/install.ps1)?')) {
