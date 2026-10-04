@@ -135,12 +135,13 @@ export function taskInstructions(p: Project, choice: Choice): string {
     'Work only inside this repository. Do not commit, create branches or push: Clauto commits your changes on a task branch after you finish, as the commits you propose in "commits".',
     'Never add yourself as an author, co-author or contributor anywhere (commit messages, files, changelogs).',
     'Do everything the card asks for, not just its first or easiest part. Find every place in the code it applies to (every list, screen, command or caller it covers) and change them all, following the conventions of the code around them. Update tests and docs your change affects.',
+    'If the card changes what users see, first study how the app\'s existing UI is built (its theme, shared styles and components, and the screens around the one you change) and build on them, so the new parts look and behave like the rest of the app. Put new reusable styles or components where the existing ones live instead of styling one element inline.',
     'Before you finish, check your work: build or type-check the project and run its tests, fix anything that fails, then reread the card and make sure nothing it asks for is missing.',
     p.testCommand.trim() ? `After you finish, Clauto runs \`${p.testCommand.trim()}\`. Make sure it passes.` : '',
     'If you cannot finish without information or a decision from the user, stop and return status "needs_input" with a clear question. Otherwise return status "done" with a one-sentence summary of what changed, including anything you could not do or check.',
     p.extraInstructions.trim(),
     choice.appendNote,
-    choice.appendNote ? 'Working economically never means leaving part of the card undone or unchecked.' : '',
+    choice.appendNote ? 'Working economically never means leaving part of the card undone or unchecked, or out of keeping with the rest of the app.' : '',
   ]
     .filter(Boolean)
     .join('\n');

@@ -101,7 +101,7 @@ Projects are an ordered list, and autopilot goes through them by priority (drag 
 - **Each card:**
   - Each new card gets its own `clauto/<slug>` branch from the configured base branch, including related cards. Branch names get a numeric suffix when needed. If the configured base is missing, the card is blocked with an explanation.
   - The card moves to Doing.
-  - The AI runs headless with the project's allowlist. It is told to do everything the card asks, in every place it applies, and to build and run the project's tests before it reports done.
+  - The AI runs headless with the project's allowlist. It is told to do everything the card asks, in every place it applies, to build UI changes on the app's existing theme, styles and components, and to build and run the project's tests before it reports done.
   - The test command runs (through `sh`, or `cmd.exe` on Windows). If it fails, the AI gets one fix attempt in the same session.
   - Changes are committed on the branch, split the way the AI proposes (usually one commit, more only for independent changes). Anything it didn't assign goes into the last commit, so there are no stray extra commits. Then the branch it started from is checked out again.
   - The card moves to **Testing** (or **Done** if *auto-Done* is on and tests pass).

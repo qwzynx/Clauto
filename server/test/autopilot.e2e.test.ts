@@ -171,6 +171,7 @@ test('happy path: This week → Doing → Testing with a note, a task branch and
   // The rules ask for the whole card, checked, not just a first pass at it.
   const rules = first.args[first.args.indexOf('--append-system-prompt') + 1];
   assert.match(rules, /Do everything the card asks for/);
+  assert.match(rules, /study how the app's existing UI is built/);
   assert.match(rules, /build or type-check the project and run its tests/);
   const allowed = first.args.slice(first.args.indexOf('--allowedTools') + 1, first.args.indexOf('--disallowedTools'));
   assert.ok(!allowed.some((a: string) => a.includes('push')));
