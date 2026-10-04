@@ -168,6 +168,10 @@ test('happy path: This week → Doing → Testing with a note, a task branch and
   const first = fakeCalls(f.log)[0];
   assert.equal(first.prompt, 'Add feature A');
   assert.ok(first.args.includes('--append-system-prompt'));
+  // The rules ask for the whole card, checked, not just a first pass at it.
+  const rules = first.args[first.args.indexOf('--append-system-prompt') + 1];
+  assert.match(rules, /Do everything the card asks for/);
+  assert.match(rules, /build or type-check the project and run its tests/);
   const allowed = first.args.slice(first.args.indexOf('--allowedTools') + 1, first.args.indexOf('--disallowedTools'));
   assert.ok(!allowed.some((a: string) => a.includes('push')));
   assert.ok(first.args.includes('Bash(git push:*)'));

@@ -23,6 +23,28 @@ export function complexity(prompt: string): number {
   return Math.round(Math.min(1, Math.max(0, score)) * 100) / 100;
 }
 
+/** Card wording that means the change reaches further than its length suggests. */
+const CARD_HEAVY = /\b(rework\w*|overhaul\w*|revamp\w*|enhanc\w*|every\w*|throughout)\b/gi;
+
+/**
+ * 0 (a typo) .. 1 (a big change), for a kanban card. A card names a whole piece of work in a line
+ * or two, so it is sized as work rather than read like a prompt, where those few words would count
+ * as trivial: a one-line feature or fix sits in the middle, and detail, steps, file names, linked
+ * notes and words like "rework" or "everywhere" push it up. Only wording like "typo" or "rename"
+ * pulls it down.
+ */
+export function cardComplexity(card: string): number {
+  const tokens = Math.max(1, card.length / 4);
+  // A few words score 0, a detailed card of about 1,300 characters 1.
+  const lenScore = Math.min(1, Math.max(0, (Math.log10(tokens) - 0.7) / 1.8));
+  const heavy = Math.min(0.4, ((card.match(HEAVY)?.length ?? 0) + (card.match(CARD_HEAVY)?.length ?? 0)) * 0.12);
+  const light = Math.min(0.3, (card.match(LIGHT)?.length ?? 0) * 0.25);
+  const bullets = Math.min(0.2, (card.match(/^\s*([-*]|\d+\.)\s+/gm)?.length ?? 0) * 0.03);
+  const files = Math.min(0.2, new Set(card.match(FILE_REF) ?? []).size * 0.04);
+  const score = 0.3 + 0.35 * lenScore + heavy - light + bullets + files;
+  return Math.round(Math.min(1, Math.max(0, score)) * 100) / 100;
+}
+
 /**
  * Pick a rung on the cost ladder. The dial sets the centre and a
  * band of ±25% of the ladder; prompt complexity moves the pick within the band.
@@ -114,9 +136,8 @@ export function family(model: string): string {
   return m.match(/haiku|sonnet|opus|fable|mythos/)?.[0] ?? m;
 }
 
-/** `auto` is for autopilot runs on a project whose dial sits on Auto (see autoRung). */
-export function choose(settings: Settings, dial: number, prompt: string, manual: ManualOverride = {}, auto = false): Choice {
-  const cx = complexity(prompt);
+/** `auto` is for autopilot runs on a project whose dial sits on Auto (see autoRung); autopilot passes `cx` from cardComplexity. */
+export function choose(settings: Settings, dial: number, prompt: string, manual: ManualOverride = {}, auto = false, cx = complexity(prompt)): Choice {
   const rung = (auto ? autoRung : pickRung)(settings.ladder, dial, cx);
   const preset = presetOf(dial);
   return {

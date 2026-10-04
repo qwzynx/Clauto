@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Db, DEFAULT_SETTINGS } from '../src/db.ts';
 import { UsageTracker, WINDOW_MS, WEEK_MS } from '../src/usage/limits.ts';
 import { Estimator, features, ridge, priorUnits, weight, mainModel } from '../src/usage/estimator.ts';
-import { autoRung, choose, complexity, isAuto, parseTag, pickRung, presetOf, tagOverride, PRESET_DIAL } from '../src/usage/presets.ts';
+import { autoRung, cardComplexity, choose, complexity, isAuto, parseTag, pickRung, presetOf, tagOverride, PRESET_DIAL } from '../src/usage/presets.ts';
 import { inActiveHours, nextActiveStart, nextMidnight } from '../src/autopilot/hours.ts';
 import { Autopilot } from '../src/autopilot/loop.ts';
 import type { Ctx } from '../src/autopilot/task.ts';
@@ -347,6 +347,26 @@ test('Auto picks what does the card best: from the middle of the ladder up to th
   assert.equal(tagOverride(ladder, { model: 'opus' }, 0.5, 1, true).effort, 'max');
 });
 
+test('a card is sized as work, so a one-line feature is not mistaken for a trivial prompt', () => {
+  const ladder = DEFAULT_SETTINGS.ladder;
+  const auto = (card: string) => {
+    const r = autoRung(ladder, PRESET_DIAL.balanced, cardComplexity(card));
+    return `${r.model}/${r.effort}`;
+  };
+  // Typo-sized wording stays in the middle of the ladder.
+  for (const card of ['Fix a typo in README.md', 'Rename the export button', 'Bump the version']) assert.equal(auto(card), 'sonnet/high', card);
+  // A one-line feature reads as a short prompt (it used to land on opus/medium), but it's a whole change to make.
+  const feature = 'Filter rework: add a new filter that chooses the main ranking system. It should be either by time or by number of plays';
+  assert.ok(complexity(feature) < 0.3 && cardComplexity(feature) > 0.5);
+  assert.equal(auto(feature), 'opus/high');
+  assert.equal(auto('Adding local database that saves the data but resets fully when new data is put in'), 'opus/high');
+  // A change that reaches everywhere, or a card with steps and files, climbs further.
+  assert.equal(auto('Add numbers to the left of the lists everywhere (top tracks, artists, albums, podcasts). Should consider every list'), 'opus/xhigh');
+  const detailed = 'Add CSV export\n\n- pick columns\n- choose delimiter\n- remember the last choice\n- export the filtered rows only\n\nFrom the toolbar and every table\'s menu, see src/export.ts and src/table.ts.';
+  assert.ok(cardComplexity(detailed) > cardComplexity(feature));
+  assert.equal(auto(detailed), 'opus/xhigh');
+});
+
 test('ridge recovers a linear relation', () => {
   const X: number[][] = [];
   const y: number[] = [];
@@ -511,7 +531,7 @@ test('autopilot effort: Auto follows the project, the other settings lean each c
 
   assert.equal(ap.status.effort, 'auto');
   const auto = ap.choiceFor(project(), small, null);
-  assert.deepEqual(auto, choose(DEFAULT_SETTINGS, PRESET_DIAL.balanced, small, { model: undefined, effort: undefined }, true));
+  assert.deepEqual(auto, choose(DEFAULT_SETTINGS, PRESET_DIAL.balanced, small, { model: undefined, effort: undefined }, true, cardComplexity(small)));
   // Auto keeps a project's own pin.
   assert.deepEqual(ap.choiceFor(project({ model: 'opus', effort: 'high' }), small, null), { ...auto, model: 'opus', effort: 'high' });
   const autoBig = ap.choiceFor(project(), big, null);
@@ -523,6 +543,8 @@ test('autopilot effort: Auto follows the project, the other settings lean each c
   assert.equal(fast.appendNote, DEFAULT_SETTINGS.economyNote);
   assert.ok(relCost(fast) < relCost(auto));
   assert.equal(ap.choiceFor(project(), big, null).model, 'opus', 'a big card keeps its model');
+  // So does a one-line feature card.
+  assert.equal(ap.choiceFor(project(), 'Filters rework: the time of day filter should be 2 points on one slider instead of 2 separate sliders.', null).model, 'opus');
   // A project pinned to Opus max: Fast turns the effort down and keeps Opus.
   assert.deepEqual(ap.choiceFor(project({ model: 'opus', effort: 'max' }), small, null), { ...fast, model: 'opus', effort: 'medium' });
   ap.setEffort('fastest');

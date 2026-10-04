@@ -4,7 +4,7 @@ import { TaskRunner, taskPrompt, fmtPct } from './task.ts';
 import { IdeaKeeper, IDEA_LANE } from './ideas.ts';
 import { inActiveHours, nextActiveStart, nextMidnight } from './hours.ts';
 import { WEEKDAYS, weekCapToday, weekdayIndex } from '../../../shared/limits.ts';
-import { choose, complexity, isAuto, tagOverride, type Tag } from '../usage/presets.ts';
+import { cardComplexity, choose, isAuto, tagOverride, type Tag } from '../usage/presets.ts';
 import { features } from '../usage/estimator.ts';
 import { lean, LEAN } from '../usage/lean.ts';
 import { resolveBoardFile, isDir } from '../paths.ts';
@@ -361,8 +361,9 @@ export class Autopilot {
   choiceFor(p: Project, prompt: string, tag: Tag | null): Choice {
     const settings = this.c.settings();
     const auto = isAuto(p.dial);
-    const manual = tag ? tagOverride(settings.ladder, tag, p.dial, complexity(prompt), auto) : { model: p.model || undefined, effort: p.effort };
-    const base = choose(settings, p.dial, prompt, manual, auto);
+    const cx = cardComplexity(prompt);
+    const manual = tag ? tagOverride(settings.ladder, tag, p.dial, cx, auto) : { model: p.model || undefined, effort: p.effort };
+    const base = choose(settings, p.dial, prompt, manual, auto, cx);
     const effort = this.status.effort;
     if (effort === 'auto' || tag?.effort) return base;
     const down = LEAN[effort] < 1;
