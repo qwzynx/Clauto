@@ -20,5 +20,5 @@
 
 <style>
   .usage-panel { display: grid; gap: 16px; min-width: 0; }
-  p { margin: 0; color: var(--ink-3); font-size: 12px; }
+  p { margin: 0; color: var(--ink-3); font-size: calc(12px * var(--fs, 1)); }
 </style>

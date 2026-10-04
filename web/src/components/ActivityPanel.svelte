@@ -104,7 +104,7 @@
   }
   .chipl {
     padding: 0 6px;
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     white-space: nowrap;
   }
   .body {
@@ -157,12 +157,12 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    height: 28px;
+    min-height: 28px;
     padding: 0 12px;
     border-radius: 999px;
     background: var(--ink-1);
     color: var(--ink-inverse);
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     font-weight: 600;
     box-shadow: var(--e2);
     transform: translateX(-50%);

@@ -160,16 +160,17 @@
     pointer-events: none;
   }
   .gauge-num-sm {
-    font-size: 14px;
-    line-height: 18px;
+    /* inside the ring: follows the text size up to 125% */
+    font-size: calc(14px * min(var(--fs, 1), 1.25));
+    line-height: calc(18px * min(var(--fs, 1), 1.25));
     font-weight: 650;
     letter-spacing: -0.01em;
     font-variant-numeric: tabular-nums;
   }
   .gauge-sub {
     margin-top: 2px;
-    font-size: 11px;
-    line-height: 13px;
+    font-size: calc(11px * min(var(--fs, 1), 1.25));
+    line-height: calc(13px * min(var(--fs, 1), 1.25));
     font-weight: 500;
     color: var(--ink-3);
     white-space: nowrap;

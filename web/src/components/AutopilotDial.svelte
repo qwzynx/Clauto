@@ -3,6 +3,7 @@
   import UsageDial from './UsageDial.svelte';
   import { app } from '../lib/store.svelte.ts';
   import { setAutopilotEffort } from '../lib/actions.ts';
+  import { untrack } from 'svelte';
 
   // Autopilot's effort for every project: Auto runs each card on what its project's dial picks for it;
   // the other stops spend less or more than that on the same card, keeping its model where they can.
@@ -26,17 +27,34 @@
   const stopAt = (v: number) => STOPS.find((s) => v < s.until) ?? STOPS[STOPS.length - 1];
 
   const effort = $derived(app.state?.autopilot.effort ?? 'auto');
+  const atOf = (id: AutopilotEffort) => STOPS.find((s) => s.id === id)?.at ?? 0.5;
   let value = $state(0.5);
   $effect(() => {
-    value = STOPS.find((s) => s.id === effort)?.at ?? 0.5;
+    const server = atOf(effort);
+    if (!wanted) value = server; // a choice still waiting to be sent wins over a push
   });
   const stop = $derived(stopAt(value));
   const look = $derived(LOOK[stop.id]);
 
+  // Arrow keys step through the stops quickly: send the one the person lands on, after a short pause.
+  // If the server refuses, the dial goes back to what the server has (the toast says why).
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let wanted: AutopilotEffort | null = null;
+  async function flush() {
+    clearTimeout(timer);
+    const id = wanted;
+    wanted = null;
+    if (!id || id === untrack(() => effort)) return;
+    const ok = await setAutopilotEffort(id);
+    if (!ok && !wanted) value = atOf(untrack(() => effort));
+  }
+  $effect(() => () => void flush()); // leaving in the middle of a pause still sends the choice
   function settle(v: number) {
     const next = stopAt(v);
     value = next.at;
-    if (next.id !== effort) void setAutopilotEffort(next.id);
+    wanted = next.id;
+    clearTimeout(timer);
+    timer = setTimeout(flush, 300);
   }
 </script>
 
@@ -57,8 +75,8 @@
     max-width: 260px;
     min-height: 36px;
     margin-top: 10px;
-    font-size: 12.5px;
-    line-height: 18px;
+    font-size: calc(12.5px * var(--fs, 1));
+    line-height: calc(18px * var(--fs, 1));
     color: var(--ink-2);
     text-align: center;
   }

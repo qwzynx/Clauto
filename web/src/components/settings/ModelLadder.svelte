@@ -63,7 +63,7 @@
   }
   .n {
     grid-area: n;
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
     text-align: center;
   }

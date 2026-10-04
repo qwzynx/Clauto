@@ -35,8 +35,8 @@
     margin-bottom: 16px;
     padding: 10px 12px;
     border-radius: var(--r-md);
-    font-size: 13px;
-    line-height: 20px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
   }
   .lb.crit {
     background: var(--critical-wash);

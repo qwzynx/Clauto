@@ -189,7 +189,7 @@
     color: var(--ink-3);
   }
   .eff-note {
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
   }
   @container (min-width: 620px) {
@@ -208,12 +208,12 @@
   }
   .plink {
     margin-right: 6px;
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
   }
   .plink-b {
     display: inline-block;
     margin-top: 10px;
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
   }
   .head {
     display: flex;
@@ -234,15 +234,15 @@
     align-self: center;
   }
   .headline {
-    font-size: 18px;
-    line-height: 24px;
+    font-size: calc(18px * var(--fs, 1));
+    line-height: calc(24px * var(--fs, 1));
     font-weight: 650;
     letter-spacing: -0.01em;
   }
   @media (min-width: 1024px) {
     .headline {
-      font-size: 28px;
-      line-height: 34px;
+      font-size: calc(28px * var(--fs, 1));
+      line-height: calc(34px * var(--fs, 1));
       font-weight: 600;
       letter-spacing: -0.02em;
     }
@@ -252,7 +252,7 @@
     --rise: 3px;
   }
   .next {
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     color: var(--ink-3);
   }
   .ctl {
@@ -264,14 +264,14 @@
   }
   .hint {
     margin-top: 6px;
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
     text-align: right;
   }
   .reason {
     margin-top: 6px;
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
     color: var(--ink-2);
     overflow-wrap: anywhere;
   }
@@ -289,7 +289,7 @@
   }
   .confirm p {
     min-width: 0;
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     font-weight: 550;
     color: var(--critical-ink);
   }
@@ -330,14 +330,14 @@
   }
   .ttl {
     margin-top: 4px;
-    font-size: 14px;
-    line-height: 20px;
+    font-size: calc(14px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
     font-weight: 550;
     overflow-wrap: anywhere;
   }
   .tmeta {
     margin-top: 2px;
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
   }
   .lanes {

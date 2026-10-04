@@ -16,15 +16,19 @@
   --line-subtle: #efeee9;
   --line: #e4e3dd;
   --line-strong: #cfcec7;
+  /* Borders of fields, switches and segmented tracks: 3:1 or better on every surface (WCAG 1.4.11). Panel borders stay subtle. */
+  --line-control: #7f7e77;
   --scrim: rgb(20 20 18 / 0.4);
   --ink-1: #0d0d0c;
   --ink-2: #4d4c48;
-  --ink-3: #6e6d67;
+  --ink-3: #66655f;
   --ink-4: #a3a29b;
   --ink-inverse: #fdfdfc;
   --usage: #2a78d6;
   --usage-hi: #5b9cec;
   --usage-ink: #1f66c1;
+  /* A filled usage-blue chip carrying white text (4.5:1 or better). */
+  --usage-solid: #256fc9;
   --usage-track: #dfe9f6;
   --usage-wash: rgb(42 120 214 / 0.08);
   --limit: #e2602c;
@@ -50,6 +54,16 @@
   --e3: 0 2px 6px rgb(20 20 18 / 0.08), 0 28px 72px -16px rgb(20 20 18 / 0.32);
   --e-well: inset 0 1px 2px rgb(20 20 18 / 0.05);
   --shimmer: rgb(255 255 255 / 0.5);
+
+  /* Translucent bars (top bar, save bars, section nav). "More contrast" and reduced transparency make them solid. */
+  --glass-bg: color-mix(in srgb, var(--bg) 86%, transparent);
+  --glass-nav: color-mix(in srgb, var(--bg) 90%, transparent);
+  --glass-raised: color-mix(in srgb, var(--surface-raised) 92%, transparent);
+  --glass-blur: blur(12px);
+  --glass-blur-sm: blur(2px);
+  /* Keyboard focus ring width; link underline (both change with "more contrast"). */
+  --focus-w: 2px;
+  --link-deco: none;
 
   /* radii (§2.7) */
   --r-xs: 6px;
@@ -103,6 +117,7 @@
     --line-subtle: #232321;
     --line: #2b2b28;
     --line-strong: #3a3a36;
+    --line-control: #76756e;
     --scrim: rgb(0 0 0 / 0.6);
     --ink-1: #f4f4f1;
     --ink-2: #c2c1b8;
@@ -112,6 +127,7 @@
     --usage: #3987e5;
     --usage-hi: #6aa7ef;
     --usage-ink: #6aa7ef;
+    --usage-solid: #2c6fc7;
     --usage-track: #203047;
     --usage-wash: rgb(57 135 229 / 0.14);
     --limit: #eb6834;
@@ -152,6 +168,7 @@
   --line-subtle: #232321;
   --line: #2b2b28;
   --line-strong: #3a3a36;
+  --line-control: #76756e;
   --scrim: rgb(0 0 0 / 0.6);
   --ink-1: #f4f4f1;
   --ink-2: #c2c1b8;
@@ -161,6 +178,7 @@
   --usage: #3987e5;
   --usage-hi: #6aa7ef;
   --usage-ink: #6aa7ef;
+  --usage-solid: #2c6fc7;
   --usage-track: #203047;
   --usage-wash: rgb(57 135 229 / 0.14);
   --limit: #eb6834;
@@ -183,6 +201,124 @@
   --e-well: inset 0 1px 2px rgb(0 0 0 / 0.35);
   --shimmer: rgb(255 255 255 / 0.04);
   --highlight: rgb(255 255 255 / 0.04);
+}
+
+/* ---- Accessibility overrides (lib/a11y.svelte.ts sets the attributes; index.html mirrors them before paint) ----
+   They sit after both themes so a pinned preference beats the theme's own values. */
+
+/* Solid bars when the OS asks for less transparency. */
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --glass-bg: var(--bg);
+    --glass-nav: var(--bg);
+    --glass-raised: var(--surface-raised);
+    --glass-blur: none;
+    --glass-blur-sm: none;
+  }
+}
+
+/* More contrast: text steps >= 7:1 on the page surfaces, borders >= 3:1, solid bars, thicker focus ring, underlined links.
+   Chosen with data-contrast="more", or by the OS (prefers-contrast) while the preference is "system". */
+:root[data-contrast='more'] {
+  --ink-2: #34332f;
+  --ink-3: #43423d;
+  --ink-4: #46453f;
+  --line-subtle: #b3b2aa;
+  --line: #827f78;
+  --line-strong: #6f6e67;
+  --line-control: #6f6e67;
+  --neutral: #6f6e67;
+  --focus: #1550a0;
+  --usage-ink: #1550a0;
+  --good-ink: #065c06;
+  --warning-ink: #6b4400;
+  --critical-ink: #8f2020;
+  --glass-bg: var(--bg);
+  --glass-nav: var(--bg);
+  --glass-raised: var(--surface-raised);
+  --glass-blur: none;
+  --glass-blur-sm: none;
+  --focus-w: 3px;
+  --link-deco: underline;
+}
+:root[data-contrast='more'][data-theme='dark'] {
+  --ink-2: #dddcd3;
+  --ink-3: #c9c8bf;
+  --ink-4: #b4b3ab;
+  --line-subtle: #52514c;
+  --line: #85847d;
+  --line-strong: #8d8c85;
+  --line-control: #8d8c85;
+  --neutral: #8d8c85;
+  --focus: #8fbcf5;
+  --usage-ink: #8fbcf5;
+  --good-ink: #6fe06f;
+  --warning-ink: #ffd066;
+  --critical-ink: #ff9a9a;
+}
+@media (prefers-contrast: more) {
+  :root:not([data-contrast]) {
+    --ink-2: #34332f;
+    --ink-3: #43423d;
+    --ink-4: #46453f;
+    --line-subtle: #b3b2aa;
+    --line: #827f78;
+    --line-strong: #6f6e67;
+    --line-control: #6f6e67;
+    --neutral: #6f6e67;
+    --focus: #1550a0;
+    --usage-ink: #1550a0;
+    --good-ink: #065c06;
+    --warning-ink: #6b4400;
+    --critical-ink: #8f2020;
+    --glass-bg: var(--bg);
+    --glass-nav: var(--bg);
+    --glass-raised: var(--surface-raised);
+    --glass-blur: none;
+    --glass-blur-sm: none;
+    --focus-w: 3px;
+    --link-deco: underline;
+  }
+  :root:not([data-contrast])[data-theme='dark'] {
+    --ink-2: #dddcd3;
+    --ink-3: #c9c8bf;
+    --ink-4: #b4b3ab;
+    --line-subtle: #52514c;
+    --line: #85847d;
+    --line-strong: #8d8c85;
+    --line-control: #8d8c85;
+    --neutral: #8d8c85;
+    --focus: #8fbcf5;
+    --usage-ink: #8fbcf5;
+    --good-ink: #6fe06f;
+    --warning-ink: #ffd066;
+    --critical-ink: #ff9a9a;
+  }
+}
+
+/* Color-blind safe status colors: good is blue, warning orange, critical vermillion (Okabe-Ito family).
+   Text inks are 4.5:1 or better on their washes in both themes. Status never rides on color alone (StatusDot adds shapes). */
+:root[data-palette='cvd'] {
+  --good: #0072b2;
+  --good-ink: #0a62a0;
+  --good-wash: rgb(0 114 178 / 0.1);
+  --warning: #e69f00;
+  --warning-ink: #8a5300;
+  --warning-wash: rgb(230 159 0 / 0.16);
+  --critical: #c24f00;
+  --critical-ink: #a03c00;
+  --critical-wash: rgb(194 79 0 / 0.1);
+}
+:root[data-palette='cvd'][data-theme='dark'] {
+  --good: #3a9ad9;
+  --good-ink: #56b4e9;
+  --good-wash: rgb(58 154 217 / 0.16);
+  --warning: #e69f00;
+  --warning-ink: #f0b429;
+  --warning-wash: rgb(230 159 0 / 0.14);
+  --critical: #c24f00;
+  --critical-ink: #ff8a4c;
+  --critical-wash: rgb(194 79 0 / 0.2);
 }
 
 @theme inline {
@@ -248,20 +384,20 @@
   --shadow-card: var(--e1);
 
   /* type scale (§2.5): text-<name> sets size + line height */
-  --text-display: 28px;
-  --text-display--line-height: 34px;
-  --text-title: 22px;
-  --text-title--line-height: 28px;
-  --text-section: 15px;
-  --text-section--line-height: 22px;
-  --text-body: 14px;
-  --text-body--line-height: 21px;
-  --text-body-lg: 15px;
-  --text-body-lg--line-height: 24px;
-  --text-small: 13px;
-  --text-small--line-height: 19px;
-  --text-caption: 12px;
-  --text-caption--line-height: 16px;
-  --text-micro: 11px;
-  --text-micro--line-height: 14px;
+  --text-display: calc(28px * var(--fs, 1));
+  --text-display--line-height: calc(34px * var(--fs, 1));
+  --text-title: calc(22px * var(--fs, 1));
+  --text-title--line-height: calc(28px * var(--fs, 1));
+  --text-section: calc(15px * var(--fs, 1));
+  --text-section--line-height: calc(22px * var(--fs, 1));
+  --text-body: calc(14px * var(--fs, 1));
+  --text-body--line-height: calc(21px * var(--fs, 1));
+  --text-body-lg: calc(15px * var(--fs, 1));
+  --text-body-lg--line-height: calc(24px * var(--fs, 1));
+  --text-small: calc(13px * var(--fs, 1));
+  --text-small--line-height: calc(19px * var(--fs, 1));
+  --text-caption: calc(12px * var(--fs, 1));
+  --text-caption--line-height: calc(16px * var(--fs, 1));
+  --text-micro: calc(11px * var(--fs, 1));
+  --text-micro--line-height: calc(14px * var(--fs, 1));
 }

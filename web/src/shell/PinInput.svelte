@@ -70,7 +70,7 @@
       value={d}
       class="cell tabular"
       class:filled={!!d}
-      type="text"
+      type="password"
       inputmode="numeric"
       autocomplete={i === 0 ? 'one-time-code' : 'off'}
       maxlength={n}
@@ -96,12 +96,12 @@
     height: 52px;
     min-width: 0;
     padding: 0;
-    border: 1px solid var(--line-strong);
+    border: 1px solid var(--line-control);
     border-radius: var(--r-md);
     background: var(--surface-1);
     color: var(--ink-1);
     font: inherit;
-    font-size: 22px;
+    font-size: calc(22px * var(--fs, 1));
     font-weight: 600;
     text-align: center;
     caret-color: var(--focus);
@@ -110,7 +110,7 @@
       box-shadow var(--dur-2);
   }
   .cell.filled {
-    border-color: var(--ink-3);
+    border-color: var(--ink-2);
   }
   .cell:focus,
   .cell:focus-visible {

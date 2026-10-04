@@ -57,12 +57,12 @@
     min-width: 0;
   }
   .rid {
-    font-size: 14px;
+    font-size: calc(14px * var(--fs, 1));
     font-weight: 600;
   }
   .rs,
   .rt {
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     color: var(--ink-3);
   }
   .ra {

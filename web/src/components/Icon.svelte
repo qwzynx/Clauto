@@ -59,6 +59,8 @@
     pencil: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4',
     external: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
     minus: 'M5 12h14',
+    // universal access: a figure with arms out inside a ring
+    accessibility: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7.5h.01M7.5 10.2l4.5 1 4.5-1M12 11.2v3M12 14.2l-1.8 3.3M12 14.2l1.8 3.3',
   };
   export type IconName = keyof typeof PATHS;
 </script>

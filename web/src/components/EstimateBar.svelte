@@ -99,8 +99,8 @@
   }
   .eb-main {
     min-width: 0;
-    font-size: 14px;
-    line-height: 20px;
+    font-size: calc(14px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
   }
   .strong {
     font-weight: 600;
@@ -114,7 +114,7 @@
   }
   .verdict {
     margin-left: 4px;
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     font-weight: 500;
     color: var(--ink-2);
   }
@@ -122,8 +122,8 @@
     color: var(--good-ink);
   }
   .basis {
-    font-size: 12px;
-    line-height: 16px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
     color: var(--ink-3);
   }
   .eb :global(.eb-bar) {
@@ -134,8 +134,8 @@
     justify-content: space-between;
     gap: 12px;
     margin-top: 6px;
-    font-size: 11px;
-    line-height: 14px;
+    font-size: calc(11px * var(--fs, 1));
+    line-height: calc(14px * var(--fs, 1));
     color: var(--ink-3);
   }
   .budget {

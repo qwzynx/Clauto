@@ -27,8 +27,10 @@
   let error = $state('');
   let notFound = $state(false);
   let loading = $state(true);
-  // How many live log lines had already arrived when the stored log was fetched (they are in it).
+  // How many of the run's log lines (counted from its start) had already arrived when the stored log was fetched
+  // (they are in it). app.logs[id] drops its oldest lines when it grows long, so a plain array index would drift.
   let liveBase = 0;
+  const received = () => (app.logBase[id] ?? 0) + (app.logs[id]?.length ?? 0);
   let seq = 0;
 
   async function load() {
@@ -37,7 +39,7 @@
     error = '';
     notFound = false;
     try {
-      const base = app.logs[id]?.length ?? 0;
+      const base = received();
       const r = await api.get<Detail>(`/runs/${id}`);
       if (my !== seq) return;
       run = r;
@@ -68,7 +70,9 @@
   });
 
   const running = $derived(run?.status === 'running');
-  const lines = $derived(run ? (running ? [...parseLog(run.log), ...(app.logs[id] ?? []).slice(liveBase)] : parseLog(run.log)) : []);
+  const lines = $derived(
+    run ? (running ? [...parseLog(run.log), ...(app.logs[id] ?? []).slice(Math.max(0, liveBase - (app.logBase[id] ?? 0)))] : parseLog(run.log)) : [],
+  );
   const fit = $derived(run ? fitOf(run) : null);
   const project = $derived(run?.projectId ? app.state?.projects.find((p) => p.id === run!.projectId)?.name : undefined);
   const api$ = $derived(run?.provider === 'claude' && app.state?.usage.source === 'api');
@@ -197,8 +201,8 @@
     gap: 16px;
   }
   .facts dt {
-    font-size: 11px;
-    line-height: 14px;
+    font-size: calc(11px * var(--fs, 1));
+    line-height: calc(14px * var(--fs, 1));
     font-weight: 600;
     letter-spacing: 0.06em;
     text-transform: uppercase;
@@ -206,20 +210,20 @@
   }
   .facts dd {
     margin-top: 4px;
-    font-size: 16px;
-    line-height: 22px;
+    font-size: calc(16px * var(--fs, 1));
+    line-height: calc(22px * var(--fs, 1));
     font-weight: 600;
     overflow-wrap: anywhere;
   }
   .sub {
     margin-left: 4px;
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     font-weight: 400;
     color: var(--ink-3);
   }
   .fit {
     margin-left: 4px;
-    font-size: 14px;
+    font-size: calc(14px * var(--fs, 1));
     font-weight: 500;
     color: var(--ink-3);
   }
@@ -236,8 +240,8 @@
     flex-wrap: wrap;
     gap: 2px 14px;
     margin-top: 12px;
-    font-size: 13px;
-    line-height: 20px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
     color: var(--ink-2);
   }
   .bar + .info {
@@ -254,24 +258,24 @@
   }
   .mono {
     font-family: var(--font-mono);
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     line-height: 1.6;
   }
   .dim {
-    font-size: 12.5px;
+    font-size: calc(12.5px * var(--fs, 1));
     color: var(--ink-2);
   }
   .err {
     color: var(--critical-ink);
   }
   .prose {
-    font-size: 14px;
+    font-size: calc(14px * var(--fs, 1));
     line-height: 1.6;
     max-width: 75ch;
   }
   .hint {
     margin-top: 8px;
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
   }
   @media (max-width: 767.98px) {

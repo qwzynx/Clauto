@@ -24,8 +24,8 @@
     border-radius: var(--r-md);
     background: var(--surface-raised);
     box-shadow: var(--e2);
-    font-size: 12px;
-    line-height: 17px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(17px * var(--fs, 1));
     color: var(--ink-1);
     pointer-events: none;
   }

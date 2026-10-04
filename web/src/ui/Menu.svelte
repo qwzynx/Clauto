@@ -92,7 +92,7 @@
     min-height: 36px;
     padding: 0 10px;
     border-radius: var(--r-sm);
-    font-size: 14px;
+    font-size: calc(14px * var(--fs, 1));
     color: var(--ink-1);
     cursor: pointer;
     outline: none;
@@ -128,7 +128,7 @@
     white-space: nowrap;
   }
   .mi-meta {
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }

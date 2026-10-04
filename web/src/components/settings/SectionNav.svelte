@@ -41,7 +41,7 @@
 
 <nav class="snav" aria-label="Settings sections">
   <ul bind:this={list}>
-    <span class="ind" style="height: {bar.h}px; transform: translateY({bar.y}px)" aria-hidden="true"></span>
+    <li class="ind-li" aria-hidden="true"><span class="ind" style="height: {bar.h}px; transform: translateY({bar.y}px)"></span></li>
     {#each items as it (it.id)}
       <li>
         <a href="#/settings/{it.id}" data-id={it.id} aria-current={active === it.id ? 'location' : undefined} onclick={(e) => click(e, it.id)}>{it.label}</a>
@@ -57,8 +57,8 @@
     z-index: 6;
     margin-inline: -4px;
     padding: 8px 4px;
-    background: color-mix(in srgb, var(--bg) 90%, transparent);
-    backdrop-filter: blur(10px);
+    background: var(--glass-nav);
+    backdrop-filter: var(--glass-blur);
     min-width: 0;
   }
   ul {
@@ -77,19 +77,24 @@
   li {
     flex: none;
   }
+  .ind-li {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
   .ind {
     display: none;
   }
   a {
     display: inline-flex;
     align-items: center;
-    height: 32px;
+    min-height: 32px;
     padding: 0 12px;
     border-radius: var(--r-full);
     border: 1px solid var(--line);
     background: var(--surface-1);
     color: var(--ink-2);
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     font-weight: 500;
     white-space: nowrap;
     text-decoration: none;
@@ -113,7 +118,7 @@
   }
   @media (pointer: coarse) {
     a {
-      height: 40px;
+      min-height: 40px;
     }
   }
   @media (min-width: 1024px) {
@@ -150,7 +155,7 @@
       border: 0;
       border-radius: var(--r-xs);
       background: none;
-      font-size: 14px;
+      font-size: calc(14px * var(--fs, 1));
     }
     a:hover {
       background: var(--hover);

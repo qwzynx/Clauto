@@ -1,33 +1,92 @@
 /** Tiny hash router: #/, #/history, #/runs/12, #/projects/3, #/settings/limits … (+ optional ?a=b). */
-export const route = $state({ path: '/', parts: [] as string[], query: {} as Record<string, string> });
+export const route = $state({
+  path: '/',
+  parts: [] as string[],
+  query: {} as Record<string, string>,
+  /** Counts every navigation, including one to the hash we are already on. A page that scrolls to a
+   *  section for a deep link reacts to this: the path alone doesn't change when the link is repeated. */
+  nav: 0,
+});
 
-function parse() {
-  const raw = location.hash.replace(/^#/, '') || '/';
+type Parsed = { path: string; parts: string[]; query: Record<string, string> };
+
+function parse(hash = location.hash): Parsed {
+  const raw = hash.replace(/^#/, '') || '/';
   const [path, qs = ''] = raw.split('?');
   return { path: path || '/', parts: (path || '/').split('/').filter(Boolean), query: Object.fromEntries(new URLSearchParams(qs)) };
 }
 
-function sync() {
+function sync(bump = true) {
   const next = parse();
   const prevPage = route.parts[0];
   route.path = next.path;
   route.parts = next.parts;
   route.query = next.query;
+  if (bump) route.nav++;
+  committed = location.hash;
   return prevPage;
 }
 
-sync();
+// ---- leaving a page with unsaved work ---------------------------------------------------------
+
+/** Returns true to hold a navigation to `to` (the page has unsaved changes that it would lose). */
+type Guard = (to: Parsed) => boolean;
+const guards = new Set<Guard>();
+
+/** The hash a held navigation was heading for; the shell shows a "Leave without saving?" dialog while it is set. */
+export const held = $state<{ hash: string | null }>({ hash: null });
+
+/** Register a guard for as long as a page is open. Returns the function that removes it. */
+export function guardNavigation(guard: Guard): () => void {
+  guards.add(guard);
+  return () => guards.delete(guard);
+}
+
+let committed = location.hash;
+// The next hashchange is the one "Leave anyway" asked for: don't hold it again.
+let bypass = false;
+
+/** Go ahead with the navigation the guard held. */
+export function leaveAnyway() {
+  const to = held.hash;
+  held.hash = null;
+  if (to === null || to === location.hash) return;
+  bypass = true;
+  location.hash = to;
+}
+/** Stay on the page. */
+export function stay() {
+  held.hash = null;
+}
+
+sync(false);
 window.addEventListener('hashchange', () => {
+  const skip = bypass;
+  bypass = false;
+  if (!skip && location.hash !== committed) {
+    const to = parse();
+    if ([...guards].some((g) => g(to))) {
+      // Put the address back and ask first (a link, Back/Forward or go() all end up here).
+      held.hash = location.hash;
+      history.replaceState(history.state, '', committed || '#/');
+      return;
+    }
+  }
   const prevPage = sync();
   // Moving between Settings sections (#/settings/<id>) keeps the scroll; the page scrolls to the section itself.
   if (!(prevPage === 'settings' && route.parts[0] === 'settings')) window.scrollTo({ top: 0 });
 });
 
-/** Navigate. `replace` swaps the history entry instead of adding one. */
-export function go(path: string, opts: { replace?: boolean } = {}) {
+/** Navigate. `replace` swaps the history entry instead of adding one; `silent` also leaves the page alone
+ *  (no scroll, no `route.nav` bump) for URL changes that only mirror what is already on screen. */
+export function go(path: string, opts: { replace?: boolean; silent?: boolean } = {}) {
   const hash = `#${path.startsWith('/') ? path : `/${path}`}`;
   if (opts.replace) {
     history.replaceState(history.state, '', hash);
+    if (opts.silent) sync(false);
+    else window.dispatchEvent(new HashChangeEvent('hashchange'));
+  } else if (location.hash === hash) {
+    // Assigning the same hash fires nothing; let listeners know the link was followed again.
     window.dispatchEvent(new HashChangeEvent('hashchange'));
   } else location.hash = hash;
 }

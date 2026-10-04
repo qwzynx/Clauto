@@ -7,14 +7,16 @@
   import { ago } from '../lib/format.ts';
   import { app, pending, toast } from '../lib/store.svelte.ts';
   import { refreshUsage } from '../lib/actions.ts';
-  import { route, go } from '../lib/router.svelte.ts';
+  import { route, go, guardNavigation } from '../lib/router.svelte.ts';
   import { dur, motion } from '../lib/motion.svelte.ts';
-  import { clearUiPrefs, getTheme, setTheme, type Theme } from '../lib/prefs.svelte.ts';
+  import { clearUiPrefs, setTheme, theme, type Theme } from '../lib/prefs.svelte.ts';
+  import { a11y, a11yChanged, resetA11y, type TextSize } from '../lib/a11y.svelte.ts';
   import Toggle from '../components/Toggle.svelte';
   import Segmented from '../components/Segmented.svelte';
   import HoursClock from '../components/HoursClock.svelte';
   import Icon from '../components/Icon.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
+  import ErrorState from '../ui/ErrorState.svelte';
   import Field from '../ui/Field.svelte';
   import Dialog from '../ui/Dialog.svelte';
   import SaveBar from '../ui/SaveBar.svelte';
@@ -37,8 +39,11 @@
     { id: 'access', label: 'Access' },
     { id: 'service', label: 'Running 24/7' },
     { id: 'appearance', label: 'Appearance' },
+    { id: 'accessibility', label: 'Accessibility' },
   ] as const;
   const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const SIZES = [['90', '90%'], ['100', '100%'], ['112.5', '112.5%'], ['125', '125%'], ['150', '150%']] as const;
+  type SizeKey = (typeof SIZES)[number][0];
 
   const clone = (x: Settings): Settings => structuredClone($state.snapshot(x));
   let s = $state<Settings>(clone(app.state!.settings));
@@ -55,14 +60,41 @@
   let pinDialog = $state(false);
   let key = $state('');
   let savingKey = $state(false);
-  let calib = $state({ window: '', week: '' });
+  // A number field that was cleared binds null, not '': both mean "not given".
+  let calib = $state<{ window: number | string | null; week: number | string | null }>({ window: '', week: '' });
   let saving = $state(false);
   let notifPerm = $state<string>(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported');
-  let theme = $state<Theme>(getTheme());
 
+  // What /system and /models answered; a failure is shown (with Retry) where the missing data would leave a blank.
+  let systemError = $state('');
+  let modelsError = $state('');
+  let loadingSystem = $state(false);
+  let loadingModels = $state(false);
+  async function loadSystem() {
+    loadingSystem = true;
+    try {
+      system = await api.get<typeof system>('/system');
+      systemError = '';
+    } catch (e) {
+      systemError = e instanceof Error ? e.message : 'Request failed';
+    } finally {
+      loadingSystem = false;
+    }
+  }
+  async function loadModels() {
+    loadingModels = true;
+    try {
+      models = await api.get<string[]>('/models');
+      modelsError = '';
+    } catch (e) {
+      modelsError = e instanceof Error ? e.message : 'Request failed';
+    } finally {
+      loadingModels = false;
+    }
+  }
   onMount(() => {
-    api.get<typeof system>('/system').then((r) => (system = r)).catch(() => {});
-    api.get<string[]>('/models').then((m) => (models = m)).catch(() => {});
+    void loadSystem();
+    void loadModels();
   });
 
   // ---- dirty tracking: the form vs the settings the server has ------------------
@@ -80,6 +112,18 @@
   }
   const count = $derived(changes($state.snapshot(s), $state.snapshot(saved)));
   const dirty = $derived(count > 0);
+
+  $effect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  });
+  // Moving between the sections of this page isn't leaving it.
+  $effect(() => guardNavigation((to) => dirty && to.parts[0] !== 'settings'));
 
   // Settings changed elsewhere (another device) while the form is untouched: follow them quietly.
   let base = JSON.stringify($state.snapshot(app.state!.settings));
@@ -114,7 +158,7 @@
   const discard = () => (s = clone(saved));
 
   // ---- immediate actions (not part of the form) -----------------------------------
-  const pinOk = $derived(/^\d{4,12}$/.test(pin));
+  const pinOk = $derived(/^\d{6,12}$/.test(pin));
   function askPin() {
     if (!pinOk) return;
     if (app.state!.pinSet) pinDialog = true;
@@ -142,9 +186,10 @@
       savingKey = false;
     }
   }
+  const given = (v: unknown) => v !== null && v !== undefined && v !== '';
   async function calibrate() {
     try {
-      await api.post('/usage/calibrate', { windowPct: calib.window === '' ? null : Number(calib.window), weekPct: calib.week === '' ? null : Number(calib.week) });
+      await api.post('/usage/calibrate', { windowPct: given(calib.window) ? Number(calib.window) : null, weekPct: given(calib.week) ? Number(calib.week) : null });
       calib = { window: '', week: '' };
       toast('info', 'Calibrated', 'Estimates now use your numbers.');
     } catch (e) {
@@ -155,12 +200,13 @@
     if (typeof Notification === 'undefined') return;
     notifPerm = await Notification.requestPermission();
   }
-  function pickTheme(t: Theme) {
-    setTheme(t);
-  }
   function clearPrefs() {
     clearUiPrefs();
     toast('info', 'Cleared', 'Saved drafts and view preferences on this device were removed.');
+  }
+  function resetAccessibility() {
+    resetA11y();
+    toast('info', 'Accessibility settings reset', 'Back to the defaults on this device.');
   }
 
   // ---- derived display ----------------------------------------------------------
@@ -184,8 +230,8 @@
 
   // ---- section nav: scrollspy + deep links ----------------------------------------
   let active = $state<string>(SECTIONS.some((x) => x.id === route.parts[1]) ? route.parts[1] : SECTIONS[0].id);
-  let quiet = 0; // spy pauses while a nav click scrolls
-  let clicked = '';
+  let quiet = 0; // the spy pauses while a scroll we started is under way
+  let deepFrame = 0;
 
   function scrollToSection(id: string, smooth: boolean) {
     const el = document.getElementById(`settings-${id}`);
@@ -193,36 +239,45 @@
     quiet = performance.now() + (smooth ? 900 : 100);
     el.scrollIntoView({ behavior: smooth && !motion.reduced ? 'smooth' : 'auto', block: 'start' });
   }
+  // A click in the section index: scroll there, and put the section in the address (silently: that's what we are already showing).
   function pick(id: string) {
-    clicked = id;
     active = id;
-    if (route.parts[1] !== id) go(`/settings/${id}`, { replace: true });
+    go(`/settings/${id}`, { replace: true, silent: true });
     scrollToSection(id, true);
   }
-  // A link from elsewhere (#/settings/limits): scroll there.
+  // A link from elsewhere (the palette's "Settings: Limits", #/settings/limits): scroll there. route.nav counts every
+  // navigation, so following the very address we are on still scrolls. The spy's silent address updates don't count.
   $effect(() => {
-    const id = route.parts[1];
-    if (!id || !SECTIONS.some((x) => x.id === id)) return;
+    void route.nav;
     untrack(() => {
-      if (id === clicked) return;
+      const id = route.parts[1];
+      if (route.parts[0] !== 'settings' || !id || !SECTIONS.some((x) => x.id === id)) return;
       active = id;
-      requestAnimationFrame(() => scrollToSection(id, false));
+      cancelAnimationFrame(deepFrame);
+      deepFrame = requestAnimationFrame(() => scrollToSection(id, false));
     });
   });
+  $effect(() => () => cancelAnimationFrame(deepFrame));
 
   let spyFrame = 0;
   function spy() {
     spyFrame = 0;
     if (performance.now() < quiet) return;
     const first = document.getElementById(`settings-${SECTIONS[0].id}`);
-    const line = (first ? parseFloat(getComputedStyle(first).scrollMarginTop) : 96) + 24;
+    // The section's own scroll margin, plus what the page keeps clear under the sticky top bar.
+    const clear = (first ? parseFloat(getComputedStyle(first).scrollMarginTop) : 24) + (parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0);
+    const line = clear + 24;
     let cur: string = SECTIONS[0].id;
     for (const sec of SECTIONS) {
       const el = document.getElementById(`settings-${sec.id}`);
       if (el && el.getBoundingClientRect().top <= line) cur = sec.id;
     }
     if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) cur = SECTIONS[SECTIONS.length - 1].id;
-    if (cur !== active) active = cur;
+    if (cur !== active) {
+      active = cur;
+      // Keep the address on the section in view, so a reload or a copied link returns here (no scroll: we are there).
+      go(`/settings/${cur}`, { replace: true, silent: true });
+    }
   }
   const onscroll = () => {
     if (!spyFrame) spyFrame = requestAnimationFrame(spy);
@@ -233,7 +288,7 @@
 <svelte:window {onscroll} />
 
 <div class="page settings">
-  <PageHeader title="Settings" subtitle="Stored locally in {system?.dataDir ?? '~/.local/share/clauto'}." />
+  <PageHeader title="Settings" subtitle={system ? `Stored locally in ${system.dataDir}.` : 'Stored locally on this computer.'} />
 
   <div class="layout">
     <SectionNav items={SECTIONS} {active} onselect={pick} />
@@ -368,6 +423,12 @@
 
       <!-- 4 · Models -->
       <Section id="models" icon="sparkle" title="Models" intro="The dial chooses from this list, cheapest first. Low picks from the start, Max from the end, and how big the prompt looks moves the pick within that band.">
+        {#if modelsError}
+          <p class="note warnline" role="status">
+            <Icon name="alert" size={14} />Couldn't load the list of models ({modelsError}). You can still type any model name.
+            <button type="button" class="btn btn-ghost btn-sm" onclick={loadModels} disabled={loadingModels} aria-busy={loadingModels || undefined}>Retry</button>
+          </p>
+        {/if}
         <ModelLadder bind:ladder={s.ladder} {models} />
         <div class="zone">
           <Field label="Note added to Low prompts" for="economy-note" hint="Appended to prompts sent in the Low region of the dial.">
@@ -408,7 +469,7 @@
               <div class="input-group"><input id="calib-week" class="input tabular" type="number" inputmode="decimal" min="0" max="100" bind:value={calib.week} /><span class="input-adorn" aria-hidden="true">%</span></div>
             </Field>
             <div class="calib-actions">
-              <button class="btn btn-secondary" type="submit" disabled={calib.window === '' && calib.week === ''}>Calibrate</button>
+              <button class="btn btn-secondary" type="submit" disabled={!given(calib.window) && !given(calib.week)}>Calibrate</button>
               <button class="btn btn-ghost" type="button" onclick={() => refreshUsage()} disabled={pending.usage} aria-busy={pending.usage || undefined}>
                 {#if pending.usage}<Spinner size={16} />{:else}<Icon name="refresh" size={16} />{/if}Check now
               </button>
@@ -447,6 +508,9 @@
 
       <!-- 7 · Access -->
       <Section id="access" icon="lock" title="Access from other devices" intro="This computer and your Tailscale tailnet get in without a PIN. Other devices on your LAN enter the PIN once.">
+        {#if systemError && !system}
+          <ErrorState compact title="Couldn't load the addresses" description={systemError} onretry={loadSystem} retrying={loadingSystem} />
+        {/if}
         {#if system}
           <ul class="addrs">
             <li><span class="url">http://localhost:{system.port}</span><span class="tag">this computer</span><CopyButton text="http://localhost:{system.port}" label="Copy address" /></li>
@@ -461,13 +525,14 @@
         {/if}
         <div class="zone">
           {#if system?.trusted}
-            <Field label="PIN" for="pin-input" hint="4–12 digits. Changing it signs out every LAN device.">
+            <Field label="PIN" for="pin-input" hint="6–12 digits. Changing it signs out every LAN device.">
               <form class="inline" onsubmit={(e) => { e.preventDefault(); askPin(); }}>
-                <input id="pin-input" class="input tabular pin" inputmode="numeric" autocomplete="off" maxlength="12" placeholder={app.state!.pinSet ? 'New PIN' : 'Set a PIN'} bind:value={pin} />
+                <!-- Masked like a password, but numeric and one-time-code shaped so browsers don't offer to save it. -->
+                <input id="pin-input" class="input tabular pin" type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="12" placeholder={app.state!.pinSet ? 'New PIN' : 'Set a PIN'} bind:value={pin} />
                 <button class="btn btn-secondary" type="submit" disabled={!pinOk}>{app.state!.pinSet ? 'Change PIN' : 'Set PIN'}</button>
               </form>
             </Field>
-          {:else}
+          {:else if system}
             <p class="fl">PIN</p>
             <p class="note mt-1">The PIN can only be changed from this computer or your tailnet.</p>
           {/if}
@@ -476,6 +541,9 @@
 
       <!-- 8 · Running 24/7 -->
       <Section id="service" icon="bolt" title="Running 24/7">
+        {#if systemError && !system}
+          <ErrorState compact title="Couldn't load the service status" description={systemError} onretry={loadSystem} retrying={loadingSystem} />
+        {/if}
         {#if !system || system.service.bootSupported}
           <Toggle bind:checked={s.startOnBoot} label="Start on boot" hint="Starts before you log in (systemd lingering). Without it, Clauto starts when you log in." disabled={!system?.serviceInstalled} />
         {/if}
@@ -493,11 +561,61 @@
       <Section id="appearance" icon="sun" title="Appearance" intro="This device only. Applies immediately.">
         <div class="row-between">
           <span class="b-title" id="theme-l">Theme</span>
-          <Segmented options={[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']] as const} bind:value={theme} label="Theme" onchange={pickTheme} />
+          <Segmented options={[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']] as const} value={theme.pref} label="Theme" onchange={(t: Theme) => setTheme(t)} />
         </div>
         <div class="zone row-between">
           <p class="note">Drafts, the dial, the last project and list filters are remembered in this browser.</p>
           <button class="btn btn-secondary btn-sm" onclick={clearPrefs}>Clear saved drafts &amp; UI preferences</button>
+        </div>
+      </Section>
+
+      <!-- 10 · Accessibility -->
+      <Section id="accessibility" icon="accessibility" title="Accessibility" intro="This device only. Applies immediately.">
+        <div class="arow">
+          <div class="atext">
+            <span class="b-title">Motion</span>
+            <p class="hint">System follows your device. Reduce stops sliding and fading; Full keeps animation even if your device asks for less.</p>
+          </div>
+          <Segmented options={[['system', 'System'], ['reduce', 'Reduce'], ['full', 'Full']] as const} bind:value={a11y.motion} label="Motion" />
+        </div>
+        <div class="arow">
+          <div class="atext">
+            <span class="b-title">Text size</span>
+            <p class="hint">Makes the text across Clauto smaller or larger. 100% is the default.</p>
+          </div>
+          <Segmented options={SIZES} value={String(a11y.textSize) as SizeKey} label="Text size" onchange={(v) => (a11y.textSize = Number(v) as TextSize)} />
+        </div>
+        <div class="arow">
+          <div class="atext">
+            <span class="b-title">Contrast</span>
+            <p class="hint">More makes text darker, borders and focus rings stronger, and bars solid. System follows your device.</p>
+          </div>
+          <Segmented options={[['system', 'System'], ['more', 'More']] as const} bind:value={a11y.contrast} label="Contrast" />
+        </div>
+        <div class="arow">
+          <div class="atext">
+            <span class="b-title">Status colors</span>
+            <p class="hint">Color-blind safe shows good as blue and trouble as orange, and adds a shape to each status dot.</p>
+          </div>
+          <Segmented options={[['default', 'Default'], ['cvd', 'Color-blind safe']] as const} bind:value={a11y.palette} label="Status colors" />
+        </div>
+        <div class="arow">
+          <div class="atext">
+            <span class="b-title">Notification time</span>
+            <p class="hint">How long a message stays on screen. Hovering or focusing it always holds it, and it can always be closed.</p>
+          </div>
+          <Segmented options={[['normal', 'Normal'], ['long', 'Longer'], ['sticky', 'Until closed']] as const} bind:value={a11y.notifyTime} label="Notification time" />
+        </div>
+        <div class="zone tight">
+          <Toggle
+            bind:checked={a11y.singleKeys}
+            label="Single-key shortcuts"
+            hint="/ for a new prompt, ? for help, [ for the sidebar, and g then a letter to go to a page. Turn off if a stray key press gets in your way (voice control, switch access). Shortcuts with Ctrl, Alt or ⌘ keep working."
+          />
+        </div>
+        <div class="zone row-between">
+          <p class="note">These settings stay on this device and aren't part of the form above.</p>
+          <button type="button" class="btn btn-secondary btn-sm" onclick={resetAccessibility} disabled={!a11yChanged()}>Reset accessibility settings</button>
         </div>
       </Section>
     </div>
@@ -544,16 +662,16 @@
 
   .note {
     max-width: 64ch;
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
     color: var(--ink-2);
   }
   .note.center {
     margin-top: 8px;
     text-align: center;
     color: var(--ink-3);
-    font-size: 12px;
-    line-height: 17px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(17px * var(--fs, 1));
   }
   .mt {
     margin-top: 12px;
@@ -589,6 +707,40 @@
     flex: 1 1 320px;
     min-width: 0;
   }
+  /* Accessibility: a name and its one-line hint on the left, the choice on the right. */
+  .arow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    padding: 12px 0;
+  }
+  .arow + .arow {
+    border-top: 1px solid var(--line-subtle);
+  }
+  .arow:first-of-type {
+    padding-top: 0;
+  }
+  .atext {
+    flex: 1 1 280px;
+    min-width: 0;
+  }
+  /* A long button label wraps in a narrow column (large text on a phone) instead of pushing the page sideways. */
+  .settings :global(.btn) {
+    max-width: 100%;
+    padding-block: 5px;
+    white-space: normal;
+    text-align: center;
+  }
+  .warnline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 12px;
+    color: var(--warning-ink);
+  }
   .inline {
     display: flex;
     flex-wrap: wrap;
@@ -609,8 +761,8 @@
     max-width: 420px;
   }
   .sub {
-    font-size: 14px;
-    line-height: 20px;
+    font-size: calc(14px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
     font-weight: 600;
     margin-bottom: 2px;
   }
@@ -620,8 +772,8 @@
     min-width: 0;
   }
   .fl {
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
     font-weight: 550;
     color: var(--ink-1);
   }
@@ -664,12 +816,12 @@
     align-items: center;
     gap: 8px;
     margin-bottom: 8px;
-    font-size: 14px;
+    font-size: calc(14px * var(--fs, 1));
     font-weight: 550;
   }
   .spend {
     margin-top: 12px;
-    font-size: 15px;
+    font-size: calc(15px * var(--fs, 1));
     color: var(--ink-2);
   }
   .spend strong {
@@ -713,8 +865,8 @@
     min-width: 0;
   }
   .b-title {
-    font-size: 14px;
-    line-height: 20px;
+    font-size: calc(14px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
     font-weight: 500;
   }
   .addrs {
@@ -738,7 +890,7 @@
     flex: 1 1 auto;
     min-width: 0;
     font-family: var(--font-mono, ui-monospace, monospace);
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     overflow-wrap: anywhere;
   }
   .addrs .tag {
@@ -749,8 +901,8 @@
     align-items: flex-start;
     gap: 8px;
     margin-top: 8px;
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
     color: var(--ink-2);
   }
   .ok {
@@ -772,7 +924,7 @@
     flex: 1;
     min-width: 0;
     font-family: var(--font-mono, ui-monospace, monospace);
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     overflow-wrap: anywhere;
   }
 </style>

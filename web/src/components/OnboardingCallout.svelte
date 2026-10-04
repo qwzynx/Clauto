@@ -44,8 +44,8 @@
   .txt p {
     max-width: 62ch;
     margin-top: 2px;
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
     color: var(--ink-2);
   }
 </style>

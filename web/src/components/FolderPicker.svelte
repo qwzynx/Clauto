@@ -246,7 +246,7 @@
     white-space: nowrap;
     scrollbar-width: none;
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
   }
   .crumbs::-webkit-scrollbar {
@@ -299,7 +299,7 @@
     min-height: 40px;
     padding: 0 10px;
     border-radius: var(--r-sm);
-    font-size: 14px;
+    font-size: calc(14px * var(--fs, 1));
     cursor: pointer;
     scroll-margin: 4px;
   }
@@ -334,7 +334,7 @@
     align-items: center;
     gap: 8px;
     padding: 16px;
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     color: var(--ink-2);
   }
   .msg.err {
@@ -357,7 +357,7 @@
     direction: rtl;
     text-align: left;
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
   }
   @media (pointer: coarse) {
@@ -365,7 +365,7 @@
       min-height: 48px;
     }
     .tools :global(.chip) {
-      height: 36px;
+      min-height: 36px;
     }
   }
   @media (max-width: 767.98px) {

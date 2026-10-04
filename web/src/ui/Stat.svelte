@@ -23,8 +23,8 @@
     min-width: 0;
   }
   .stat-label {
-    font-size: 12px;
-    line-height: 16px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
     font-weight: 500;
     color: var(--ink-3);
   }
@@ -33,8 +33,8 @@
   }
   .stat-hint {
     margin-top: 2px;
-    font-size: 12px;
-    line-height: 16px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
     color: var(--ink-3);
   }
 </style>

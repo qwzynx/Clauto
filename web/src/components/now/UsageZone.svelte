@@ -90,7 +90,7 @@
 </div>
 
 <style>
-  .usage-error { font-size: 12px; color: var(--ink-3); margin: 4px 0 10px; overflow-wrap: anywhere; }
+  .usage-error { font-size: calc(12px * var(--fs, 1)); color: var(--ink-3); margin: 4px 0 10px; overflow-wrap: anywhere; }
   .uz {
     min-width: 0;
   }
@@ -105,8 +105,8 @@
     align-items: center;
     gap: 6px;
     min-width: 0;
-    font-size: 12px;
-    line-height: 16px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
     color: var(--ink-3);
     white-space: nowrap;
   }
@@ -131,19 +131,19 @@
   }
   .uz-name {
     margin-top: 8px;
-    font-size: 13px;
-    line-height: 18px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(18px * var(--fs, 1));
     font-weight: 600;
     color: var(--ink-1);
   }
   .uz-usd {
-    font-size: 12px;
-    line-height: 16px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
     color: var(--ink-2);
   }
   .uz-sub {
-    font-size: 12px;
-    line-height: 16px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
     color: var(--ink-3);
   }
 </style>

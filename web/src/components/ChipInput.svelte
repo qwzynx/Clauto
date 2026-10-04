@@ -80,13 +80,13 @@
     gap: 8px;
     min-width: 0;
     padding: 8px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--line-control);
     border-radius: var(--r-md);
     background: var(--surface-2);
     box-shadow: var(--e-well);
   }
   .ci:hover {
-    border-color: var(--line-strong);
+    border-color: color-mix(in srgb, var(--line-control), var(--ink-1) 30%);
   }
   .ci.focused {
     background: var(--surface-raised);
@@ -105,14 +105,14 @@
     gap: 4px;
     min-width: 0;
     max-width: 100%;
-    height: 28px;
+    min-height: 28px;
     padding: 0 4px 0 9px;
     border-radius: var(--r-xs);
     border: 1px solid var(--line);
     background: var(--surface-raised);
     color: var(--ink-1);
     font-family: var(--font-mono, ui-monospace, monospace);
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
   }
   .pill.locked {
     padding-right: 9px;
@@ -152,13 +152,13 @@
   }
   .box {
     width: 100%;
-    height: 28px;
+    min-height: 28px;
     padding: 0 4px;
     background: transparent;
     border: 0;
     outline: none;
     font-family: var(--font-mono, ui-monospace, monospace);
-    font-size: 12.5px;
+    font-size: calc(12.5px * var(--fs, 1));
     color: var(--ink-1);
   }
   .box::placeholder {
@@ -175,19 +175,28 @@
   .sugg :global(.chip) {
     max-width: 100%;
     font-family: var(--font-mono, ui-monospace, monospace);
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     gap: 4px;
   }
   @media (pointer: coarse) {
     .pill {
-      height: 36px;
+      min-height: 36px;
     }
     .x {
+      position: relative;
       width: 30px;
       height: 30px;
     }
+    /* A 44px target around the 30px button. */
+    .x::before {
+      content: '';
+      position: absolute;
+      inset: -7px;
+    }
     .box {
-      height: 36px;
+      min-height: 36px;
+      /* 16px or more: iOS zooms the page on focus below that */
+      font-size: max(16px, calc(12.5px * var(--fs, 1)));
     }
   }
 </style>

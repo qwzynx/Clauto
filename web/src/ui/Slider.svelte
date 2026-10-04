@@ -219,8 +219,8 @@
   .value {
     min-width: 3.2em;
     text-align: right;
-    font-size: 16px;
-    line-height: 20px;
+    font-size: calc(16px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
     font-weight: 650;
   }
   .caption {
@@ -229,8 +229,8 @@
     gap: 6px;
     margin-top: -4px;
     padding-left: 10px;
-    font-size: 12px;
-    line-height: 16px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }

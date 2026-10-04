@@ -29,7 +29,7 @@
     <div class="meta">
       <span class="lanes">
         <LaneChip lane={event.fromLane} />
-        <span class="to" aria-label="to"><Icon name="arrow" size={12} /></span>
+        <span class="to"><Icon name="arrow" size={12} /><span class="sr-only">to</span></span>
         <LaneChip lane={event.toLane} />
       </span>
       {#if event.usagePct}<span class="tabular" title="Share of the usage limit the task used">{pct(event.usagePct)} used</span>{/if}
@@ -76,8 +76,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 14px;
-    line-height: 20px;
+    font-size: calc(14px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
     font-weight: 500;
   }
   .meta {
@@ -86,8 +86,8 @@
     align-items: center;
     gap: 4px 14px;
     margin-top: 4px;
-    font-size: 12px;
-    line-height: 16px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
     color: var(--ink-3);
   }
   /* Items are separated by spacing only: a text "·" could start a wrapped line. */
@@ -113,8 +113,8 @@
   }
   .note {
     margin-top: 6px;
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
     color: var(--ink-2);
     overflow-wrap: anywhere;
   }

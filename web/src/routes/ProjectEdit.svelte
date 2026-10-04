@@ -3,7 +3,7 @@
   import type { BoardView, Effort, Project, ProjectConfig } from '../../../shared/types.ts';
   import { api } from '../lib/api.ts';
   import { app, toast } from '../lib/store.svelte.ts';
-  import { go } from '../lib/router.svelte.ts';
+  import { go, guardNavigation, route } from '../lib/router.svelte.ts';
   import Icon from '../components/Icon.svelte';
   import Toggle from '../components/Toggle.svelte';
   import Segmented from '../components/Segmented.svelte';
@@ -111,6 +111,21 @@
       : (Object.keys({ ...baseline, ...current }) as (keyof ProjectConfig)[]).filter((k) => JSON.stringify(baseline[k]) !== JSON.stringify(current[k])),
   );
 
+  // ---- unsaved changes: closing the tab or opening another page asks first ----
+  const dirty = $derived(id === null ? JSON.stringify(current) !== JSON.stringify(norm(blank, false)) : changed.length > 0);
+  let leaving = false; // saved, added or removed: the navigation that follows is ours, not a loss
+  $effect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      if (leaving) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  });
+  $effect(() => guardNavigation((to) => dirty && !leaving && to.path !== route.path));
+
   // ---- validation: inline, on blur and on submit ----
   const isAbs = (s: string) => /^(\/|~|[A-Za-z]:[\\/]|\\\\)/.test(s.trim());
   const errors = $derived({
@@ -173,6 +188,7 @@
       if (id === null) {
         const p = await api.post<Project>('/projects', body);
         toast('info', 'Project added', p.name);
+        leaving = true;
         go(`/projects/${p.id}`);
       } else {
         await api.put(`/projects/${id}`, body);
@@ -211,6 +227,7 @@
     try {
       await api.del(`/projects/${id}`);
       toast('info', 'Project removed', form.name);
+      leaving = true;
       go('/projects');
     } catch (e) {
       toast('error', 'Could not remove the project', (e as Error).message);
@@ -436,7 +453,7 @@
                 </li>
                 {#if l.name.toLowerCase() === 'this week' && l.cards.length}
                   <li class="next">
-                    {#each l.cards.slice(0, 5) as c, i (c.id)}<div class="nx" class:first={i === 0} title={c.title}>{#if i === 0}<span class="nl">next</span>{/if}{c.title}</div>{/each}
+                    {#each l.cards.slice(0, 5) as c, i (c.id ?? `${i}:${c.title}`)}<div class="nx" class:first={i === 0} title={c.title}>{#if i === 0}<span class="nl">next</span>{/if}{c.title}</div>{/each}
                   </li>
                 {/if}
                 {#if l.name.toLowerCase() === 'testing' && l.cards.length && project}
@@ -566,8 +583,8 @@
     margin-top: 14px;
     padding: 10px 12px;
     border-radius: var(--r-md);
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
   }
   .callout :global(svg) {
     flex-shrink: 0;
@@ -598,6 +615,8 @@
     flex-wrap: wrap;
     gap: 16px 32px;
     align-items: flex-start;
+    /* the dial's names sit above its arc and reach out of its box: keep them clear of the field above */
+    margin-top: 16px;
   }
   .dial {
     flex: 0 0 auto;
@@ -628,14 +647,14 @@
   .effort .lbl {
     display: block;
     margin-bottom: 6px;
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
     font-weight: 550;
   }
   .why {
     margin-top: 6px;
-    font-size: 12px;
-    line-height: 17px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(17px * var(--fs, 1));
     color: var(--ink-3);
   }
   .why summary {
@@ -680,8 +699,8 @@
   .desc {
     max-width: 72ch;
     margin: -4px 0 12px;
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
     color: var(--ink-3);
   }
   .extra {
@@ -690,8 +709,13 @@
     min-height: 112px;
     padding: 10px 12px;
     resize: vertical;
-    font-size: 14px;
-    line-height: 22px;
+    font-size: calc(14px * var(--fs, 1));
+    line-height: calc(22px * var(--fs, 1));
+  }
+  @media (pointer: coarse) {
+    .extra {
+      font-size: max(16px, calc(14px * var(--fs, 1))); /* iOS zooms the page on focus below 16px */
+    }
   }
   .lanes {
     display: flex;
@@ -705,7 +729,7 @@
     gap: 8px;
   }
   .cnt {
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     color: var(--ink-2);
   }
   .next {
@@ -720,8 +744,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 13px;
-    line-height: 20px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
     color: var(--ink-3);
   }
   .tc {
@@ -741,15 +765,15 @@
   }
   .nl {
     margin-right: 6px;
-    font-size: 11px;
+    font-size: calc(11px * var(--fs, 1));
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
     color: var(--usage-ink);
   }
   .confirm {
-    font-size: 14px;
-    line-height: 20px;
+    font-size: calc(14px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
     overflow-wrap: anywhere;
   }
   .confirm-acts {

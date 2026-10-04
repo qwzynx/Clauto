@@ -6,6 +6,7 @@
 
   // A toast-shaped "x paused · Undo" bar. The shared toast store has no action button yet,
   // so the Projects list shows this one itself. Lives 6s; hovering or focusing holds it.
+  // It sits above the toast stack (Toasts publishes its height as --toasts-h), so the two never overlap.
   let { message, onundo, onclose }: { message: string; onundo: () => void; onclose: () => void } = $props();
 
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -37,7 +38,8 @@
     z-index: 59;
     left: 12px;
     right: 12px;
-    bottom: calc(var(--tabbar-h, 0px) + 12px + env(safe-area-inset-bottom));
+    bottom: calc(var(--tabbar-h, 0px) + 12px + env(safe-area-inset-bottom) + var(--toasts-h, 0px));
+    transition: bottom var(--dur-3) var(--ease-out);
     display: flex;
     align-items: center;
     gap: 10px;
@@ -48,12 +50,13 @@
     border-radius: var(--r-lg);
     background: var(--surface-raised);
     box-shadow: var(--e2);
-    font-size: 14px;
+    font-size: calc(14px * var(--fs, 1));
   }
   @media (min-width: 768px) {
     .undo {
       left: auto;
-      right: 16px;
+      right: 24px;
+      bottom: calc(24px + var(--toasts-h, 0px));
       margin-inline: 0;
       width: 360px;
     }

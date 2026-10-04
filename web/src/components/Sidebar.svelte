@@ -11,7 +11,8 @@
   import { app, ui } from '../lib/store.svelte.ts';
   import { route } from '../lib/router.svelte.ts';
   import { tooltip } from '../lib/tooltip.ts';
-  import { applyTheme, getThemeReactive, newPrompt } from '../lib/commands.svelte.ts';
+  import { newPrompt } from '../lib/commands.svelte.ts';
+  import { setTheme, theme as themeStore } from '../lib/prefs.svelte.ts';
 
   // The navigation: the full sidebar (≥1280 and the tablet/phone overlay) or the 72px rail.
   let {
@@ -31,7 +32,7 @@
   } = $props();
 
   const idx = $derived(activeIndex(route.parts[0]));
-  const theme = $derived(getThemeReactive());
+  const theme = $derived(themeStore.pref);
   const link = $derived(app.link);
   const linkTone = $derived(link === 'live' ? 'good' : link === 'reconnecting' ? 'warning' : 'critical');
   const linkText = $derived(link === 'live' ? 'Live' : link === 'reconnecting' ? 'Reconnecting…' : 'Offline');
@@ -45,7 +46,7 @@
   const THEMES = [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']] as const;
   function cycleTheme() {
     const next = THEMES[(THEMES.findIndex(([k]) => k === theme) + 1) % 3][0];
-    applyTheme(next);
+    setTheme(next);
   }
   const themeLabel = $derived(THEMES.find(([k]) => k === theme)?.[1] ?? 'System');
 </script>
@@ -67,7 +68,7 @@
       <Icon name="panel-left" size={18} />
     </button>
     <ul class="navlist" style="--idx: {idx}">
-      <span class="bar" class:off={idx < 0} aria-hidden="true"></span>
+      <li class="bar-li" aria-hidden="true"><span class="bar" class:off={idx < 0}></span></li>
       {#each NAV as item (item.id)}
         {@const active = route.parts[0] === item.match || (!route.parts[0] && item.match === '')}
         <li>
@@ -119,7 +120,7 @@
     </div>
 
     <ul class="navlist" style="--idx: {idx}">
-      <span class="bar" class:off={idx < 0} aria-hidden="true"></span>
+      <li class="bar-li" aria-hidden="true"><span class="bar" class:off={idx < 0}></span></li>
       {#each NAV as item (item.id)}
         {@const active = route.parts[0] === item.match || (!route.parts[0] && item.match === '')}
         <li>
@@ -165,7 +166,7 @@
       </div>
       <p class="ver">v{app.state?.version ?? ''} · Data stays on this machine</p>
       <div class="foot-ctl">
-        <Segmented options={THEMES} value={theme} label="Theme" size="sm" onchange={applyTheme} />
+        <Segmented options={THEMES} value={theme} label="Theme" size="sm" onchange={setTheme} />
       </div>
     </div>
   </nav>
@@ -197,6 +198,11 @@
     list-style: none;
     margin: 0;
     padding: 0;
+  }
+  .bar-li {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
   }
   .bar {
     position: absolute;
@@ -239,7 +245,7 @@
     align-items: center;
     gap: 10px;
     border-radius: var(--r-md);
-    font-size: 16px;
+    font-size: calc(16px * var(--fs, 1));
     font-weight: 650;
     letter-spacing: -0.01em;
     color: var(--ink-1);
@@ -253,13 +259,13 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    height: 36px;
+    min-height: 36px;
     padding: 0 10px;
     border: 1px solid var(--line);
     border-radius: var(--r-md);
     background: var(--surface-1);
     color: var(--ink-2);
-    font-size: 13.5px;
+    font-size: calc(13.5px * var(--fs, 1));
     text-align: left;
     white-space: nowrap;
     transition:
@@ -286,12 +292,12 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    height: 40px;
+    min-height: 40px;
     margin-bottom: 2px;
     padding: 0 10px;
     border-radius: var(--r-md);
     color: var(--ink-2);
-    font-size: 14px;
+    font-size: calc(14px * var(--fs, 1));
     font-weight: 500;
     transition:
       background-color var(--dur-2),
@@ -335,11 +341,11 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    height: 34px;
+    min-height: 34px;
     padding: 0 10px;
     border-radius: var(--r-md);
     color: var(--ink-2);
-    font-size: 13.5px;
+    font-size: calc(13.5px * var(--fs, 1));
     transition: background-color var(--dur-2);
   }
   .prow:hover {
@@ -359,7 +365,7 @@
     justify-content: center;
     width: 16px;
     flex-shrink: 0;
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
   }
   .pname {
@@ -379,17 +385,17 @@
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     font-weight: 600;
     color: var(--critical-ink);
   }
   .paused {
-    font-size: 11px;
+    font-size: calc(11px * var(--fs, 1));
     color: var(--ink-3);
     padding: 0 6px;
     border: 1px solid var(--line);
     border-radius: 999px;
-    line-height: 16px;
+    line-height: calc(16px * var(--fs, 1));
   }
   .prow.add {
     color: var(--ink-3);
@@ -403,7 +409,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     color: var(--ink-2);
   }
   .conn-t {
@@ -411,8 +417,8 @@
   }
   .ver {
     margin: 0 0 10px 16px;
-    font-size: 12px;
-    line-height: 16px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
     color: var(--ink-3);
   }
   .foot-ctl :global(.seg) {
@@ -490,8 +496,9 @@
     display: inline-flex;
   }
   .rail-lbl {
-    font-size: 11px;
-    line-height: 13px;
+    /* the 72px rail: labels follow the text size only up to 115% */
+    font-size: calc(11px * min(var(--fs, 1), 1.15));
+    line-height: calc(13px * min(var(--fs, 1), 1.15));
     font-weight: 550;
   }
   .rail-foot {
@@ -514,10 +521,14 @@
     }
     .nav-item,
     .qa {
-      height: 44px;
+      min-height: 44px;
     }
     .prow {
-      height: 44px;
+      min-height: 44px;
+    }
+    .railbtn {
+      width: 44px;
+      min-height: 44px;
     }
   }
 </style>

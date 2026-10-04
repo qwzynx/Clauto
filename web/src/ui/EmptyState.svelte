@@ -56,15 +56,15 @@
     margin-bottom: 8px;
   }
   .empty-title {
-    font-size: 15px;
-    line-height: 22px;
+    font-size: calc(15px * var(--fs, 1));
+    line-height: calc(22px * var(--fs, 1));
     font-weight: 600;
   }
   .empty-desc {
     max-width: 44ch;
     margin-top: 4px;
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
     color: var(--ink-2);
   }
   .empty-action {

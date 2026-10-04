@@ -57,7 +57,7 @@
     gap: 2px;
     margin-bottom: 4px;
     margin-left: -3px;
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     color: var(--ink-2);
     border-radius: 4px;
   }
@@ -67,7 +67,8 @@
   .pg-sub {
     margin-top: 4px;
     max-width: var(--prose);
-    font-size: 14px;
+    overflow-wrap: anywhere; /* a long folder path in the subtitle must wrap, not widen the page */
+    font-size: calc(14px * var(--fs, 1));
     color: var(--ink-2);
   }
   .pg-actions {

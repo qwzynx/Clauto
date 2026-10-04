@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import type { Project } from '../../../shared/types.ts';
   import { api } from '../lib/api.ts';
   import { app, toast } from '../lib/store.svelte.ts';
@@ -14,9 +14,39 @@
   import EmptyState from '../ui/EmptyState.svelte';
 
   let list = $state<Project[]>([]);
+  // An optimistic order (ids) that the server has not shown back yet. State pushes that arrive meanwhile still
+  // refresh each row's data, but must not put the old order back under the person's hand.
+  let wanted: number[] | null = null;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
-    list = [...(app.state?.projects ?? [])];
+    const server = app.state?.projects ?? [];
+    untrack(() => {
+      if (wanted) {
+        const byId = new Map(server.map((p) => [p.id, p]));
+        const sameSet = wanted.length === server.length && wanted.every((id) => byId.has(id));
+        if (!sameSet) wanted = null; // a project was added or removed: the server's list is the truth
+        else if (!server.every((p, i) => p.id === wanted![i])) {
+          list = wanted.map((id) => byId.get(id)!);
+          return;
+        } else wanted = null; // the server now agrees
+      }
+      list = [...server];
+    });
   });
+  $effect(() => () => clearTimeout(settleTimer));
+  function settle(ok: boolean) {
+    clearTimeout(settleTimer);
+    if (!ok) {
+      wanted = null;
+      list = [...(app.state?.projects ?? [])];
+      return;
+    }
+    // The push carrying the new order normally arrives with (or just before) the response; don't wait on it forever.
+    settleTimer = setTimeout(() => {
+      wanted = null;
+      list = [...(app.state?.projects ?? [])];
+    }, 3000);
+  }
 
   let reviewing = $state<Project | null>(null);
   let announce = $state('');
@@ -26,17 +56,22 @@
   const board = (id: number) => app.state?.boards.find((b) => b.projectId === id);
 
   // ---- reorder: optimistic, rolled back when the server refuses ----
+  let orderSeq = 0;
   async function saveOrder(next: Project[], moved: Project) {
-    const prev = list;
+    const mine = ++orderSeq;
     const focused = document.activeElement as HTMLElement | null;
     list = next;
+    wanted = next.map((p) => p.id);
+    clearTimeout(settleTimer);
     // Moving a row's DOM node drops focus; put it back so Alt+↑/↓ can be repeated.
     tick().then(() => focused?.isConnected && document.activeElement !== focused && focused.focus({ preventScroll: true }));
     announce = `${moved.name} moved to position ${next.findIndex((p) => p.id === moved.id) + 1} of ${next.length}`;
     try {
       await api.post('/projects/reorder', { ids: next.map((p) => p.id) });
+      if (mine === orderSeq) settle(true);
     } catch (e) {
-      list = prev;
+      // Back to what the server has (a later move that is still pending carries the whole order itself).
+      if (mine === orderSeq) settle(false);
       announce = `Could not move ${moved.name}; the order is unchanged`;
       toast('error', 'Could not reorder', (e as Error).message);
     }

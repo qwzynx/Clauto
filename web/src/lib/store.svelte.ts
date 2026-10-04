@@ -1,12 +1,13 @@
 import type { AppState, BoardEvent, Preview, PushEvent, RunSummary, ShipJob } from '../../../shared/types.ts';
-import { PREF, readPref, writePref } from './prefs.svelte.ts';
+import { PREF, onClearPrefs, readPref, writePref } from './prefs.svelte.ts';
+import { a11y } from './a11y.svelte.ts';
 
 export interface Toast {
   id: number;
   level: 'info' | 'warn' | 'error';
   title: string;
   body: string;
-  /** Total lifetime in ms (5s, errors 9s). */
+  /** Total lifetime in ms (5s, errors 9s; longer or 0 = until closed, per Settings › Accessibility). */
   ttl: number;
   /** True while the pointer or focus is on it: the lifetime is on hold. */
   paused: boolean;
@@ -31,6 +32,8 @@ export const app = $state({
   auth: { needed: false, pinSet: true },
   toasts: [] as Toast[],
   logs: {} as Record<number, LogLine[]>,
+  /** How many of a run's oldest lines were trimmed off app.logs[id]: line i of that array is line logBase[id] + i of the run. */
+  logBase: {} as Record<number, number>,
   finished: {} as Record<number, RunSummary>,
   lastBoardEvent: null as BoardEvent | null,
   /** Newest first: the last 10 from /api/history, then every live `board` event (max 30), projectName filled. */
@@ -83,6 +86,7 @@ export function toggleSidebar(open = !ui.sidebar) {
   ui.sidebar = open;
   writePref(PREF.sidebar, open);
 }
+onClearPrefs(() => (ui.sidebar = true));
 
 // ---- toasts ----------------------------------------------------------------
 
@@ -91,9 +95,11 @@ const timers = new Map<number, { timer: ReturnType<typeof setTimeout> | null; re
 
 export function toast(level: Toast['level'], title: string, body = '') {
   const id = ++toastId;
-  const ttl = level === 'error' ? 9000 : 5000;
+  // Settings › Accessibility › Notifications: normal, 2.5x longer, or until closed (ttl 0: no timer at all).
+  const base = level === 'error' ? 9000 : 5000;
+  const ttl = a11y.notifyTime === 'sticky' ? 0 : a11y.notifyTime === 'long' ? base * 2.5 : base;
   app.toasts.push({ id, level, title, body, ttl, paused: false });
-  timers.set(id, { timer: setTimeout(() => dismiss(id), ttl), remaining: ttl, startedAt: Date.now() });
+  if (ttl) timers.set(id, { timer: setTimeout(() => dismiss(id), ttl), remaining: ttl, startedAt: Date.now() });
   return id;
 }
 export function dismiss(id: number) {
@@ -158,6 +164,44 @@ function linkUp() {
   app.link = 'live';
 }
 
+// ---- run logs ---------------------------------------------------------------
+
+const LOG_MAX = 2000;
+const LOG_TRIM = 500;
+/** Live logs kept for this many finished runs (the stored log is one fetch away), and this many in all. */
+const KEEP_LOGS = 20;
+const KEEP_LOG_BUFFERS = 40;
+const KEEP_FINISHED = 200;
+const finishedOrder: number[] = [];
+
+function pushLog(runId: number, line: LogLine) {
+  const lines = (app.logs[runId] ??= []);
+  lines.push(line);
+  if (lines.length > LOG_MAX) {
+    lines.splice(0, LOG_TRIM);
+    app.logBase[runId] = (app.logBase[runId] ?? 0) + LOG_TRIM;
+  }
+}
+
+function finishRun(run: RunSummary) {
+  app.finished[run.id] = run;
+  const seen = finishedOrder.indexOf(run.id);
+  if (seen >= 0) finishedOrder.splice(seen, 1);
+  finishedOrder.push(run.id);
+  // A long session would otherwise keep every log it ever streamed.
+  for (const id of finishedOrder.slice(0, Math.max(0, finishedOrder.length - KEEP_LOGS))) {
+    delete app.logs[id];
+    delete app.logBase[id];
+  }
+  for (const id of finishedOrder.splice(0, Math.max(0, finishedOrder.length - KEEP_FINISHED))) delete app.finished[id];
+  const buffers = Object.keys(app.logs).map(Number).sort((a, b) => a - b);
+  for (const id of buffers.slice(0, Math.max(0, buffers.length - KEEP_LOG_BUFFERS))) {
+    if (id === ui.activeRunId) continue;
+    delete app.logs[id];
+    delete app.logBase[id];
+  }
+}
+
 // ---- recent board events ---------------------------------------------------
 
 function withProject(e: BoardEvent): BoardEvent {
@@ -201,18 +245,22 @@ export function connect() {
   source.onmessage = (msg) => {
     app.lastMessageAt = Date.now();
     if (app.link !== 'live') linkUp();
-    const e = JSON.parse(msg.data) as PushEvent;
+    let e: PushEvent;
+    try {
+      e = JSON.parse(msg.data) as PushEvent;
+    } catch {
+      return; // a malformed frame must not stop the stream's handler
+    }
     switch (e.type) {
       case 'state':
         app.state = app.state ? { ...app.state, ...e.data } : (e.data as AppState);
         seedEvents();
         break;
       case 'run-log':
-        (app.logs[e.runId] ??= []).push({ line: e.line, kind: e.kind });
-        if (app.logs[e.runId].length > 2000) app.logs[e.runId].splice(0, 500);
+        pushLog(e.runId, { line: e.line, kind: e.kind });
         break;
       case 'run-done':
-        app.finished[e.run.id] = e.run;
+        finishRun(e.run);
         break;
       case 'board':
         app.lastBoardEvent = e.event;
@@ -257,4 +305,19 @@ export function reconnect() {
   connect();
 }
 
-setInterval(() => (app.now = Date.now()), 1000);
+// The clock ticks once a second for "2m ago" labels. A hidden tab doesn't need that: stop, and catch up when it is shown again.
+let clock: ReturnType<typeof setInterval> | null = null;
+function startClock() {
+  if (clock || document.hidden) return;
+  clock = setInterval(() => (app.now = Date.now()), 1000);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (clock) clearInterval(clock);
+    clock = null;
+  } else {
+    app.now = Date.now();
+    startClock();
+  }
+});
+startClock();

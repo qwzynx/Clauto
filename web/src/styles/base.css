@@ -1,11 +1,25 @@
 /* Base element styles. */
+html {
+  /* --fs is the person's text size (1 = 100%, set by lib/a11y.svelte.ts). Every font size in the app is
+     calc(Npx * var(--fs, 1)) or rem, so this one number scales the text and nothing else. */
+  --fs: 1;
+  /* A focused control scrolls into view clear of the sticky top bar and the bottom bars (save bar, tab bar). */
+  --sp-top: calc(72px + env(safe-area-inset-top));
+  scroll-padding-top: var(--sp-top);
+  scroll-padding-bottom: 100px;
+  font-size: calc(14px * var(--fs, 1));
+}
+@media (max-width: 767.98px) {
+  html {
+    scroll-padding-bottom: 140px;
+  }
+}
 html,
 body {
   background: var(--bg);
   color: var(--ink-1);
   font-family: var(--font-sans);
-  font-size: 14px;
-  line-height: 21px;
+  line-height: calc(21px * var(--fs, 1));
   font-feature-settings: 'cv11', 'ss01';
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
@@ -31,7 +45,7 @@ select {
 }
 
 :focus-visible {
-  outline: 2px solid var(--focus);
+  outline: var(--focus-w, 2px) solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -39,8 +53,8 @@ select {
   background: color-mix(in srgb, var(--focus) 25%, transparent);
 }
 
-/* Modal open: the page behind does not scroll. */
-html:has(dialog.dlg[open]) {
+/* Modal open (dialogs, the command palette): the page behind does not scroll. */
+html:has(dialog[open]) {
   overflow: hidden;
 }
 

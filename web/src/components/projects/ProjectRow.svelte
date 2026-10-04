@@ -42,11 +42,22 @@
   const counts = $derived(board?.counts ?? {});
   const n = (k: string) => counts[k] ?? 0;
   const hasCounts = $derived(Object.keys(counts).length > 0);
+  // The board error can be long: it is cut to one line, and opens in full on a click or key press.
+  let errOpen = $state(false);
 
+  // Alt+↑/↓ reorders, from the grip or anywhere in the row (the label says so).
   function key(e: KeyboardEvent) {
     if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
     e.preventDefault();
     onmove(e.key === 'ArrowUp' ? -1 : 1);
+  }
+  // Plain ↑/↓ on a grip only moves between the rows' grips.
+  function gripKey(e: KeyboardEvent) {
+    if (e.altKey || e.ctrlKey || e.metaKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault();
+    const row = (e.currentTarget as HTMLElement).closest('li');
+    const next = e.key === 'ArrowUp' ? row?.previousElementSibling : row?.nextElementSibling;
+    next?.querySelector<HTMLElement>('.grip')?.focus();
   }
 </script>
 
@@ -65,12 +76,7 @@
         onpointerdown={() => ondragarm(true)}
         onpointerup={() => ondragarm(false)}
         onpointercancel={() => ondragarm(false)}
-        onkeydown={(e) => {
-          if (!e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-            e.preventDefault();
-            onmove(e.key === 'ArrowUp' ? -1 : 1);
-          }
-        }}
+        onkeydown={gripKey}
       ><Icon name="grip" size={16} /></button>
       <span class="prio tabular" title="Priority {index + 1}" aria-hidden="true">{index + 1}</span>
     {/if}
@@ -96,7 +102,10 @@
       {#if working}
         <span class="working"><Spinner size={12} label="Working" />working<span class="sep">·</span><span class="step">{working.step}</span></span>
       {:else if board?.error}
-        <span class="lanes warn" title={board.error}><Icon name="alert" size={13} /><span class="clip">{board.error}</span></span>
+        <span class="lanes warn" class:open={errOpen}>
+          <Icon name="alert" size={13} />
+          <button type="button" class="errtxt" aria-expanded={errOpen} onclick={() => (errOpen = !errOpen)}>{board.error}</button>
+        </span>
       {:else if hasCounts}
         <span class="lanes" aria-label="Board: {n('This week')} this week, {n('Doing')} doing, {n('Blocked')} blocked, {n('Testing')} testing">
           <span title="This week">{n('This week')} this week</span>
@@ -115,7 +124,7 @@
   </div>
 
   <div class="side">
-    <Toggle bare checked={p.enabled} label="{p.enabled ? 'Enabled' : 'Paused'}: {p.name}" onchange={ontoggle} />
+    <Toggle bare checked={p.enabled} label={p.name} onchange={ontoggle} />
     <a href="#/projects/{p.id}" class="btn btn-ghost btn-icon btn-sm" aria-label="Edit {p.name}"><Icon name="chevron" size={18} /></a>
   </div>
 </li>
@@ -186,7 +195,7 @@
     border-radius: var(--r-sm);
     background: var(--surface-2);
     box-shadow: inset 0 0 0 1px var(--line-subtle);
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     font-weight: 650;
     color: var(--ink-2);
   }
@@ -230,8 +239,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 15px;
-    line-height: 22px;
+    font-size: calc(15px * var(--fs, 1));
+    line-height: calc(22px * var(--fs, 1));
     font-weight: 600;
     letter-spacing: -0.005em;
     border-radius: var(--r-xs);
@@ -253,8 +262,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-family: var(--font-mono);
-    font-size: 12px;
-    line-height: 16px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
     color: var(--ink-3);
   }
   .tags {
@@ -265,14 +274,14 @@
   }
   .tag.mono {
     font-family: var(--font-mono);
-    font-size: 11.5px;
+    font-size: calc(11.5px * var(--fs, 1));
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .live {
     margin-top: 2px;
-    font-size: 12.5px;
-    line-height: 18px;
+    font-size: calc(12.5px * var(--fs, 1));
+    line-height: calc(18px * var(--fs, 1));
     color: var(--ink-2);
     min-width: 0;
   }
@@ -312,11 +321,28 @@
   .lanes.warn :global(svg) {
     flex-shrink: 0;
   }
-  .clip {
+  .errtxt {
+    min-width: 0;
     overflow: hidden;
+    text-align: left;
     text-overflow: ellipsis;
     white-space: nowrap;
-    min-width: 0;
+    color: inherit;
+  }
+  .errtxt:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .lanes.warn.open {
+    align-items: flex-start;
+  }
+  .lanes.warn.open .errtxt {
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .lanes.warn.open :global(svg) {
+    margin-top: 2px;
   }
   .working {
     flex-wrap: nowrap;

@@ -10,6 +10,9 @@
   import OfflineBanner from './OfflineBanner.svelte';
   import CommandPalette from './CommandPalette.svelte';
   import ShortcutsDialog from './ShortcutsDialog.svelte';
+  import NavGuard from './NavGuard.svelte';
+  import ErrorState from '../ui/ErrorState.svelte';
+  import Panel from '../ui/Panel.svelte';
   import StatusSurface from './StatusSurface.svelte';
   import { app, ui, toggleSidebar } from '../lib/store.svelte.ts';
   import { route, go } from '../lib/router.svelte.ts';
@@ -21,6 +24,7 @@
   import { autopilotView, gauges } from './status.svelte.ts';
   import { trackSeen } from './seen.svelte.ts';
   import { focusTitleSoon, pageTitle, watchTitle } from './pagetitle.svelte.ts';
+  import { NAV } from './nav.ts';
 
   let { children }: { children: Snippet } = $props();
 
@@ -52,12 +56,15 @@
     return () => clearTimeout(t);
   });
 
-  // ---- the window title carries the status (shows in a taskbar entry) --------
+  // ---- the window title names the page, and carries the status (shows in a taskbar entry) --------
+  // "Runs · Clauto", or "Working · Claude 40% · Codex 12% — Runs · Clauto" once autopilot is known.
+  const pageName = $derived(pageTitle.text || NAV.find((n) => n.match === page)?.label || '');
   $effect(() => {
     const ap = autopilotView();
     const claude = gauges('claude');
     const codex = gauges('codex');
-    document.title = ap && claude && codex ? `${ap.short} · Claude ${pct(claude.window.value)} · Codex ${pct(codex.window.value)} — Clauto` : 'Clauto';
+    const here = pageName ? `${pageName} · Clauto` : 'Clauto';
+    document.title = ap && claude && codex ? `${ap.short} · Claude ${pct(claude.window.value)} · Codex ${pct(codex.window.value)} — ${here}` : here;
   });
 
   $effect(trackSeen);
@@ -67,13 +74,13 @@
   // shortcut() pushes onto a reactive list, so register untracked or this effect would depend on (and loop over) the list.
   $effect(() => {
     const offs = untrack(() => [
-      shortcut({ keys: ['mod+k'], allowInInput: true, run: () => (ui.paletteOpen = !ui.paletteOpen) }),
-      shortcut({ keys: '/', when: noModal, run: () => void newPrompt() }),
-      shortcut({ keys: '?', when: noModal, run: () => (ui.shortcutsOpen = true) }),
-      shortcut({ keys: '[', when: () => media.desktop && noModal(), run: () => toggleSidebar() }),
+      shortcut({ keys: ['mod+k'], allowInInput: true, label: 'Command palette', group: 'General', run: () => (ui.paletteOpen = !ui.paletteOpen) }),
+      shortcut({ keys: '/', when: noModal, label: 'Focus the prompt', group: 'General', run: () => void newPrompt() }),
+      shortcut({ keys: '?', when: noModal, label: 'Keyboard shortcuts', group: 'General', run: () => (ui.shortcutsOpen = true) }),
+      shortcut({ keys: '[', when: () => media.desktop && noModal(), label: 'Collapse or expand the sidebar', group: 'General', run: () => toggleSidebar() }),
       ...(
-        [['d', '/'], ['h', '/history'], ['r', '/runs'], ['p', '/projects'], ['s', '/settings']] as const
-      ).map(([k, path]) => shortcut({ keys: `g ${k}`, when: noModal, run: () => go(path) })),
+        [['d', '/', 'Dashboard'], ['h', '/history', 'Board history'], ['r', '/runs', 'Runs'], ['p', '/projects', 'Projects'], ['s', '/settings', 'Settings']] as const
+      ).map(([k, path, label]) => shortcut({ keys: `g ${k}`, when: noModal, label, group: 'Go to', run: () => go(path) })),
     ]);
     return () => offs.forEach((off) => off());
   });
@@ -148,7 +155,16 @@
       {:else}
         {#key routeKey}
           <div class="page-enter {wide ? 'page-wide' : 'page'}">
-            {@render children()}
+            <svelte:boundary onerror={(e) => console.error(e)}>
+              {@render children()}
+              {#snippet failed(error, reset)}
+                <Panel>
+                  <ErrorState title="This page hit a problem" description={error instanceof Error ? error.message : String(error)} onretry={reset}>
+                    {#snippet action()}<button type="button" class="btn btn-sm" onclick={() => location.reload()}>Reload the page</button>{/snippet}
+                  </ErrorState>
+                </Panel>
+              {/snippet}
+            </svelte:boundary>
           </div>
         {/key}
       {/if}
@@ -173,6 +189,7 @@
   <StatusSurface anchor={statusEl} />
   <CommandPalette />
   <ShortcutsDialog />
+  <NavGuard />
   {#if shell.ship}<ShipDialog project={shell.ship} onclose={() => (shell.ship = null)} />{/if}
   <Toasts />
 </div>
@@ -264,7 +281,7 @@
   }
   @media (min-width: 768px) {
     .scrim {
-      backdrop-filter: blur(2px);
+      backdrop-filter: var(--glass-blur-sm);
     }
   }
 

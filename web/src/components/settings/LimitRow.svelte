@@ -29,16 +29,16 @@
     margin-bottom: 2px;
   }
   .lbl {
-    font-size: 14px;
-    line-height: 20px;
+    font-size: calc(14px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
     font-weight: 500;
     color: var(--ink-1);
   }
   .hint {
     max-width: 64ch;
     margin-top: 2px;
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
     color: var(--ink-3);
   }
 </style>

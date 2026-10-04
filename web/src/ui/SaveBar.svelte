@@ -64,15 +64,15 @@
     padding: 10px 12px 10px 16px;
     border: 1px solid var(--line);
     border-radius: var(--r-lg);
-    background: color-mix(in srgb, var(--surface-raised) 92%, transparent);
-    backdrop-filter: blur(12px);
+    background: var(--glass-raised);
+    backdrop-filter: var(--glass-blur);
     box-shadow: var(--e2);
   }
   .sb-msg {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    font-size: 14px;
+    font-size: calc(14px * var(--fs, 1));
     font-weight: 550;
   }
   .sb-dot {

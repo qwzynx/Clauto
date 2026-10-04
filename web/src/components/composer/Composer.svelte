@@ -226,7 +226,7 @@
     <PanelHeader title="Prompt">
       {#snippet meta()}
         {#if ui.followUp !== null}
-          <span class="chip" aria-pressed="true">
+          <span class="chip chip-on">
             Follow-up to run #{ui.followUp}
             <button type="button" class="x" aria-label="Cancel follow-up" onclick={() => (ui.followUp = null)}><Icon name="close" size={13} /></button>
           </span>
@@ -350,14 +350,18 @@
     height: auto;
     min-height: 68px;
     padding: 10px 12px;
-    font-size: 15px;
-    line-height: 24px;
+    font-size: calc(15px * var(--fs, 1));
+    line-height: calc(24px * var(--fs, 1));
     resize: none;
-    scroll-margin-top: calc(var(--topbar-h, 52px) + 8px);
   }
   @media (min-width: 768px) {
     .ta {
       min-height: 96px;
+    }
+  }
+  @media (pointer: coarse) {
+    .ta {
+      font-size: max(16px, calc(15px * var(--fs, 1))); /* iOS zooms the page on focus below 16px */
     }
   }
   .est {
@@ -368,8 +372,8 @@
     align-items: flex-start;
     gap: 6px;
     margin-top: 8px;
-    font-size: 13px;
-    line-height: 18px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(18px * var(--fs, 1));
     color: var(--warning-ink);
   }
   .warn :global(svg) {
@@ -387,7 +391,7 @@
   .mchip {
     min-width: 0;
     max-width: 100%;
-    height: 32px;
+    min-height: 32px;
   }
   .mtxt {
     min-width: 0;
@@ -406,8 +410,8 @@
   .note {
     flex: 1 1 12rem;
     min-width: 0;
-    font-size: 12px;
-    line-height: 16px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
     color: var(--ink-3);
   }
   .acts {

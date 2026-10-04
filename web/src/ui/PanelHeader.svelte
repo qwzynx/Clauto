@@ -55,8 +55,8 @@
     align-items: center;
     gap: 6px;
     min-width: 0;
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
     color: var(--ink-3);
   }
   .ph-spacer {

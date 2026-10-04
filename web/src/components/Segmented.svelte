@@ -99,15 +99,16 @@
     display: inline-grid;
     grid-auto-columns: 1fr;
     grid-auto-flow: column;
-    height: 32px;
+    min-height: 32px;
     padding: 2px;
     border-radius: 999px;
     background: var(--surface-3);
+    box-shadow: inset 0 0 0 1px var(--line-control);
     max-width: 100%;
     outline: none;
   }
   .seg-sm {
-    height: 28px;
+    min-height: 28px;
   }
   .seg.fit {
     grid-auto-columns: auto;
@@ -138,7 +139,7 @@
     min-width: 0;
     padding: 0 12px;
     border-radius: 999px;
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     font-weight: 550;
     color: var(--ink-3);
     white-space: nowrap;
@@ -148,7 +149,7 @@
   }
   .seg-sm .opt {
     padding: 0 8px;
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
   }
   .opt:hover:not(:disabled) {
     color: var(--ink-2);
@@ -161,10 +162,10 @@
   }
   @media (pointer: coarse) {
     .seg {
-      height: 40px;
+      min-height: 40px;
     }
     .seg-sm {
-      height: 36px;
+      min-height: 36px;
     }
   }
   @media (forced-colors: active) {

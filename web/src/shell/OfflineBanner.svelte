@@ -31,7 +31,7 @@
     background: var(--warning-wash);
     border-bottom: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
     color: var(--warning-ink);
-    font-size: 13.5px;
+    font-size: calc(13.5px * var(--fs, 1));
     animation: rise var(--dur-4) var(--ease-out);
   }
   .msg {

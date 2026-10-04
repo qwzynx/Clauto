@@ -50,7 +50,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-family: var(--font-mono);
-    font-size: 11.5px;
+    font-size: calc(11.5px * var(--fs, 1));
   }
   .live {
     color: var(--usage-ink);
@@ -66,8 +66,8 @@
     white-space: nowrap;
   }
   .used {
-    font-size: 14px;
-    line-height: 20px;
+    font-size: calc(14px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
     font-weight: 600;
     color: var(--ink-1);
   }

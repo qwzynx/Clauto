@@ -78,8 +78,8 @@
     width: auto;
     min-width: 160px;
     max-width: 260px;
-    height: 32px;
-    font-size: 13px;
+    min-height: 32px;
+    font-size: calc(13px * var(--fs, 1));
   }
   .fb-row {
     display: flex;
@@ -121,13 +121,13 @@
       flex: 1;
       width: auto;
       max-width: none;
-      height: 40px;
-      font-size: 14px;
+      min-height: 40px;
+      font-size: calc(14px * var(--fs, 1));
     }
   }
   @media (pointer: coarse) {
     .project {
-      height: 44px;
+      min-height: 44px;
     }
   }
 </style>

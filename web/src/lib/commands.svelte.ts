@@ -7,7 +7,7 @@ import type { Project } from '../../../shared/types.ts';
 import { app, ui, toggleSidebar } from './store.svelte.ts';
 import { route, go } from './router.svelte.ts';
 import { autopilot, refreshUsage, stopRun } from './actions.ts';
-import { PREF, getTheme, setTheme, writePref } from './prefs.svelte.ts';
+import { PREF, setTheme, theme, writePref } from './prefs.svelte.ts';
 import { media } from './media.svelte.ts';
 
 export interface Command {
@@ -43,6 +43,7 @@ export const SETTINGS_SECTIONS: [string, string][] = [
   ['access', 'Access from other devices'],
   ['service', 'Running 24/7'],
   ['appearance', 'Appearance'],
+  ['accessibility', 'Accessibility'],
 ];
 
 /** Go to the dashboard and focus the composer (the `/` key, the New prompt buttons). */
@@ -133,24 +134,13 @@ export function buildCommands(query: string): Command[] {
   for (const [id, label] of SETTINGS_SECTIONS) add({ id: `settings:${id}`, title: `Settings: ${label}`, group: 'Settings', icon: 'settings', run: () => go(`/settings/${id}`) });
 
   // Appearance
-  const theme = getThemeReactive();
   for (const [t, label] of [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']] as const)
-    add({ id: `theme:${t}`, title: `Theme: ${label}${theme === t ? ' (current)' : ''}`, group: 'Appearance', icon: t === 'dark' ? 'moon' : t === 'light' ? 'sun' : 'sliders', run: () => applyTheme(t) });
+    add({ id: `theme:${t}`, title: `Theme: ${label}${theme.pref === t ? ' (current)' : ''}`, group: 'Appearance', icon: t === 'dark' ? 'moon' : t === 'light' ? 'sun' : 'sliders', run: () => setTheme(t) });
   add({ id: 'nav:toggle', title: 'Toggle sidebar', group: 'Appearance', icon: 'panel-left', keys: '[', run: toggleNav });
 
   // Help
   add({ id: 'help:keys', title: 'Keyboard shortcuts', group: 'Help', icon: 'keyboard', keys: '?', keywords: 'help hotkeys', run: () => (ui.shortcutsOpen = true) });
   return out;
-}
-
-// The theme lives in localStorage; mirror it in a rune so the sidebar/palette re-render when it changes.
-const themeState = $state({ v: getTheme() });
-export function getThemeReactive() {
-  return themeState.v;
-}
-export function applyTheme(t: 'system' | 'light' | 'dark') {
-  setTheme(t);
-  themeState.v = t;
 }
 
 // ---- fuzzy match: prefix > word start > subsequence --------------------------

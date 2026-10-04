@@ -4,6 +4,7 @@
   import { cubicOut } from 'svelte/easing';
   import Segmented from './Segmented.svelte';
   import { dur } from '../lib/motion.svelte.ts';
+  import { a11y } from '../lib/a11y.svelte.ts';
 
   let {
     value = $bindable(0.5),
@@ -199,7 +200,7 @@
           y={p.lbl.y}
           text-anchor={p.at < 0.4 ? 'end' : p.at > 0.6 ? 'start' : 'middle'}
           dominant-baseline="middle"
-          style="font-size: 11.5px; font-weight: {preset === p.id ? 650 : 500}; fill: {preset === p.id ? 'var(--ink-1)' : 'var(--ink-3)'}"
+          style="font-size: calc(11.5px * min(var(--fs, 1), 1.25)); font-weight: {preset === p.id ? 650 : 500}; fill: {preset === p.id ? 'var(--ink-1)' : 'var(--ink-3)'}"
         >
           {p.label}
         </text>
@@ -210,8 +211,8 @@
       <circle r="9.5" fill="var(--surface-raised)" stroke="var(--ink-1)" stroke-width="2.5" class="knob" class:grab={dragging} />
     </g>
     <!-- centre readout -->
-    <text x={cx} y={cy - r * 0.34} text-anchor="middle" pointer-events="none" style="font-size: 15px; font-weight: 650; fill: var(--ink-1)">{caption}</text>
-    <text x={cx} y={cy - r * 0.34 + 18} text-anchor="middle" pointer-events="none" style="font-size: 11.5px; fill: var(--ink-3)">{sub}</text>
+    <text x={cx} y={cy - r * 0.34} text-anchor="middle" pointer-events="none" style="font-size: calc(15px * min(var(--fs, 1), 1.25)); font-weight: 650; fill: var(--ink-1)">{caption}</text>
+    <text x={cx} y={cy - r * 0.34 + 18} text-anchor="middle" pointer-events="none" style="font-size: calc(11.5px * min(var(--fs, 1), 1.25)); fill: var(--ink-3)">{sub}</text>
   </svg>
 
   <div class="mt-1">
@@ -219,7 +220,7 @@
       size="sm"
       label="{label} presets"
       options={PRESETS.map((p) => [p.id, p.label] as const)}
-      fit={PRESETS.length > 3}
+      fit={PRESETS.length > 3 || a11y.textSize > 100}
       value={preset}
       onchange={(id) => {
         value = PRESETS.find((p) => p.id === id)!.at;

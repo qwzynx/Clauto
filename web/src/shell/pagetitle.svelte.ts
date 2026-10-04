@@ -13,6 +13,7 @@ export function focusTitleSoon() {
 
 export function watchTitle(main: HTMLElement, topOffset: () => number): () => void {
   let io: IntersectionObserver | null = null;
+  let titleMo: MutationObserver | null = null;
   let cur: HTMLElement | null = null;
   let frame = 0;
 
@@ -21,7 +22,8 @@ export function watchTitle(main: HTMLElement, topOffset: () => number): () => vo
     const el = main.querySelector<HTMLElement>('#page-title');
     if (el !== cur) {
       io?.disconnect();
-      io = null;
+      titleMo?.disconnect();
+      io = titleMo = null;
       cur = el;
       if (!el) {
         pageTitle.text = '';
@@ -29,6 +31,9 @@ export function watchTitle(main: HTMLElement, topOffset: () => number): () => vo
       } else {
         io = new IntersectionObserver(([e]) => (pageTitle.visible = e.isIntersecting), { rootMargin: `-${topOffset()}px 0px 0px 0px` });
         io.observe(el);
+        // Only the heading's own text matters here, not the clock-driven text elsewhere on the page.
+        titleMo = new MutationObserver(schedule);
+        titleMo.observe(el, { childList: true, subtree: true, characterData: true });
       }
     }
     if (el) {
@@ -44,12 +49,15 @@ export function watchTitle(main: HTMLElement, topOffset: () => number): () => vo
   const schedule = () => {
     if (!frame) frame = requestAnimationFrame(attach);
   };
+  // A page swap adds or removes elements (childList). Text edits are not watched across the whole page: the
+  // "2m ago" labels change every second and would wake this for nothing; the heading is watched on its own above.
   const mo = new MutationObserver(schedule);
-  mo.observe(main, { childList: true, subtree: true, characterData: true });
+  mo.observe(main, { childList: true, subtree: true });
   schedule();
   return () => {
     mo.disconnect();
     io?.disconnect();
+    titleMo?.disconnect();
     if (frame) cancelAnimationFrame(frame);
   };
 }

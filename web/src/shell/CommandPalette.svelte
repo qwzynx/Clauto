@@ -157,7 +157,7 @@
   }
   @media (min-width: 768px) {
     .pal::backdrop {
-      backdrop-filter: blur(2px);
+      backdrop-filter: var(--glass-blur-sm);
     }
   }
   @media (max-width: 767.98px) {
@@ -174,7 +174,7 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    height: 52px;
+    min-height: 52px;
     padding: 0 16px;
     border-bottom: 1px solid var(--line-subtle);
     color: var(--ink-3);
@@ -182,16 +182,21 @@
   .q {
     flex: 1;
     min-width: 0;
-    height: 44px;
+    min-height: 44px;
     border: 0;
     background: transparent;
     color: var(--ink-1);
     font: inherit;
-    font-size: 15px;
+    font-size: calc(15px * var(--fs, 1));
     outline: none;
   }
   .q::placeholder {
     color: var(--ink-3);
+  }
+  @media (pointer: coarse) {
+    .q {
+      font-size: max(16px, calc(15px * var(--fs, 1))); /* iOS zooms the page on focus below 16px */
+    }
   }
   .list {
     flex: 1;
@@ -202,8 +207,8 @@
   }
   .grp {
     padding: 10px 10px 4px;
-    font-size: 11px;
-    line-height: 14px;
+    font-size: calc(11px * var(--fs, 1));
+    line-height: calc(14px * var(--fs, 1));
     font-weight: 600;
     letter-spacing: 0.06em;
     text-transform: uppercase;
@@ -216,7 +221,7 @@
     min-height: 40px;
     padding: 0 10px;
     border-radius: var(--r-md);
-    font-size: 14px;
+    font-size: calc(14px * var(--fs, 1));
     cursor: pointer;
   }
   .opt[aria-selected='true'] {
@@ -239,21 +244,21 @@
     white-space: nowrap;
   }
   .og {
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
   }
   .none {
     padding: 28px 12px;
     text-align: center;
     color: var(--ink-3);
-    font-size: 14px;
+    font-size: calc(14px * var(--fs, 1));
   }
   .foot {
     display: flex;
     gap: 16px;
     padding: 8px 14px;
     border-top: 1px solid var(--line-subtle);
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
   }
   .foot span {

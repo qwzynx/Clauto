@@ -52,6 +52,6 @@
   }
   .back {
     align-self: flex-start;
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
   }
 </style>

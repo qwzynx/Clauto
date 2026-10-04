@@ -3,27 +3,50 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#111110" media="(prefers-color-scheme: dark)" />
-    <meta name="theme-color" content="#f5f5f2" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#f5f5f2" />
     <meta name="description" content="Usage-aware prompting and kanban autopilot for Claude Code" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>Clauto</title>
     <script>
-      // Always carry a data-theme so the dark: variant works; follow the OS until the user picks one.
+      // Before first paint: the theme, the browser chrome color, and the accessibility settings, so nothing flashes.
+      // Mirrors lib/prefs.svelte.ts (theme) and lib/a11y.svelte.ts (the rest); keep them in step.
       (function () {
+        var de = document.documentElement;
+        var read = function (key, fallback) {
+          try {
+            var v = localStorage.getItem(key);
+            return v === null ? fallback : JSON.parse(v);
+          } catch (e) {
+            return fallback;
+          }
+        };
+
+        // Always carry a data-theme so the dark: variant works; follow the OS until the user picks one.
         var mq = matchMedia('(prefers-color-scheme: dark)');
         var stored = null;
         try { stored = localStorage.getItem('clauto-theme'); } catch (e) {}
         var apply = function () {
-          document.documentElement.dataset.theme = stored === 'light' || stored === 'dark' ? stored : mq.matches ? 'dark' : 'light';
+          var dark = stored === 'light' || stored === 'dark' ? stored === 'dark' : mq.matches;
+          de.dataset.theme = dark ? 'dark' : 'light';
+          // One theme-color for the shown theme (a media-split pair would follow the OS, not the chosen theme).
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', dark ? '#111110' : '#f5f5f2');
         };
         apply();
         mq.addEventListener('change', function () {
           try { stored = localStorage.getItem('clauto-theme'); } catch (e) {}
           apply();
         });
+
+        // Settings › Accessibility (absent attribute = follow the system / the default)
+        var motion = read('clauto.a11y.motion', 'system');
+        if (motion === 'reduce' || motion === 'full') de.dataset.motion = motion;
+        var size = Number(read('clauto.a11y.textSize', 100));
+        if (size >= 90 && size <= 150 && size !== 100) de.style.setProperty('--fs', String(size / 100));
+        if (read('clauto.a11y.contrast', 'system') === 'more') de.dataset.contrast = 'more';
+        if (read('clauto.a11y.palette', 'default') === 'cvd') de.dataset.palette = 'cvd';
       })();
     </script>
   </head>

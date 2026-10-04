@@ -79,7 +79,7 @@
     min-width: 0;
   }
   .kl {
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     color: var(--ink-2);
   }
   .kl.hinted {

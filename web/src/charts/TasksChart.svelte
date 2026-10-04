@@ -119,7 +119,7 @@
     margin: 0;
     padding: 0;
     list-style: none;
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     color: var(--ink-2);
   }
   .legend li {
@@ -138,7 +138,7 @@
     overflow: hidden;
   }
   .ax {
-    font-size: 10.5px;
+    font-size: calc(10.5px * var(--fs, 1));
     fill: var(--ink-3);
   }
   .bar {

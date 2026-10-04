@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { app, connect } from '../lib/store.svelte.ts';
   import Icon from '../components/Icon.svelte';
   import BrandMark from '../ui/BrandMark.svelte';
@@ -42,6 +42,8 @@
     }
     digits = ['', '', '', '', '', ''];
     shake();
+    // The cells are still disabled until Svelte applies busy = false; focusing one now would be ignored.
+    await tick();
     pin?.focusFirst();
   }
 
@@ -108,8 +110,8 @@
     margin: 6px auto 22px;
     max-width: 28ch;
     color: var(--ink-2);
-    font-size: 14px;
-    line-height: 20px;
+    font-size: calc(14px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
   }
   .msg {
     min-height: 40px;
@@ -117,13 +119,13 @@
   }
   .err {
     color: var(--critical-ink);
-    font-size: 13.5px;
+    font-size: calc(13.5px * var(--fs, 1));
     font-weight: 550;
   }
   .hint {
     margin-top: 14px;
     color: var(--ink-3);
-    font-size: 12.5px;
+    font-size: calc(12.5px * var(--fs, 1));
   }
   .cmd {
     display: flex;

@@ -156,11 +156,11 @@
     animation: fade-in 150ms var(--ease-out);
   }
   .ax {
-    font-size: 10.5px;
+    font-size: calc(10.5px * var(--fs, 1));
     fill: var(--ink-3);
   }
   .lim {
-    font-size: 10.5px;
+    font-size: calc(10.5px * var(--fs, 1));
     font-weight: 550;
     fill: var(--ink-2);
     paint-order: stroke;
@@ -168,7 +168,7 @@
     stroke-width: 3px;
   }
   .endv {
-    font-size: 11px;
+    font-size: calc(11px * var(--fs, 1));
     font-weight: 650;
     fill: var(--ink-1);
     paint-order: stroke;

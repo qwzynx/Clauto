@@ -5,7 +5,7 @@
   import type { BoardEvent, Estimate, UsageState } from '../../../../shared/types.ts';
   import { route } from '../../lib/router.svelte.ts';
   import { app, toast, type LogLine } from '../../lib/store.svelte.ts';
-  import { getTheme, setTheme, type Theme } from '../../lib/prefs.svelte.ts';
+  import { setTheme, theme as themeStore, type Theme } from '../../lib/prefs.svelte.ts';
   import { tooltip } from '../../lib/tooltip.ts';
   import { pct } from '../../lib/format.ts';
   import Icon from '../../components/Icon.svelte';
@@ -44,7 +44,7 @@
   import LogView from '../LogView.svelte';
   import BrandMark from '../BrandMark.svelte';
 
-  let theme = $state<Theme>(getTheme());
+  const theme = $derived(themeStore.pref);
   let seg = $state<'window' | 'week'>('window');
   let segSm = $state<'low' | 'balanced' | 'max'>('balanced');
   let on = $state(true);
@@ -156,7 +156,7 @@
         label="Theme"
         size="sm"
         options={[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']] as const}
-        bind:value={theme}
+        value={theme}
         onchange={(t) => setTheme(t)}
       />
     {/snippet}
@@ -581,14 +581,14 @@
     margin: 0;
   }
   figcaption {
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
   }
   .mini {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     font-weight: 550;
   }
   .meters {
@@ -615,7 +615,7 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     color: var(--ink-2);
   }
   .stats {

@@ -69,14 +69,14 @@
     display: inline-flex;
     align-items: baseline;
     gap: 6px;
-    height: 36px;
+    min-height: 36px;
     padding: 0 10px;
     border-radius: var(--r-sm) var(--r-sm) 0 0;
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     font-weight: 550;
     color: var(--ink-3);
     white-space: nowrap;
-    line-height: 36px;
+    line-height: 36px; /* centres the label in the tab; the tab grows (min-height) with bigger text */
     transition: color var(--dur-2);
   }
   .tab:hover {
@@ -104,7 +104,7 @@
   }
   @media (pointer: coarse) {
     .tab {
-      height: 44px;
+      min-height: 44px;
       line-height: 44px;
     }
   }

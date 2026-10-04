@@ -191,20 +191,20 @@
     gap: 10px;
   }
   .ap-title {
-    font-size: 17px;
-    line-height: 24px;
+    font-size: calc(17px * var(--fs, 1));
+    line-height: calc(24px * var(--fs, 1));
     font-weight: 650;
     letter-spacing: -0.012em;
   }
   .ap-time {
     margin-left: auto;
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     color: var(--ink-2);
   }
   .ap-reason {
     margin-top: 4px;
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
     color: var(--ink-2);
   }
   .task {
@@ -220,8 +220,8 @@
   }
   .task-title {
     margin-top: 2px;
-    font-size: 14px;
-    line-height: 20px;
+    font-size: calc(14px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
     font-weight: 550;
   }
   .ctl {
@@ -237,7 +237,7 @@
   }
   .hint {
     margin-top: 8px;
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     color: var(--ink-3);
   }
   .effort,
@@ -266,7 +266,7 @@
   .g-src {
     flex: 1;
     min-width: 0;
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -286,12 +286,12 @@
     min-width: 0;
   }
   .gb-l {
-    font-size: 14px;
+    font-size: calc(14px * var(--fs, 1));
     font-weight: 600;
   }
   .gb-s {
-    font-size: 12.5px;
-    line-height: 18px;
+    font-size: calc(12.5px * var(--fs, 1));
+    line-height: calc(18px * var(--fs, 1));
     color: var(--ink-2);
   }
   .gb-s.over {
@@ -303,6 +303,6 @@
     align-items: center;
     gap: 2px;
     align-self: flex-start;
-    font-size: 13.5px;
+    font-size: calc(13.5px * var(--fs, 1));
   }
 </style>

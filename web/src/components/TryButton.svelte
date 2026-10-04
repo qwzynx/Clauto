@@ -4,12 +4,15 @@
   import { go } from '../lib/router.svelte.ts';
   import { toast } from '../lib/store.svelte.ts';
   import Spinner from '../ui/Spinner.svelte';
+  import Popover from '../ui/Popover.svelte';
   import Icon from './Icon.svelte';
 
   // Start a finished card's version of the app (its branch, with the project's run command), open it, stop it.
   let { project, branch, cardId, title }: { project: Project; branch?: string; cardId?: string | null; title: string } = $props();
 
   let busy = $state(false);
+  let whyOpen = $state(false);
+  let whyBtn = $state<HTMLButtonElement>();
   const preview = $derived(previewFor(project.id));
   const mine = $derived(!!preview && (branch ? preview.branch === branch : !!cardId && preview.cards.includes(cardId)));
   const live = $derived(mine && (preview!.state === 'preparing' || preview!.state === 'running'));
@@ -53,10 +56,19 @@
       disabled={busy}
       aria-busy={busy || undefined}
       aria-label="{mine ? 'Try again' : 'Try it'}: {title}"
-      title={mine && preview?.error ? preview.error.split('\n')[0] : 'Start this version of the app to try it'}
+      title="Start this version of the app to try it"
     >
       {#if busy}<Spinner size={14} />{:else}<Icon name="play" size={14} />{/if}<span class="lbl">{mine ? 'Try again' : 'Try it'}</span>
     </button>
+    {#if mine && preview?.error}
+      <!-- The reason it failed is text a keyboard or a finger can reach, not a hover title. -->
+      <button bind:this={whyBtn} type="button" class="btn btn-ghost btn-sm why" aria-haspopup="dialog" aria-expanded={whyOpen} aria-label="Why it didn't start: {title}" onclick={() => (whyOpen = !whyOpen)}>
+        <Icon name="alert" size={15} /><span class="lbl">Why?</span>
+      </button>
+      <Popover bind:open={whyOpen} anchor={whyBtn} placement="bottom-end" width={340} sheetOnPhone title="Why it didn't start" label="Why it didn't start">
+        <pre class="why-text">{preview.error}</pre>
+      </Popover>
+    {/if}
   {/if}
 </span>
 
@@ -67,13 +79,27 @@
     gap: 2px;
     flex-shrink: 0;
   }
+  .why {
+    color: var(--warning-ink);
+  }
+  .why-text {
+    margin: 0;
+    padding: 12px;
+    max-height: 40dvh;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-family: var(--font-mono);
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(17px * var(--fs, 1));
+  }
   .status {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 32px;
+    min-height: 32px;
     padding: 0 6px;
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     color: var(--ink-2);
     white-space: nowrap;
   }

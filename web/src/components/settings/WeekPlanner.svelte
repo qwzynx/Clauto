@@ -115,7 +115,7 @@
     {/each}
   </div>
 
-  <p class="cap-line" aria-live="polite">
+  <p class="cap-line">
     <strong>{WEEKDAYS[shown]}</strong>
     <span class="tabular">{days[shown]}% of the cap</span> = <span class="tabular">{weekShare(shown)}</span> of the week
   </p>
@@ -151,8 +151,8 @@
     min-width: 0;
   }
   .val {
-    font-size: 12.5px;
-    line-height: 16px;
+    font-size: calc(12.5px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
     font-weight: 600;
     color: var(--ink-2);
   }
@@ -216,8 +216,8 @@
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink-1) 55%, transparent);
   }
   .dow {
-    font-size: 12px;
-    line-height: 16px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
     font-weight: 500;
     color: var(--ink-3);
   }
@@ -227,8 +227,8 @@
   }
   .mark {
     height: 14px;
-    font-size: 10.5px;
-    line-height: 14px;
+    font-size: calc(10.5px * var(--fs, 1));
+    line-height: calc(14px * var(--fs, 1));
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
@@ -237,8 +237,8 @@
   }
   .cap-line {
     margin-top: 10px;
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
     color: var(--ink-2);
   }
   .cap-line strong {
@@ -257,8 +257,8 @@
   .total {
     flex: 1 1 260px;
     min-width: 0;
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
     color: var(--ink-3);
   }
   .num {

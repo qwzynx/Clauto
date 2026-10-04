@@ -84,9 +84,9 @@
   }
   @media (min-width: 768px) {
     .top {
-      background: color-mix(in srgb, var(--bg) 86%, transparent);
-      -webkit-backdrop-filter: blur(12px);
-      backdrop-filter: blur(12px);
+      background: var(--glass-bg);
+      -webkit-backdrop-filter: var(--glass-blur);
+      backdrop-filter: var(--glass-blur);
     }
   }
   .top.scrolled {
@@ -108,12 +108,12 @@
     text-overflow: ellipsis;
   }
   .greet {
-    font-size: 15px;
+    font-size: calc(15px * var(--fs, 1));
     font-weight: 650;
     letter-spacing: -0.01em;
   }
   .date {
-    font-size: 14px;
+    font-size: calc(14px * var(--fs, 1));
     color: var(--ink-3);
   }
   .short {
@@ -121,7 +121,7 @@
   }
   .ttl {
     display: inline-block;
-    font-size: 14px;
+    font-size: calc(14px * var(--fs, 1));
     font-weight: 600;
     color: var(--ink-1);
     opacity: 0;
@@ -169,10 +169,10 @@
       display: flex;
       flex-direction: column;
       justify-content: center;
-      line-height: 17px;
+      line-height: calc(17px * var(--fs, 1));
     }
     .greet {
-      font-size: 14.5px;
+      font-size: calc(14.5px * var(--fs, 1));
     }
     .dot-sep,
     .long {
@@ -182,11 +182,19 @@
       display: inline;
     }
     .date {
-      font-size: 12px;
+      font-size: calc(12px * var(--fs, 1));
     }
     .compose {
       width: 44px;
       height: 44px;
+    }
+    /* The phone's menu button: a 44px target around the 30px mark. */
+    .mark {
+      align-items: center;
+      justify-content: center;
+      width: 44px;
+      height: 44px;
+      padding: 0;
     }
   }
 </style>

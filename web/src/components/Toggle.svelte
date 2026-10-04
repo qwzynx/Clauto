@@ -65,8 +65,8 @@
   }
   .lbl {
     display: block;
-    font-size: 14px;
-    line-height: 20px;
+    font-size: calc(14px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
     font-weight: 500;
     cursor: pointer;
   }
@@ -76,8 +76,8 @@
   .hint {
     margin-top: 2px;
     max-width: 64ch;
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
     color: var(--ink-3);
   }
   .switch {
@@ -88,7 +88,7 @@
     margin-top: 1px;
     border-radius: 999px;
     background: var(--surface-3);
-    box-shadow: inset 0 0 0 1px var(--line-strong);
+    box-shadow: inset 0 0 0 1px var(--line-control);
     transition:
       background-color var(--dur-3),
       box-shadow var(--dur-3);

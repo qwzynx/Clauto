@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { LogLine } from '../lib/store.svelte.ts';
   import { persisted, PREF } from '../lib/prefs.svelte.ts';
   import { tooltip } from '../lib/tooltip.ts';
@@ -51,12 +52,22 @@
     lastAt = now;
   });
 
+  // Follow the tail, or flag "New output" when more arrived while scrolled up. Only the line count and the
+  // result text are tracked: scrolling (atBottom) must not re-run this, or it would flag output that isn't there.
+  let seenLen = 0;
+  let seenResult: string | null = null;
   $effect(() => {
-    void lines.length;
-    void resultText;
+    const n = lines.length;
+    const result = resultText;
     if (!scroller) return;
-    if (atBottom) scroller.scrollTop = scroller.scrollHeight;
-    else unseen = true;
+    untrack(() => {
+      // A shorter log while running is the buffer trimming its oldest lines: new output still arrived.
+      const grew = n > seenLen || (running && n < seenLen) || result !== seenResult;
+      if (atBottom) scroller.scrollTop = scroller.scrollHeight;
+      else if (grew && seenLen > 0) unseen = true;
+      seenLen = n;
+      seenResult = result;
+    });
   });
 
   function onScroll() {
@@ -133,7 +144,7 @@
     overflow: auto;
     padding: 12px 14px;
     font-family: var(--font-mono);
-    font-size: 12.5px;
+    font-size: calc(12.5px * var(--fs, 1));
     line-height: 1.6;
     color: var(--ink-2);
     overscroll-behavior: contain;
@@ -162,7 +173,7 @@
   .ln-text {
     margin: 4px 0;
     font-family: var(--font-sans);
-    font-size: 14px;
+    font-size: calc(14px * var(--fs, 1));
     line-height: 1.55;
     color: var(--ink-1);
   }
@@ -186,7 +197,7 @@
     padding-top: 10px;
     border-top: 1px solid var(--line-subtle);
     font-family: var(--font-sans);
-    font-size: 14px;
+    font-size: calc(14px * var(--fs, 1));
     line-height: 1.55;
     color: var(--ink-1);
     white-space: pre-wrap;
@@ -194,7 +205,7 @@
   }
   .log-empty {
     font-family: var(--font-sans);
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     color: var(--ink-3);
   }
   .newpill {
@@ -204,12 +215,12 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    height: 28px;
+    min-height: 28px;
     padding: 0 12px;
     border-radius: 999px;
     background: var(--ink-1);
     color: var(--ink-inverse);
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     font-weight: 600;
     box-shadow: var(--e2);
     transform: translateX(-50%);
@@ -217,7 +228,7 @@
   }
   @media (pointer: coarse) {
     .newpill {
-      height: 36px;
+      min-height: 36px;
     }
   }
 </style>

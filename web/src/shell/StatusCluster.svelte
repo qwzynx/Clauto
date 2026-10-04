@@ -81,7 +81,7 @@
     display: inline-flex;
     align-items: center;
     gap: 12px;
-    height: 36px;
+    min-height: 36px;
     padding: 0 12px 0 10px;
     border: 1px solid transparent;
     border-radius: 999px;
@@ -104,7 +104,7 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    font-size: 13.5px;
+    font-size: calc(13.5px * var(--fs, 1));
     font-weight: 600;
   }
   .pt {
@@ -116,9 +116,9 @@
     border-radius: 999px;
     background: var(--warning-wash);
     color: var(--warning-ink);
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     font-weight: 600;
-    line-height: 20px;
+    line-height: calc(20px * var(--fs, 1));
   }
   .sep {
     width: 1px;
@@ -131,8 +131,8 @@
     gap: 3px;
   }
   .ml {
-    font-size: 11.5px;
-    line-height: 14px;
+    font-size: calc(11.5px * var(--fs, 1));
+    line-height: calc(14px * var(--fs, 1));
     font-weight: 600;
     color: var(--ink-2);
   }
@@ -147,14 +147,14 @@
   /* phone pill */
   .cluster.compact {
     gap: 8px;
-    height: 36px;
+    min-height: 36px;
     padding: 0 10px;
     border-color: var(--line);
     background: var(--surface-1);
   }
   .compact .pill {
     gap: 6px;
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
   }
   .cg {
     display: inline-flex;
@@ -164,7 +164,7 @@
     border-left: 1px solid var(--line);
   }
   .cp {
-    font-size: 12.5px;
+    font-size: calc(12.5px * var(--fs, 1));
     font-weight: 600;
     color: var(--ink-2);
   }

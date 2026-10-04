@@ -27,6 +27,9 @@
     )[tone],
   );
   const spinning = $derived(tone === 'working' || tone === 'pausing');
+  // With the color-blind safe palette a warning is a triangle and a problem a diamond, so the dot never relies on color alone.
+  const tri = $derived(tone === 'warning' || tone === 'waiting');
+  const dia = $derived(tone === 'critical' || tone === 'error');
 
   let pings = $state(0);
   let first = true;
@@ -44,7 +47,7 @@
   {#if spinning}
     <Spinner size={size === 'lg' ? 16 : size === 'md' ? 12 : 12} />
   {:else}
-    <span class="dot" class:hollow={tone === 'off'}></span>
+    <span class="dot" class:hollow={tone === 'off'} class:tri class:dia></span>
     {#key pings}
       {#if pings}<span class="ping"></span>{/if}
     {/key}
@@ -68,6 +71,14 @@
     background: var(--c);
     transition: background-color var(--dur-3) var(--ease-out);
     animation: fade-in var(--dur-3) var(--ease-out);
+  }
+  :global(:root[data-palette='cvd']) .dot.tri {
+    border-radius: 0;
+    clip-path: polygon(50% 0, 100% 100%, 0 100%);
+  }
+  :global(:root[data-palette='cvd']) .dot.dia {
+    border-radius: 0;
+    clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
   }
   .dot.hollow {
     background: transparent;

@@ -5,6 +5,7 @@
   import { app } from '../lib/store.svelte.ts';
   import { persisted, PREF } from '../lib/prefs.svelte.ts';
   import { media } from '../lib/media.svelte.ts';
+  import { a11y } from '../lib/a11y.svelte.ts';
   import PageHeader from '../ui/PageHeader.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
   import ErrorState from '../ui/ErrorState.svelte';
@@ -102,7 +103,7 @@
         </EmptyState>
       {/if}
     </div>
-  {:else if media.lg}
+  {:else if media.lg && a11y.textSize <= 125}
     <div class="panel panel-flush clip"><RunsTable runs={rows} /></div>
   {:else}
     <div class="panel panel-flush clip">

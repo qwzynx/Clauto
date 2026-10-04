@@ -78,6 +78,24 @@
     (filters.actor === 'all' || e.actor === filters.actor) &&
     (!filters.lane || e.toLane.toLowerCase() === filters.lane);
   const shown = $derived(events.filter(passes));
+  const countText = $derived(active && shown.length !== events.length ? `${shown.length} of ${plural(events.length, 'move')}` : plural(shown.length, 'move'));
+
+  // Screen readers hear the count once after the person changes a filter (and its results are in), nothing more.
+  let announce = $state('');
+  let announceNext = false;
+  let filterKey = untrack(() => JSON.stringify(filters));
+  $effect(() => {
+    const k = JSON.stringify(filters);
+    if (k === filterKey) return;
+    filterKey = k;
+    announceNext = true;
+  });
+  $effect(() => {
+    if (announceNext && loaded && !loading) {
+      announceNext = false;
+      announce = countText;
+    }
+  });
 
   const groups = $derived.by(() => {
     const out: { day: string; items: BoardEvent[] }[] = [];
@@ -94,12 +112,19 @@
   let newCount = $state(0);
   let scrolledAway = $state(false);
 
+  const freshTimers = new Set<ReturnType<typeof setTimeout>>();
+  $effect(() => () => freshTimers.forEach(clearTimeout));
+
   function onBoard(e: BoardEvent) {
     if (loading || !loaded || events.some((x) => x.id === e.id)) return;
     events = [withProject(e), ...events]; // kept even when filtered out, so clearing a filter shows it
     if (!passes(e)) return;
     fresh[e.id] = true;
-    setTimeout(() => delete fresh[e.id], 2200);
+    const t = setTimeout(() => {
+      freshTimers.delete(t);
+      delete fresh[e.id];
+    }, 2200);
+    freshTimers.add(t);
     if (scrolledAway) newCount++;
   }
   $effect(() => {
@@ -128,10 +153,12 @@
   <PageHeader title="Board history" subtitle="Every card move, by you or by Clauto.">
     {#snippet actions()}
       {#if loaded && (events.length > 0 || active)}
-        <span class="count tabular" aria-live="polite">{active && shown.length !== events.length ? `${shown.length} of ${plural(events.length, 'move')}` : plural(shown.length, 'move')}</span>
+        <span class="count tabular">{countText}</span>
       {/if}
     {/snippet}
   </PageHeader>
+
+  <p class="sr-only" role="status">{announce}</p>
 
   <div class="bar" bind:offsetHeight={barH}>
     <FilterBar {filters} {projects} {active} onchange={setFilters} onclear={clearFilters} />
@@ -174,7 +201,7 @@
     --fb-top: var(--topbar-h, 0px);
   }
   .count {
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     color: var(--ink-3);
   }
   .bar {
@@ -195,12 +222,12 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 32px;
+    min-height: 32px;
     padding: 0 14px;
     border-radius: var(--r-full);
     background: var(--ink-1);
     color: var(--ink-inverse);
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     font-weight: 600;
     box-shadow: var(--e2);
     translate: -50% 0;
@@ -214,8 +241,8 @@
       z-index: 6;
       margin-inline: -4px;
       padding: 6px 4px;
-      background: color-mix(in srgb, var(--bg) 92%, transparent);
-      backdrop-filter: blur(8px);
+      background: var(--glass-nav);
+      backdrop-filter: var(--glass-blur);
     }
   }
   @media (max-width: 767.98px) {
@@ -224,7 +251,7 @@
     }
     .newpill {
       top: calc(var(--fb-top) + 12px);
-      height: 40px;
+      min-height: 40px;
     }
   }
 </style>

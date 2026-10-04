@@ -2,8 +2,10 @@
   import type { BoardSummary, Project } from '../../../../shared/types.ts';
   import Icon from '../Icon.svelte';
   import { media } from '../../lib/media.svelte.ts';
+  import { a11y } from '../../lib/a11y.svelte.ts';
 
-  // Enabled projects with their lane counts. ≥1024: a table; below: two-line rows.
+  // Enabled projects with their lane counts. ≥1024: a table (at 100% text or smaller: its columns are sized for that);
+  // below, and with larger text: two-line rows.
   let {
     projects,
     boards,
@@ -25,7 +27,7 @@
   {/if}
 {/snippet}
 
-{#if media.lg}
+{#if media.lg && a11y.textSize <= 100}
   <table class="table lt">
     <colgroup>
       <col style="width: 21%" /><col style="width: 9%" /><col style="width: 11%" /><col style="width: 9%" /><col style="width: 11%" /><col style="width: 11%" /><col /><col style="width: 52px" />
@@ -88,8 +90,8 @@
 <style>
   .legend {
     margin: 0 0 2px;
-    font-size: 11px;
-    line-height: 16px;
+    font-size: calc(11px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
     color: var(--ink-3);
   }
   .rows {
@@ -124,8 +126,8 @@
     margin-top: 1px;
     padding-left: 18px;
     overflow: hidden;
-    font-size: 12px;
-    line-height: 16px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
     color: var(--ink-2);
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -133,13 +135,13 @@
   .rank {
     flex: none;
     min-width: 10px;
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
   }
   .pname {
     min-width: 0;
     overflow: hidden;
-    font-size: 14px;
+    font-size: calc(14px * var(--fs, 1));
     font-weight: 550;
     color: var(--ink-1);
     text-overflow: ellipsis;
@@ -152,7 +154,7 @@
   .counts {
     display: inline-flex;
     gap: 10px;
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     color: var(--ink-2);
     white-space: nowrap;
   }
@@ -171,7 +173,7 @@
     gap: 4px;
     min-width: 0;
     overflow: hidden;
-    font-size: 12px;
+    font-size: calc(12px * var(--fs, 1));
     color: var(--critical-ink);
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -200,7 +202,7 @@
   .more {
     display: inline-block;
     margin-top: 6px;
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
   }
   .lt {
     table-layout: fixed;

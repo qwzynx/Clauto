@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { tick, type Snippet } from 'svelte';
   import Icon from '../components/Icon.svelte';
   import { media } from '../lib/media.svelte.ts';
   import { dur } from '../lib/motion.svelte.ts';
@@ -51,18 +51,47 @@
     if (open) {
       if (timer) clearTimeout(timer);
       closing = false;
-      if (!dlg.open) {
-        returnTo = document.activeElement as HTMLElement | null;
-        rendered = true;
-        dlg.showModal();
-      }
+      if (!dlg.open) void show();
     } else if (dlg.open && !closing) {
       closing = true;
       timer = setTimeout(() => dlg.open && dlg.close(), dur(asSheet ? 240 : 160));
     }
   });
 
+  // Render the content first: showModal() picks the focus target from what is in the dialog, and
+  // aria-labelledby needs its heading to exist.
+  async function show() {
+    returnTo = document.activeElement as HTMLElement | null;
+    rendered = true;
+    await tick();
+    if (!open || dlg.open) {
+      if (!open && !dlg.open) rendered = false; // closed again before it showed
+      return;
+    }
+    dlg.showModal();
+    initialFocus();
+  }
+
+  const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+  /** Focus what the person most likely wants: an [autofocus] / [data-autofocus] element, else the first control in the
+   *  body, then the footer (the least destructive button comes first), then the header's ✕, else the box itself. */
+  function initialFocus() {
+    const first = (root: Element | null) => root?.querySelector<HTMLElement>(FOCUSABLE) ?? null;
+    const el =
+      dlg.querySelector<HTMLElement>('[autofocus], [data-autofocus]') ?? first(dlg.querySelector('.dlg-body')) ?? first(dlg.querySelector('.dlg-foot')) ?? first(dlg.querySelector('.dlg-head'));
+    // A touch screen would raise its keyboard for a text field the person has not tapped.
+    const typing = el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && !['checkbox', 'radio', 'button', 'submit', 'range'].includes(el.type));
+    (el && !(typing && media.coarse) ? el : dlg.querySelector<HTMLElement>('.dlg-box'))?.focus({ preventScroll: true });
+  }
+
   function onNativeClose() {
+    // Chrome closes a modal on a repeated Esc even after `cancel` was prevented: a dialog that can't be
+    // dismissed (work in progress) opens again.
+    if (open && !dismissible) {
+      if (!dlg.open) dlg.showModal();
+      initialFocus();
+      return;
+    }
     closing = false;
     rendered = false;
     if (open) open = false;
@@ -74,9 +103,19 @@
     e.preventDefault();
     if (dismissible) open = false;
   }
-  // A click whose target is the <dialog> itself landed on the scrim (the content fills the box).
+  function onKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && !dismissible) e.preventDefault();
+  }
+  // A click whose target is the <dialog> itself landed on the scrim (the content fills the box). It only closes the
+  // dialog when the press began there too: dragging a text selection out of the box and letting go must not.
+  let pressedScrim = false;
+  function onPointerDown(e: PointerEvent) {
+    pressedScrim = e.target === dlg;
+  }
   function onClick(e: MouseEvent) {
-    if (e.target === dlg && dismissible) open = false;
+    const close = e.target === dlg && pressedScrim && dismissible;
+    pressedScrim = false;
+    if (close) open = false;
   }
   $effect(() => () => {
     if (timer) clearTimeout(timer);
@@ -93,10 +132,12 @@
   aria-describedby={description ? `${uid}-desc` : undefined}
   onclose={onNativeClose}
   oncancel={onCancel}
+  onkeydown={onKeydown}
+  onpointerdown={onPointerDown}
   onclick={onClick}
 >
   {#if rendered}
-    <div class="dlg-box">
+    <div class="dlg-box" tabindex="-1">
       {#if asSheet}<span class="handle" aria-hidden="true"></span>{/if}
       <header class="dlg-head">
         <div class="dlg-titles">
@@ -158,7 +199,7 @@
   }
   @media (min-width: 768px) {
     .dlg::backdrop {
-      backdrop-filter: blur(2px);
+      backdrop-filter: var(--glass-blur-sm, blur(2px));
     }
   }
   .dlg-box {
@@ -167,6 +208,7 @@
     width: 100%;
     min-height: 0;
     max-height: inherit;
+    outline: none;
   }
   .dlg-head {
     display: flex;
@@ -180,15 +222,15 @@
     padding-top: 3px;
   }
   .dlg-title {
-    font-size: 16px;
-    line-height: 22px;
+    font-size: calc(16px * var(--fs, 1));
+    line-height: calc(22px * var(--fs, 1));
     font-weight: 650;
     letter-spacing: -0.01em;
   }
   .dlg-desc {
     margin-top: 2px;
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
     color: var(--ink-2);
   }
   .dlg-x {

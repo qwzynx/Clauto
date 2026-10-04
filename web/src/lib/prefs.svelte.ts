@@ -1,6 +1,6 @@
 /** Typed, persisted UI preferences (JSON in localStorage). Reading and writing never throws. */
 
-/** Every key Clauto stores. The first four predate the redesign and must keep their names. */
+/** Every localStorage key Clauto uses. The first four predate the redesign and must keep their names. */
 export const PREF = {
   theme: 'clauto-theme', // raw 'light' | 'dark' (read by index.html before paint); use setTheme()
   draft: 'clauto-draft',
@@ -11,9 +11,26 @@ export const PREF = {
   runsFilters: 'clauto.ui.runsFilters',
   insightsTab: 'clauto.ui.insightsTab',
   logWrap: 'clauto.ui.logWrap',
+  usageKind: 'clauto.ui.usageKind',
+  chartTables: 'clauto.ui.chartTables',
+  manual: 'clauto.ui.manual',
+  seenEvent: 'clauto.ui.seenEvent',
+  provider: 'clauto.provider',
+  chartProvider: 'clauto.chart-provider',
+  usageView: 'clauto.usage-view',
+  // Settings › Accessibility (lib/a11y.svelte.ts). index.html reads these before first paint, so keep the names.
+  a11yMotion: 'clauto.a11y.motion',
+  a11yTextSize: 'clauto.a11y.textSize',
+  a11yContrast: 'clauto.a11y.contrast',
+  a11yPalette: 'clauto.a11y.palette',
+  a11ySingleKeys: 'clauto.a11y.singleKeys',
+  a11yNotifyTime: 'clauto.a11y.notifyTime',
 } as const;
 
 export type PrefKey = (typeof PREF)[keyof typeof PREF];
+
+/** Kept when the saved drafts and view preferences are cleared: how the app looks and behaves for this person. */
+const KEPT = new Set<string>([PREF.theme, PREF.a11yMotion, PREF.a11yTextSize, PREF.a11yContrast, PREF.a11yPalette, PREF.a11ySingleKeys, PREF.a11yNotifyTime]);
 
 export function readPref<T>(key: string, fallback: T): T {
   try {
@@ -24,6 +41,9 @@ export function readPref<T>(key: string, fallback: T): T {
   }
 }
 
+// One live copy per key, shared by every persisted() on it: a write or a clear reaches them all.
+const live = $state<Record<string, unknown>>({});
+
 export function writePref(key: string, value: unknown) {
   try {
     if (value === undefined) localStorage.removeItem(key);
@@ -31,29 +51,37 @@ export function writePref(key: string, value: unknown) {
   } catch {
     // private mode or storage full: the preference just isn't remembered
   }
+  if (value === undefined) delete live[key];
+  else if (key in live) live[key] = value;
 }
 
 /**
  * A reactive value backed by localStorage. `p.value = x` writes through.
  * Create it once per key at module or component top level:
  *   const dial = persisted(PREF.dial, 0.5);  dial.value = 0.9;
+ * clearUiPrefs() sends every one of them back to its fallback.
  */
 export function persisted<T>(key: string, fallback: T): { value: T } {
-  let v = $state(readPref(key, fallback));
+  if (!(key in live)) live[key] = readPref(key, fallback);
   return {
     get value() {
-      return v;
+      const v = live[key];
+      return (v === undefined ? fallback : v) as T;
     },
     set value(next: T) {
-      v = next;
+      live[key] = next;
       writePref(key, next);
     },
   };
 }
 
+// ---- theme: one reactive store the whole app reads (Settings, sidebar, palette) ----
+
 export type Theme = 'system' | 'light' | 'dark';
 
-export function getTheme(): Theme {
+const osDark = typeof matchMedia !== 'undefined' ? matchMedia('(prefers-color-scheme: dark)') : null;
+
+function storedTheme(): Theme {
   try {
     const t = localStorage.getItem(PREF.theme);
     return t === 'light' || t === 'dark' ? t : 'system';
@@ -62,23 +90,64 @@ export function getTheme(): Theme {
   }
 }
 
+/** `pref` is what was chosen; `dark` is whether the OS is dark (used while `pref` is 'system'). */
+export const theme = $state({ pref: storedTheme(), dark: osDark?.matches ?? false });
+
+/** The theme that is showing right now. */
+export function effectiveTheme(): 'light' | 'dark' {
+  return theme.pref === 'dark' || (theme.pref === 'system' && theme.dark) ? 'dark' : 'light';
+}
+
+// The browser chrome color follows the shown theme (same values as --bg; index.html does this before first paint).
+const CHROME = { light: '#f5f5f2', dark: '#111110' } as const;
+
+function paintTheme() {
+  const t = effectiveTheme();
+  document.documentElement.dataset.theme = t;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', CHROME[t]);
+}
+
+osDark?.addEventListener('change', (e) => {
+  theme.dark = e.matches;
+  paintTheme();
+});
+if (typeof document !== 'undefined') paintTheme();
+
+export function getTheme(): Theme {
+  return theme.pref;
+}
+
 /** Sets and remembers the theme ('system' follows the OS again). Stored raw: index.html reads it. */
 export function setTheme(t: Theme) {
+  theme.pref = t;
   try {
     if (t === 'system') localStorage.removeItem(PREF.theme);
     else localStorage.setItem(PREF.theme, t);
   } catch {}
-  const dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  paintTheme();
 }
 
-/** Settings › Appearance › "Clear saved drafts & UI preferences". Keeps the theme. */
+// ---- clearing ----
+
+const resetters = new Set<() => void>();
+
+/** Run `fn` when the UI preferences are cleared: for state that mirrors a key without persisted() (e.g. ui.sidebar). */
+export function onClearPrefs(fn: () => void): () => void {
+  resetters.add(fn);
+  return () => resetters.delete(fn);
+}
+
+/** Settings › Appearance › "Clear saved drafts & UI preferences". Keeps the theme and the accessibility settings. */
 export function clearUiPrefs() {
+  const doomed = new Set<string>(Object.values(PREF).filter((k) => !KEPT.has(k)));
   try {
-    for (const k of Object.values(PREF)) if (k !== PREF.theme) localStorage.removeItem(k);
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const k = localStorage.key(i);
-      if (k?.startsWith('clauto.ui.')) localStorage.removeItem(k);
+      if (k?.startsWith('clauto.ui.')) doomed.add(k);
     }
+    for (const k of doomed) localStorage.removeItem(k);
   } catch {}
+  // Live values go back to their defaults right away, not only after a reload.
+  for (const k of doomed) delete live[k];
+  for (const fn of resetters) fn();
 }

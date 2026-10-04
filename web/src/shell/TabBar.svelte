@@ -105,8 +105,9 @@
     animation: pop-in var(--dur-3) var(--ease-spring);
   }
   .lbl {
-    font-size: 11px;
-    line-height: 13px;
+    /* five equal columns: the labels follow the text size only up to 120% */
+    font-size: calc(11px * min(var(--fs, 1), 1.2));
+    line-height: calc(13px * min(var(--fs, 1), 1.2));
     font-weight: 550;
   }
   @media (pointer: coarse) {

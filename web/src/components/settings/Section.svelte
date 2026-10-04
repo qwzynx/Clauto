@@ -25,13 +25,14 @@
 <style>
   .sec {
     min-width: 0;
-    scroll-margin-top: var(--sticky-offset, 80px);
+    /* The page already keeps --sp-top clear under the top bar (html scroll-padding); add what the sticky nav needs on top. */
+    scroll-margin-top: max(0px, calc(var(--sticky-offset, 80px) - var(--sp-top, 0px)));
   }
   .intro {
     max-width: 64ch;
     margin: -4px 0 4px;
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
     color: var(--ink-2);
   }
 </style>

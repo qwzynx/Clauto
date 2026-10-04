@@ -138,17 +138,17 @@
     cursor: not-allowed;
   }
   .tick {
-    font-size: 10.5px;
+    font-size: calc(10.5px * var(--fs, 1));
     font-weight: 600;
     fill: var(--ink-3);
   }
   .mid {
-    font-size: 17px;
+    font-size: calc(17px * var(--fs, 1));
     font-weight: 650;
     fill: var(--ink-1);
   }
   .sub {
-    font-size: 11.5px;
+    font-size: calc(11.5px * var(--fs, 1));
     fill: var(--ink-3);
   }
   .handle {

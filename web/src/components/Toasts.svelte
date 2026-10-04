@@ -2,29 +2,42 @@
   import { fly, scale } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
   import { app, dismiss, pauseToast, resumeToast, type Toast } from '../lib/store.svelte.ts';
-  import { dur } from '../lib/motion.svelte.ts';
+  import { dur, motion } from '../lib/motion.svelte.ts';
   import { copyText } from '../lib/clipboard.ts';
   import Icon from './Icon.svelte';
 
   // Newest on top, at most 3. Bottom-right on desktop, full width above the tab bar on phones.
-  // Lifetime 5s (errors 9s) held while hovered or focused; toasts never take focus.
+  // Lifetime 5s (errors 9s; Settings › Accessibility can stretch it or keep toasts until closed), held while hovered or
+  // focused; toasts never take focus. Each toast is its own live region (status = polite, alert = assertive) and the
+  // stack around them is not one, so nothing is announced twice.
   const icon = { info: 'circle-check', warn: 'alert', error: 'circle-x' } as const;
   const shown = $derived(app.toasts.slice(-3).reverse());
   let copied = $state<number | null>(null);
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => () => clearTimeout(copiedTimer));
 
   async function copy(t: Toast) {
     if (await copyText(`${t.title}${t.body ? `\n${t.body}` : ''}`)) {
       copied = t.id;
-      setTimeout(() => (copied = null), 1500);
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => (copied = null), 1500);
     }
   }
+
+  // Other fixed bars (the Projects undo bar) sit above the stack: publish its height.
+  let stackH = $state(0);
+  $effect(() => {
+    document.documentElement.style.setProperty('--toasts-h', stackH ? `${stackH + 8}px` : '0px');
+    return () => document.documentElement.style.removeProperty('--toasts-h');
+  });
 </script>
 
-<div class="toasts" aria-live="polite">
+<div class="toasts" bind:offsetHeight={stackH}>
   {#each shown as t (t.id)}
     <div
       class="toast toast-{t.level}"
       role={t.level === 'error' ? 'alert' : 'status'}
+      aria-atomic="true"
       onpointerenter={() => pauseToast(t.id)}
       onpointerleave={() => resumeToast(t.id)}
       onfocusin={() => pauseToast(t.id)}
@@ -43,7 +56,7 @@
         {/if}
       </div>
       <button type="button" class="btn btn-ghost btn-icon btn-xs tclose" onclick={() => dismiss(t.id)} aria-label="Dismiss"><Icon name="close" size={16} /></button>
-      <span class="life" class:paused={t.paused} style="animation-duration: {t.ttl}ms" aria-hidden="true"></span>
+      {#if t.ttl && !motion.reduced}<span class="life" class:paused={t.paused} style="animation-duration: {t.ttl}ms" aria-hidden="true"></span>{/if}
     </div>
   {/each}
 </div>
@@ -100,14 +113,14 @@
     min-width: 0;
   }
   .ttitle {
-    font-size: 14px;
-    line-height: 20px;
+    font-size: calc(14px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
     font-weight: 600;
   }
   .ttext {
     margin-top: 2px;
-    font-size: 13px;
-    line-height: 19px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
     color: var(--ink-2);
     overflow-wrap: anywhere;
   }
@@ -117,7 +130,7 @@
     margin-top: 6px;
   }
   .tact {
-    font-size: 13px;
+    font-size: calc(13px * var(--fs, 1));
     font-weight: 550;
     color: var(--usage-ink);
   }
@@ -141,10 +154,5 @@
   }
   .life.paused {
     animation-play-state: paused;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .life {
-      display: none;
-    }
   }
 </style>

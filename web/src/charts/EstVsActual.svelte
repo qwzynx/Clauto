@@ -107,7 +107,7 @@
     touch-action: pan-y;
   }
   .ax {
-    font-size: 10.5px;
+    font-size: calc(10.5px * var(--fs, 1));
     fill: var(--ink-3);
   }
   .dot {

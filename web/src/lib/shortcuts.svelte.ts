@@ -8,9 +8,13 @@
  * then the key: a character ('k', '/', '?', '[', '.', '1') or a name ('enter', 'escape', 'arrowup').
  * A space separates the two steps of a chord: 'g d'. Several alternatives: keys: ['mod+k', 'ctrl+k'].
  * Letters match by physical key when Alt is held (so Alt+1 works on a Mac too).
+ *
+ * "Single-key shortcuts" (a character with no Ctrl/Alt/⌘: '/', '?', '[', 'g d') can be switched off in
+ * Settings › Accessibility (WCAG 2.1.4); then only shortcuts with a modifier, and keys like Esc, fire.
  */
 import { untrack } from 'svelte';
 import { isMac } from './media.svelte.ts';
+import { a11y } from './a11y.svelte.ts';
 
 export interface Shortcut {
   keys: string | string[];
@@ -24,21 +28,27 @@ export interface Shortcut {
   group?: string;
 }
 
-const registry = $state<{ list: Shortcut[] }>({ list: [] });
+// Raw, replaced rather than mutated: in a deep $state proxy the stored objects come back as proxies, so indexOf(s) never
+// found the shortcut again and unregistering left stale entries behind.
+let registry = $state.raw<Shortcut[]>([]);
 
 /** Registered shortcuts that have a label, for the `?` dialog. */
 export function listShortcuts(): Shortcut[] {
-  return registry.list.filter((s) => s.label);
+  return registry.filter((s) => s.label);
 }
 
 export function shortcut(s: Shortcut): () => void {
   // Untracked: callers register from inside $effect, and reading+writing the list there would loop.
-  untrack(() => registry.list.push(s));
-  return () =>
-    untrack(() => {
-      const i = registry.list.indexOf(s);
-      if (i >= 0) registry.list.splice(i, 1);
-    });
+  untrack(() => (registry = [...registry, s]));
+  return () => untrack(() => (registry = registry.filter((x) => x !== s)));
+}
+
+/** A shortcut made only of character keys, with no Ctrl, Alt or ⌘ ('/', '?', 'g d'): the kind that can be turned off. */
+export function isSingleKey(keys: string): boolean {
+  return keys.split(' ').every((step) => {
+    const parts = step.split('+');
+    return parts[parts.length - 1].length === 1 && !parts.some((m) => m === 'mod' || m === 'ctrl' || m === 'alt');
+  });
 }
 
 /** Human form of a key string, e.g. 'mod+k' → ['⌘','K'] on Mac, ['Ctrl','K'] elsewhere. */
@@ -92,8 +102,9 @@ function onKey(e: KeyboardEvent) {
   if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
   const key = eventKey(e);
   const typing = isTyping(e.target);
-  const candidates = registry.list.filter((s) => (!typing || s.allowInInput) && (!s.when || s.when()));
-  const all = (s: Shortcut) => (Array.isArray(s.keys) ? s.keys : [s.keys]);
+  const candidates = registry.filter((s) => (!typing || s.allowInInput) && (!s.when || s.when()));
+  const singleOff = !a11y.singleKeys;
+  const all = (s: Shortcut) => (Array.isArray(s.keys) ? s.keys : [s.keys]).filter((k) => !singleOff || !isSingleKey(k));
 
   if (pendingChord) {
     const chord = `${pendingChord} ${key}`;

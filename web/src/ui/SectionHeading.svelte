@@ -38,8 +38,8 @@
     z-index: 5;
     margin-inline: -4px;
     padding: 6px 4px;
-    background: color-mix(in srgb, var(--bg) 90%, transparent);
-    backdrop-filter: blur(8px);
+    background: var(--glass-nav);
+    backdrop-filter: var(--glass-blur);
   }
   .sh-right {
     display: flex;

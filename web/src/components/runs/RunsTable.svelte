@@ -72,19 +72,19 @@
     vertical-align: middle;
   }
   .c-model {
-    width: 140px;
+    width: calc(140px * var(--fs, 1));
   }
   td.c-kind {
     text-transform: capitalize;
   }
   .c-kind {
-    width: 76px;
+    width: calc(76px * var(--fs, 1));
   }
   .c-when {
-    width: 140px;
+    width: calc(140px * var(--fs, 1));
   }
   .num {
-    width: 104px;
+    width: calc(104px * var(--fs, 1));
   }
   .c-fit {
     width: 40px;
@@ -113,7 +113,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     font-family: var(--font-mono);
-    font-size: 11.5px;
+    font-size: calc(11.5px * var(--fs, 1));
     color: var(--ink-3);
   }
   .runs td.c-prompt {

@@ -1,20 +1,17 @@
-/** Reduced motion follows the OS setting. CSS handles itself (styles/motion.css);
+/** Reduced motion: the person's choice in Settings › Accessibility (system / reduce / full), else the OS setting.
+ *  CSS handles itself (styles/motion.css, via data-motion on <html>, which lib/a11y.svelte.ts keeps);
  *  JS tweens and Svelte transitions pass their duration through dur(). */
+import { a11y } from './a11y.svelte.ts';
+
 const mq = typeof matchMedia !== 'undefined' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+const os = $state({ reduced: mq?.matches ?? false });
+mq?.addEventListener('change', (e) => (os.reduced = e.matches));
 
-export const motion = $state({ reduced: mq?.matches ?? false });
-
-function apply() {
-  if (typeof document !== 'undefined') {
-    if (motion.reduced) document.documentElement.dataset.motion = 'reduce';
-    else delete document.documentElement.dataset.motion;
-  }
-}
-mq?.addEventListener('change', (e) => {
-  motion.reduced = e.matches;
-  apply();
-});
-apply();
+export const motion = {
+  get reduced(): boolean {
+    return a11y.motion === 'reduce' || (a11y.motion === 'system' && os.reduced);
+  },
+};
 
 /** A duration in ms, or 0 when motion is reduced. */
 export function dur(ms: number): number {
