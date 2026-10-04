@@ -5,7 +5,12 @@ import type { BoardWatcher } from '../kanban/watcher.ts';
 import type { UsageTracker } from '../usage/limits.ts';
 import type { Estimator } from '../usage/estimator.ts';
 import { features } from '../usage/estimator.ts';
-import { parseTag, type Tag } from '../usage/presets.ts';
+import { parseTag, presetOf, type Tag } from '../usage/presets.ts';
+import type { Calibrator } from '../usage/calibrate.ts';
+import { route, type Src } from '../usage/route.ts';
+import { sizeCard } from '../usage/sizing.ts';
+import { stepUp } from '../usage/lean.ts';
+import { paceFor } from '../usage/budget.ts';
 import type { Runner } from '../runner.ts';
 import type { Hub } from '../hub.ts';
 import type { Notifier } from '../notify.ts';
@@ -13,8 +18,8 @@ import type { PathGuard } from '../paths.ts';
 import { resolveBoardFile } from '../paths.ts';
 import { linkedNotes, notesSection } from '../kanban/links.ts';
 import { isWin, killTree, trackChild } from '../platform.ts';
-import type { BoardEvent, CardView, Choice, Estimate, ModelShare, Project, Provider, ProviderMode, Rung, Settings } from '../../../shared/types.ts';
-import { otherProvider, providerChoice } from '../providers.ts';
+import { AUTOPILOT_EFFORTS, EFFORTS, type AutopilotEffort, type BoardEvent, type CardView, type Choice, type Estimate, type ModelShare, type Project, type Provider, type ProviderMode, type Rung, type Settings } from '../../../shared/types.ts';
+import { CODEX_EFFORTS, otherProvider, providerSettings } from '../providers.ts';
 import { weekCapToday } from '../../../shared/limits.ts';
 import * as g from './git.ts';
 
@@ -24,6 +29,7 @@ export interface Ctx {
   watcher: BoardWatcher;
   usage: UsageTracker;
   estimator: Estimator;
+  calibrator: Calibrator;
   runner: Runner;
   hub: Hub;
   notifier: Notifier;
@@ -54,6 +60,17 @@ export interface TaskRow {
   usage_pct: number;
   estimate: string | null;
   commit_plan: string | null;
+  /** How big the card was (see sizeCard), where its pick came from, why, the effort setting it started under and the most it may escalate to. Null on tasks from before these were recorded. */
+  size: number | null;
+  pick_src: Src | null;
+  why: string | null;
+  stop: AutopilotEffort | null;
+  cap: number | null;
+  /** How it turned out, once settled (see Calibrator). */
+  outcome: string | null;
+  /** Retries are counted by kind: a run that errored is not tests that failed. `attempts` is the total. */
+  run_errors: number;
+  test_fails: number;
   created_at: number;
   updated_at: number;
 }
@@ -98,8 +115,13 @@ export const DEFAULT_CLAUDE_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'T
 /** Committing, branching and pushing are Clauto's job: an AI that moves HEAD puts its work where nothing looks for it. */
 export const GIT_WRITE_TOOLS = ['commit', 'checkout', 'switch', 'branch', 'reset', 'rebase', 'merge', 'stash', 'push', 'tag'].map((verb) => `Bash(git ${verb}:*)`);
 
-/** A card's runs and test fixes get this many tries between them before it goes to Blocked. */
+/** A card's runs get this many tries, and so do its test fixes, before it goes to Blocked. One of each doesn't block it. */
 const MAX_ATTEMPTS = 2;
+/** What the reason on a task may hold: the pick's reasons, then what escalating added. */
+const MAX_WHY = 300;
+/** A user's move that sends finished work back: out of these lanes into these (a discarded card may also be taken off the board). */
+const REWORK_FROM = ['testing', 'done'];
+const REWORK_TO = ['this week', 'backlog', 'deleted'];
 /** This many cards in a row blocked by run errors pause autopilot. */
 const MAX_RUN_ERROR_BLOCKS = 3;
 /** The start of a block reason that comes from the CLI failing, as opposed to the card (a question, tests, permissions). */
@@ -140,17 +162,37 @@ export function headTail(text: string, head = 1500, tail = 4000): string {
 /**
  * The card as a prompt, with any "#model [effort]" tag taken out. With the board
  * file, notes the card links to are added after it (their #tags never pick a model).
+ * `own` is what the card itself says, without Clauto's "↳" history lines, and `notes` how many notes
+ * it links to: the card is sized from these, never from the history or from what the notes hold.
  */
-export function taskPrompt(card: CardView, ladder: Rung[], boardFile?: string): { prompt: string; tag: Tag | null } {
+export function taskPrompt(card: CardView, ladder: Rung[], boardFile?: string): { prompt: string; tag: Tag | null; own: string; notes: number } {
   const full = card.body.trim() ? `${card.title}\n\n${card.body}` : card.title;
   const { tag, text } = parseTag(full, ladder);
-  let notes = '';
+  let section = '';
+  let notes = 0;
   try {
-    notes = boardFile ? notesSection(linkedNotes(boardFile, full)) : '';
+    const linked = boardFile ? linkedNotes(boardFile, full) : [];
+    section = notesSection(linked);
+    notes = linked.length;
   } catch {
     // an unreadable link never stops the task
   }
-  return { prompt: notes ? `${text}\n\n${notes}` : text, tag };
+  const own = text.split('\n').filter((l) => !l.trimStart().startsWith('↳')).join('\n').trim();
+  return { prompt: section ? `${text}\n\n${section}` : text, tag, own, notes };
+}
+
+/** What autopilot decided about a card before starting it (see Autopilot.plan): what it runs on and why, and what it will cost. */
+export interface Launch {
+  choice: Choice;
+  est: Estimate;
+  /** The card's size, where the pick came from, the effort setting, and the most a retry may escalate to. */
+  size: number;
+  src: Src;
+  stop: AutopilotEffort;
+  cap: number;
+  why: string;
+  /** Added to the card's "picked up" note, e.g. that it ran ahead of a card that didn't fit. */
+  note?: string;
 }
 
 export function taskInstructions(p: Project, choice: Choice): string {
@@ -299,7 +341,20 @@ export class TaskRunner {
       .run(ts, e.projectId, e.cardId, e.title, e.fromLane, e.toLane, e.actor, e.note, e.usagePct, e.model, e.effort, e.split ? JSON.stringify(e.split) : null);
     const ev: BoardEvent = { ...e, id: Number(res.lastInsertRowid), ts };
     this.c.hub.send({ type: 'board', event: ev });
+    // A finished card the user sends back (or throws away in Review & push) wasn't done well enough: outcome learning hears of it.
+    if (e.actor === 'user' && e.cardId && REWORK_FROM.includes(e.fromLane?.toLowerCase() ?? '') && REWORK_TO.includes(e.toLane.toLowerCase())) {
+      this.learn(() => this.c.calibrator.rework(e.projectId, e.cardId!));
+    }
     return ev;
+  }
+
+  /** Learning from outcomes is a side effect: whatever goes wrong in it never reaches the task. */
+  private learn(fn: () => void) {
+    try {
+      fn();
+    } catch (e) {
+      console.error('[calibrate]', e);
+    }
   }
 
   /** Move a card as the AI, append its note line and log it. */
@@ -352,15 +407,19 @@ export class TaskRunner {
   }
 
   /** Start a fresh round for the top card of This week. */
-  async start(p: Project, file: string, card: CardView & { id: string }, choice: Choice, est: Estimate, signal: AbortSignal): Promise<Outcome> {
+  async start(p: Project, file: string, card: CardView & { id: string }, launch: Launch, signal: AbortSignal): Promise<Outcome> {
+    const { choice, est } = launch;
     const prev = this.latestForCard(p.id, card.id);
     const now = Date.now();
     const res = this.c.db.sql
       .prepare(
-        `INSERT INTO tasks (project_id, card_id, title, round, state, model, effort, estimate, created_at, updated_at, provider, workflow)
-         VALUES (?, ?, ?, ?, 'picked', ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (project_id, card_id, title, round, state, model, effort, estimate, created_at, updated_at, provider, workflow, size, pick_src, why, stop, cap)
+         VALUES (?, ?, ?, ?, 'picked', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(p.id, card.id, card.title, (prev?.round ?? 0) + 1, choice.model, choice.effort, JSON.stringify(est), now, now, choice.provider ?? 'claude', p.provider ?? 'claude');
+      .run(
+        p.id, card.id, card.title, (prev?.round ?? 0) + 1, choice.model, choice.effort, JSON.stringify(est), now, now, choice.provider ?? 'claude', p.provider ?? 'claude',
+        launch.size, launch.src, launch.why.slice(0, MAX_WHY), launch.stop, launch.cap,
+      );
     let task = this.get(Number(res.lastInsertRowid));
     this.onStep(task, 'preparing git branch');
 
@@ -388,7 +447,10 @@ export class TaskRunner {
     }
 
     // No Doing lane, or the card is already gone: block it with the reason instead of working on a card that can't be tracked.
-    const moved = this.tryMove(p, file, task, 'Doing', `picked up · ${choice.model}/${choice.effort} · est ${fmtRange(est)}`, null);
+    // The note says what it runs on and the first of why (the rest is on the task and in the status).
+    const detail = launch.why.split(' · ').slice(1).join(' · ');
+    const reasons = detail.length > 120 ? `${detail.slice(0, 119)}…` : detail;
+    const moved = this.tryMove(p, file, task, 'Doing', `picked up · ${choice.model}/${choice.effort} · est ${fmtRange(est)}${reasons ? ` · ${reasons}` : ''}${launch.note ? ` · ${launch.note}` : ''}`, null);
     if (moved) return this.block(p, file, this.get(task.id), `Could not move the card to Doing: ${moved}`);
     this.step(task, 'running', 'AI is working');
     return this.work(this.get(task.id), p, file, choice, signal, { prompt: taskPrompt(card, this.c.settings().ladder, file).prompt, fresh: true, est });
@@ -402,13 +464,17 @@ export class TaskRunner {
       this.update(task.id, { state: 'abandoned', blocked_reason: 'project or board no longer configured' });
       return 'blocked';
     }
+    // The model and effort are what the task last ran on (an escalation is saved when it happens); the rest is as it was picked.
+    const stop = task.stop && AUTOPILOT_EFFORTS.includes(task.stop) ? task.stop : 'auto';
+    const economical = stop === 'fast' || stop === 'fastest' || (stop === 'auto' && presetOf(p.dial) === 'low');
     const choice: Choice = {
       provider: task.provider,
       model: task.model ?? 'sonnet',
       effort: (task.effort as Choice['effort']) ?? 'medium',
-      appendNote: '',
-      complexity: 0.5,
-      preset: 'balanced',
+      // Once a task has needed a retry the note is gone (an escalated retry runs without it).
+      appendNote: economical && task.attempts === 0 ? this.c.settings().economyNote : '',
+      complexity: task.size ?? 0.5,
+      preset: stop === 'auto' ? presetOf(p.dial) : economical ? 'low' : 'max',
     };
 
     if (task.state === 'picked' || (task.state === 'running' && !task.session_id)) {
@@ -504,6 +570,7 @@ export class TaskRunner {
       // recorded below
     }
     this.step(this.get(task.id), 'blocked', 'blocked', { blocked_reason: reason });
+    this.learn(() => this.c.calibrator.settle(task.id));
   }
 
   /**
@@ -556,6 +623,22 @@ export class TaskRunner {
     }
   }
 
+  /**
+   * A run errored or the tests failed: the retry goes on the next option up (see stepUp), within what the
+   * task may escalate to, and without the economy note. A pin or a tag without an effort only gets more effort;
+   * a tag that names its effort stays as written, and so does everything when escalating is off. The new pick
+   * is saved on the task, so a restart resumes on it. `label` is what the status says, null when nothing changed.
+   */
+  private escalate(task: TaskRow, choice: Choice, cause: string): { choice: Choice; label: string | null } {
+    const s = this.c.settings();
+    if (!s.escalate || task.cap === null || !task.pick_src) return { choice, label: null };
+    const provider = choice.provider ?? 'claude';
+    const next = stepUp(providerSettings(s, provider).ladder, choice, task.cap, task.pick_src === 'tag' || task.pick_src === 'pin', provider === 'codex' ? CODEX_EFFORTS : EFFORTS);
+    if (next.model === choice.model && next.effort === choice.effort) return { choice, label: null };
+    this.update(task.id, { model: next.model, effort: next.effort, why: `${task.why ?? ''} · ↑ ${next.model}/${next.effort} after ${cause}`.slice(0, MAX_WHY) });
+    return { choice: { ...choice, model: next.model, effort: next.effort, appendNote: '' }, label: `retrying on ${next.model}/${next.effort}` };
+  }
+
   private async work(
     task: TaskRow,
     p: Project,
@@ -599,7 +682,8 @@ export class TaskRunner {
         first = false;
         const r = exec.result;
         const t = this.get(task.id);
-        this.update(task.id, { usage_pct: t.usage_pct + (exec.actual.window || 0) });
+        // Only Claude's runs are counted in % here: Codex's quota is another account's, never added to it.
+        if ((choice.provider ?? 'claude') === 'claude') this.update(task.id, { usage_pct: t.usage_pct + (exec.actual.window || 0) });
 
         if (r.killed) return this.halt(p, file, task, signal);
         if (!r.ok && resumedRun && !startedOver && !r.rateLimited && !r.unavailable && SESSION_GONE.test(r.error ?? '')) {
@@ -627,9 +711,12 @@ export class TaskRunner {
         }
         const structured = r.structured ?? tryJson(r.text);
         if (!r.ok) {
-          const attempts = t.attempts + 1;
-          this.update(task.id, { attempts });
-          if (attempts >= MAX_ATTEMPTS) return this.block(p, file, this.get(task.id), `${RUN_FAILED} ${oneLine(r.error ?? 'unknown error')}`);
+          const runErrors = t.run_errors + 1;
+          this.update(task.id, { attempts: t.attempts + 1, run_errors: runErrors });
+          if (runErrors >= MAX_ATTEMPTS) return this.block(p, file, this.get(task.id), `${RUN_FAILED} ${oneLine(r.error ?? 'unknown error')}`);
+          const up = this.escalate(this.get(task.id), choice, 'a run error');
+          choice = up.choice;
+          if (up.label) this.onStep(this.get(task.id), up.label);
           // Without a session to resume, the retry has to start from the original prompt.
           nextPrompt = this.get(task.id).session_id
             ? `The previous attempt ended with an error: ${oneLine(r.error ?? '')}. Continue the task.`
@@ -668,42 +755,66 @@ export class TaskRunner {
         break;
       }
       const t = this.get(task.id);
-      const attempts = t.attempts + 1;
-      this.update(task.id, { attempts, tests_passed: 0, reviewed: 0 });
+      const fails = t.test_fails + 1;
+      this.update(task.id, { attempts: t.attempts + 1, test_fails: fails, tests_passed: 0, reviewed: 0 });
       const lastLines = test.output.trim().split('\n').slice(-3).join(' | ');
-      if (attempts >= MAX_ATTEMPTS) return this.block(p, file, this.get(task.id), `Tests failed twice: ${lastLines}`);
-      const last = attempts + 1 >= MAX_ATTEMPTS;
+      if (fails >= MAX_ATTEMPTS) return this.block(p, file, this.get(task.id), `Tests failed twice: ${lastLines}`);
+      const last = fails + 1 >= MAX_ATTEMPTS;
       fix = [
-        `The test command \`${p.testCommand}\` failed. This is attempt ${attempts + 1} of ${MAX_ATTEMPTS}${last ? ', the last one: if the tests still fail, the card goes to Blocked' : ''}.`,
+        `The test command \`${p.testCommand}\` failed. This is attempt ${fails + 1} of ${MAX_ATTEMPTS}${last ? ', the last one: if the tests still fail, the card goes to Blocked' : ''}.`,
         `Card: ${task.title}`,
         headTail(test.output),
         'Fix the problem at its cause so the tests pass; never weaken, skip or delete tests to make them pass.',
       ].join('\n\n');
       nextPrompt = fix;
-      this.step(task, 'running', 'fixing failing tests');
+      const up = this.escalate(this.get(task.id), choice, 'failing tests');
+      choice = up.choice;
+      this.step(task, 'running', up.label ?? 'fixing failing tests');
     }
     const t = this.get(task.id);
     return this.finish(p, file, t, t.tests_passed === 1);
   }
 
-  /** The card as the AI was first given it, read from the board again (a resumed task doesn't keep its prompt). */
-  private cardPrompt(file: string, task: TaskRow): string {
+  /** The card as it stands on the board, in the parts a task is built from (a resumed task doesn't keep them); null when it can't be read. */
+  private cardParts(file: string, task: TaskRow): ReturnType<typeof taskPrompt> | null {
     try {
       const card = this.c.store.card(file, task.card_id);
-      if (card) return taskPrompt(card.card, this.c.settings().ladder, file).prompt;
+      if (card) return taskPrompt(card.card, this.c.settings().ladder, file);
     } catch {
       // an unreadable board falls back to the title
     }
-    return task.title;
+    return null;
+  }
+
+  /** The card as the AI was first given it, read from the board again (a resumed task doesn't keep its prompt). */
+  private cardPrompt(file: string, task: TaskRow): string {
+    return this.cardParts(file, task)?.prompt ?? task.title;
   }
 
   private async review(task: TaskRow, p: Project, file: string, signal: AbortSignal): Promise<Outcome | null> {
     const provider = otherProvider(task.provider);
     const usage = this.c.runner.usageFor(provider).state();
     const settings = this.c.settings();
-    if (usage.rateLimitedUntil || usage.weeklyCapHit || (usage.window.usedPct ?? 0) >= settings.windowBudgetPct || (usage.week.usedPct ?? 0) >= weekCapToday(settings)) return 'budget-wait';
-    const original = this.cardPrompt(file, task);
-    const choice = providerChoice(settings, provider, p.dial, original);
+    if (usage.rateLimitedUntil || usage.weeklyCapHit || (usage.window.usedPct ?? 0) >= settings.windowBudgetPct || (usage.week.usedPct ?? 0) >= weekCapToday(settings, new Date(), usage.week.resetsAt)) return 'budget-wait';
+    // The reviewer is picked like the implementer: by the card's size, with the same effort setting, tag and pin
+    // (only their effort, since the model is the other provider's), and a rung lower: checking takes less than building.
+    const parts = this.cardParts(file, task);
+    const original = parts?.prompt ?? task.title;
+    const sized = sizeCard(parts?.own ?? task.title, parts?.notes ?? 0);
+    const rt = route({
+      provider,
+      ladder: providerSettings(settings, provider).ladder,
+      economyNote: settings.economyNote,
+      dial: p.dial,
+      pin: { model: p.model, effort: p.effort },
+      tag: parts?.tag ?? null,
+      cx: sized.cx,
+      sizeWhy: sized.why,
+      stop: task.stop && AUTOPILOT_EFFORTS.includes(task.stop) ? task.stop : 'auto',
+      pace: paceFor(this.c.db, provider, usage, settings, Date.now()),
+      role: 'review',
+    });
+    const choice = rt.choice;
     const { result: r, actual } = await this.c.runner.run({
       kind: 'task', projectId: p.id, taskId: task.id, choice, cwd: p.dir,
       prompt: `Review the implementation of this card independently. The changes are uncommitted: inspect them with \`git diff\` and \`git status\` (new files only show in the status), and look for missed requirements, regressions and missing tests. Fix concrete issues you find; avoid unrelated refactoring. Check the entire card, then propose commits for all of its changes.\n\nCard:\n${original}\n\nImplementer's summary:\n${task.summary ?? ''}`,
@@ -711,7 +822,7 @@ export class TaskRunner {
       jsonSchema: RESULT_SCHEMA, resumeId: task.review_session_id, estimate: null, features: null, signal,
       onSession: (id) => this.update(task.id, { review_session_id: id }),
     });
-    if (actual.window !== null) this.update(task.id, { usage_pct: this.get(task.id).usage_pct + actual.window });
+    if (provider === 'claude' && actual.window !== null) this.update(task.id, { usage_pct: this.get(task.id).usage_pct + actual.window });
     if (r.killed) return this.halt(p, file, task, signal);
     if (!r.ok && task.review_session_id && !r.rateLimited && !r.unavailable && SESSION_GONE.test(r.error ?? '')) {
       // The reviewer's saved session is gone: the review starts over in a new one.
@@ -784,6 +895,7 @@ export class TaskRunner {
     // The work is committed and recorded either way: a board without the lane, or a card the user removed, only costs the move.
     const moved = this.tryMove(p, file, fresh, to, `${fresh.summary ?? 'done'} · ${this.usageLabel(fresh)} · ${change}${tests}${note}`, fresh.provider === 'codex' || fresh.workflow === 'both' ? null : fresh.usage_pct);
     this.step(fresh, to === 'Done' ? 'done' : 'testing', to);
+    this.learn(() => this.c.calibrator.settle(fresh.id));
     this.c.db.setMeta('runErrorStreak', 0);
     if (moved) {
       this.c.notifier.send('errors', `Finished but couldn't move the card: ${task.title}`, `${p.name} · ${moved}. ${ahead > 0 ? `The work is on ${task.branch}.` : 'There were no file changes.'}`);
@@ -828,6 +940,7 @@ export class TaskRunner {
       reason += ` (could not move card: ${(e as Error).message})`;
     }
     this.step(fresh, 'blocked', 'blocked', { blocked_reason: reason });
+    this.learn(() => this.c.calibrator.settle(fresh.id));
     this.c.notifier.send('blocked', `Blocked: ${task.title}`, `${p.name} · ${reason}`);
     return 'blocked';
   }

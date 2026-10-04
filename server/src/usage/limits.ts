@@ -1,6 +1,6 @@
 import type { Db } from '../db.ts';
 import type { Provider, UsageState, WindowState } from '../../../shared/types.ts';
-import type { RateInfo } from '../claude/types.ts';
+import type { RateInfo, Tokens } from '../claude/types.ts';
 
 export const WINDOW_MS = 5 * 3600_000;
 export const WEEK_MS = 7 * 24 * 3600_000;
@@ -65,8 +65,15 @@ export interface SpendSource {
 /** API rate limits are per minute; after a 429 wait about this long. */
 const API_BACKOFF_MS = 60_000;
 
-/** Starting guesses (percent per cost unit) until real data arrives. */
-const PRIOR_RATIO: Record<Kind, number> = { window: 2.5, week: 0.25 };
+/** Starting guesses (percent per cost unit) until real data arrives. Codex's units are token units (see codexUnits), whose % per unit is a guess of its own. */
+const PRIOR_RATIO: Record<Provider, Record<Kind, number>> = { claude: { window: 2.5, week: 0.25 }, codex: { window: 1.5, week: 0.15 } };
+
+/**
+ * What a Codex run spent in units shaped like list prices ($1.25 per MTok of input, $0.125 cached, $10 output),
+ * so its runs can be compared with one another and the % they moved learned like Claude's cost units.
+ * Nothing is billed: ChatGPT plans have no dollar cost per run.
+ */
+export const codexUnits = (t: Pick<Tokens, 'input' | 'cacheRead' | 'output'>) => (t.input * 1.25 + t.cacheRead * 0.125 + t.output * 10) / 1e6;
 /** Plausible bounds, from a small plan (a few dollars per window) to the largest. */
 const RATIO_BOUNDS: Record<Kind, [number, number]> = { window: [0.1, 60], week: [0.01, 10] };
 /** A stretch is measured once enough was spent to move the limit about this many points. */
@@ -196,7 +203,7 @@ export class UsageTracker {
     const b = this.budget();
     if (b) return { value: 100 / (kind === 'window' ? b.windowUsd : b.weekUsd), learned: true };
     const r = this.load().ratio[kind];
-    return r ? { value: r, learned: true } : { value: PRIOR_RATIO[kind], learned: false };
+    return r ? { value: r, learned: true } : { value: PRIOR_RATIO[this.provider][kind], learned: false };
   }
 
   unitsToPct(units: number): { window: number; week: number; calibrated: boolean } {
@@ -362,7 +369,7 @@ export class UsageTracker {
       return;
     }
     acc.units += units;
-    const ratio = m.ratio[kind] ?? PRIOR_RATIO[kind];
+    const ratio = m.ratio[kind] ?? PRIOR_RATIO[this.provider][kind];
     if (acc.units * ratio >= OBS_POINTS) {
       this.observe(m, kind, { units: acc.units, delta: pct - acc.startPct });
       m.acc[kind] = { resetsAt, startPct: pct, units: 0 };
@@ -382,7 +389,7 @@ export class UsageTracker {
       return;
     }
     acc.units = meter.between(acc.since, now);
-    if (acc.units * (m.ratio[kind] ?? PRIOR_RATIO[kind]) >= OBS_POINTS) {
+    if (acc.units * (m.ratio[kind] ?? PRIOR_RATIO[this.provider][kind]) >= OBS_POINTS) {
       this.observe(m, kind, { units: acc.units, delta: pct - acc.startPct });
       m.acc[kind] = { resetsAt, startPct: pct, units: 0, since: now };
     }
@@ -415,7 +422,7 @@ export class UsageTracker {
     const start = kind === 'window' ? m.local.windowStart : m.local.weekStart;
     const units = kind === 'window' ? m.local.windowUnits : m.local.weekUnits;
     if (start === null) return { usedPct: 0, resetsAt: null };
-    const ratio = m.ratio[kind] ?? PRIOR_RATIO[kind];
+    const ratio = m.ratio[kind] ?? PRIOR_RATIO[this.provider][kind];
     return { usedPct: Math.min(100, Math.round(units * ratio * 10) / 10), resetsAt: start + (kind === 'window' ? WINDOW_MS : WEEK_MS) };
   }
 

@@ -3,12 +3,12 @@ import type { Hub } from './hub.ts';
 import type { UsageTracker } from './usage/limits.ts';
 import type { Estimator, Features } from './usage/estimator.ts';
 import type { Choice, Estimate, Provider, RunSummary } from '../../shared/types.ts';
-import type { RunResult } from './claude/types.ts';
+import type { RateInfo, RunResult } from './claude/types.ts';
 import { runClaude } from './claude/claude.ts';
 import { vaultDenyRules, vaultDenyPaths } from './kanban/links.ts';
 import { runCodex } from './codex/codex.ts';
 import { fetchCodexUsage } from './codex/usage.ts';
-import { UsageTracker as Tracker } from './usage/limits.ts';
+import { codexUnits, UsageTracker as Tracker } from './usage/limits.ts';
 import { apiKey } from './billing.ts';
 import { killChildrenOnExit, onLiveChildren, reapOrphans, type LiveChild } from './platform.ts';
 
@@ -48,6 +48,8 @@ export class Runner {
   private codexUsage: UsageTracker;
   readonly providerErrors: Record<Provider, string | null> = { claude: null, codex: null };
   private codexSync: Promise<boolean> | null = null;
+  /** The last quota reading Codex gave, which a run's tokens are set against to learn what its runs cost in quota. */
+  private lastCodexRate: RateInfo | null = null;
 
   constructor(db: Db, hub: Hub, usage: UsageTracker, estimator: Estimator) {
     this.db = db;
@@ -77,13 +79,17 @@ export class Runner {
     return provider === 'codex' ? this.codexUsage : this.usage;
   }
 
-  syncCodexUsage(): Promise<boolean> {
+  /** `fresh`: a reading that starts after now, not one already under way (which may have been taken before a run's usage landed). */
+  async syncCodexUsage(fresh = false): Promise<boolean> {
+    if (fresh && this.codexSync) await this.codexSync;
     if (this.codexSync) return this.codexSync;
     this.codexSync = fetchCodexUsage().then(({ rate, error }) => {
       this.providerErrors.codex = error;
+      this.lastCodexRate = rate;
       if (rate) this.codexUsage.applyRate(rate);
       return !!rate;
     }).catch(() => {
+      this.lastCodexRate = null;
       this.providerErrors.codex = 'Codex usage is unavailable. Check your CLI installation and ChatGPT login.';
       return false;
     }).finally(() => { this.codexSync = null; });
@@ -210,8 +216,15 @@ export class Runner {
     }
 
     const usage = this.usageFor(p.choice.provider);
-    const actual = p.choice.provider === 'codex' ? { window: null, week: null } : usage.recordRun(result.costUnits, result.rate);
-    if (p.choice.provider === 'codex' && !result.killed && !result.unavailable) await this.syncCodexUsage();
+    let actual: { window: number | null; week: number | null } = { window: null, week: null };
+    if (p.choice.provider !== 'codex') actual = usage.recordRun(result.costUnits, result.rate);
+    else if (!result.killed && !result.unavailable) {
+      // Codex has no dollar cost, so the run's tokens become units and the quota reading taken right after it
+      // is what they are set against: that is how its conversion to % is learned, as for Claude.
+      const ok = await this.syncCodexUsage(true);
+      const units = codexUnits(result.tokens);
+      if (ok && this.lastCodexRate && units > 0) actual = usage.recordRun(units, this.lastCodexRate);
+    }
     if (result.rateLimited) {
       if (result.rate) usage.applyRate({ ...result.rate, status: 'rejected' });
       else usage.markRateLimited(p.choice.provider === 'codex' ? usage.state().rateLimitedUntil ?? usage.state().window.resetsAt ?? Date.now() + 5 * 60_000 : null);

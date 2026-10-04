@@ -140,6 +140,27 @@ export class BoardStore {
     });
   }
 
+  /**
+   * The first `n` cards of a lane, in order, as they are: none gets a Clauto id here (their ids may be
+   * missing or copied from another card). Only the card that is chosen gets one, with claim().
+   */
+  topCards(file: string, laneName: string, n: number): CardView[] {
+    const lane = findLane(this.read(file).board, laneName);
+    return lane ? cards(lane).map(cardView).filter((c) => c.title !== '').slice(0, n) : [];
+  }
+
+  /** Give the card at `index` of topCards() (checked by its title, in case the board changed since) its Clauto id, like topCard does. */
+  claim(file: string, laneName: string, index: number, title: string): (CardView & { id: string }) | null {
+    return this.mutate(file, (b) => {
+      const lane = findLane(b, laneName);
+      const card = lane && cards(lane).filter((c: CardItem) => cardView(c).title !== '')[index];
+      if (!lane || !card || cardView(card).title !== title) return null;
+      const id = cardId(card);
+      if (!id || sharesId(b, lane, card, id)) setCardId(card, newCardId());
+      return cardView(card) as CardView & { id: string };
+    });
+  }
+
   card(file: string, id: string): { lane: string; card: CardView } | null {
     const found = findCard(this.read(file).board, id);
     return found ? { lane: found.lane.name, card: cardView(found.card) } : null;

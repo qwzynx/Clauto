@@ -4,17 +4,24 @@ import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 const args = process.argv.slice(2);
 const out = (d) => process.stdout.write(JSON.stringify(d) + '\n');
+// $FAKE_CODEX_COUNTER: the window's usedPercent, which each run raises by 2 (a quota that moves with use). $FAKE_CODEX_SCALE multiplies the tokens a run reports.
+const counter = process.env.FAKE_CODEX_COUNTER;
+const used = () => (counter && existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 12);
+const scale = Number(process.env.FAKE_CODEX_SCALE ?? 1);
 if (args[0] === 'app-server') {
+  // A window that resets at a fixed moment, as the real one does, so readings of it line up.
+  const reset = Math.floor(Date.now() / 7200000) * 7200 + 14400;
   createInterface({ input: process.stdin }).on('line', (line) => {
     const d = JSON.parse(line);
     if (d.method === 'initialize') out({ id: d.id, result: {} });
-    if (d.method === 'account/rateLimits/read') out({ id: d.id, result: { rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 7200 }, secondary: { usedPercent: 8, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 86400 } } } });
+    if (d.method === 'account/rateLimits/read') out({ id: d.id, result: { rateLimits: { primary: { usedPercent: used(), windowDurationMins: 300, resetsAt: counter ? reset : Math.floor(Date.now() / 1000) + 7200 }, secondary: { usedPercent: counter ? used() / 4 : 8, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 86400 } } } });
   });
 } else {
   const prompt = readFileSync(0, 'utf8');
   const resume = args[1] === 'resume' ? args.at(-2) : null;
   const session = resume ?? randomUUID();
   if (process.env.FAKE_CODEX_LOG) appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify({ args, prompt, resume, session, hasApiKey: !!(process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY || process.env.CODEX_ACCESS_TOKEN) }) + '\n');
+  if (counter) writeFileSync(counter, String(used() + 2));
   out({ type: 'thread.started', thread_id: session });
   if (prompt.includes('[slow-codex]')) await new Promise((r) => setTimeout(r, 5000));
   if (prompt.includes('[rate-codex]') && !resume) {
@@ -37,5 +44,5 @@ if (args[0] === 'app-server') {
   }
   out({ type: 'item.started', item: { type: 'command_execution', command: 'git diff' } });
   out({ type: 'item.completed', item: { type: 'agent_message', text: result ? JSON.stringify(result) : 'Codex says hello' } });
-  out({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 25, output_tokens: 50 } });
+  out({ type: 'turn.completed', usage: { input_tokens: 100 * scale, cached_input_tokens: 25 * scale, output_tokens: 50 * scale } });
 }

@@ -1,7 +1,11 @@
 import type { Db } from './db.ts';
 import type { Estimate, Stats } from '../../shared/types.ts';
 
-export function startOfWeek(d = new Date()): number {
+const WEEK_MS = 7 * 24 * 3600_000;
+
+/** When this week began: the weekly limit's last reset when it is known, else Monday 00:00. */
+export function startOfWeek(d = new Date(), resetsAt?: number | null): number {
+  if (resetsAt != null) return d.getTime() - ((((d.getTime() - resetsAt) % WEEK_MS) + WEEK_MS) % WEEK_MS);
   const x = new Date(d);
   x.setHours(0, 0, 0, 0);
   x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); // Monday
@@ -20,9 +24,9 @@ function dayKey(ts: number): string {
 }
 
 /** `windowRatio` converts cost units to % of the 5-hour window for the chart. */
-export function computeStats(db: Db, windowRatio: number): Stats {
+export function computeStats(db: Db, windowRatio: number, weekResetsAt?: number | null): Stats {
   const q = db.sql;
-  const weekStart = startOfWeek();
+  const weekStart = startOfWeek(new Date(), weekResetsAt);
 
   const tasksThisWeek = (
     q.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE state IN ('testing','done') AND updated_at >= ?`).get(weekStart) as { n: number }

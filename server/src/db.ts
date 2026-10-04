@@ -81,6 +81,21 @@ const MIGRATIONS: string[] = [
    ALTER TABLE usage_snapshots ADD COLUMN provider TEXT NOT NULL DEFAULT 'claude';
    CREATE INDEX runs_provider ON runs(provider, started_at);
    CREATE INDEX usage_provider ON usage_snapshots(provider, ts);`,
+  // Why autopilot picked what it did, and how the task ended: the card's size, where the pick came from (tag, pin, auto, dial),
+  // a sentence about it, the effort setting, the most it may escalate to, and an outcome mark that outcome learning settles once.
+  // Retries are counted apart by kind (a run error is not a test failure); attempts stays as the total.
+  `ALTER TABLE tasks ADD COLUMN size REAL;
+   ALTER TABLE tasks ADD COLUMN pick_src TEXT;
+   ALTER TABLE tasks ADD COLUMN why TEXT;
+   ALTER TABLE tasks ADD COLUMN stop TEXT;
+   ALTER TABLE tasks ADD COLUMN cap REAL;
+   ALTER TABLE tasks ADD COLUMN outcome TEXT;
+   ALTER TABLE tasks ADD COLUMN run_errors INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE tasks ADD COLUMN test_fails INTEGER NOT NULL DEFAULT 0;
+   UPDATE tasks SET test_fails = CASE WHEN tests_passed IS NOT NULL THEN attempts ELSE 0 END,
+                    run_errors = CASE WHEN tests_passed IS NULL THEN attempts ELSE 0 END;
+   CREATE INDEX runs_task ON runs(task_id);
+   CREATE INDEX board_events_card ON board_events(project_id, card_id, id);`,
 ];
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -114,6 +129,10 @@ export const DEFAULT_SETTINGS: Settings = {
   startOnBoot: false,
   // Off until the user chooses: an upgrade must never delete existing history.
   retentionDays: 0,
+  lookahead: 2,
+  pacing: true,
+  calibrate: true,
+  escalate: true,
 };
 
 export const DEFAULT_PROJECT: ProjectConfig = {

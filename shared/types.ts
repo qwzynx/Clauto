@@ -105,6 +105,14 @@ export interface Settings {
    * Allowed: 0, 7, 30, 90, 180, 365.
    */
   retentionDays: number;
+  /** How many cards behind the top one of This week autopilot may start when the top one doesn't fit what is left of the window budget, 0 to 3 (0: only ever the top card). */
+  lookahead: number;
+  /** Lean each card's effort a step up or down when the week is on course to leave the cap unused or to pass it. */
+  pacing: boolean;
+  /** Move the pick for cards of a size up or down the ladder by how recent cards of that size turned out. */
+  calibrate: boolean;
+  /** When a run errors or the tests fail, retry on the next stronger option (within what Auto would spend) instead of the same one. */
+  escalate: boolean;
 }
 
 export interface WindowState {
@@ -217,7 +225,17 @@ export interface AutopilotStatus {
   mode: AutopilotMode;
   reason: string;
   nextWakeAt: number | null;
-  current: { taskId: number; projectId: number; title: string; step: string; startedAt: number } | null;
+  current: {
+    taskId: number;
+    projectId: number;
+    title: string;
+    step: string;
+    startedAt: number;
+    /** What the task runs on, e.g. "opus/high". */
+    pick?: string;
+    /** Why that was picked: the card's size, what was learned, the effort setting, pacing. */
+    why?: string;
+  } | null;
   effort: AutopilotEffort;
 }
 
@@ -261,11 +279,36 @@ export interface BoardSummary {
   ready: number;
 }
 
+/** Where a provider's usage is heading, from its recent readings (see usage/forecast.ts). */
+export interface Forecast {
+  provider: Provider;
+  window: {
+    /** % of the 5-hour window per hour over the last 90 minutes; null without enough readings. */
+    ratePerHour: number | null;
+    /** When the window budget is reached at that pace, if before the window resets. */
+    budgetAt: number | null;
+    /** When the window is full at that pace, if before it resets. */
+    limitAt: number | null;
+  };
+  week: {
+    ratePerDay: number | null;
+    /** The week's use at its reset if the pace holds. */
+    projectedPct: number | null;
+    /** When the weekly cap is reached at that pace, if before the reset. */
+    capAt: number | null;
+    state: 'under' | 'on-track' | 'ahead' | 'unknown';
+    daysLeft: number | null;
+  };
+  /** How pacing leans each card: +1 up a step (use is lagging, budget would go unused), -1 down (heading past the cap). */
+  pace: { step: -1 | 0 | 1; why: string };
+}
+
 export interface AppState {
   settings: Settings;
   boards: BoardSummary[];
   usage: UsageState;
   providerUsage: Record<Provider, UsageState>;
+  forecast?: Record<Provider, Forecast>;
   providerErrors: Record<Provider, string | null>;
   autopilot: AutopilotStatus;
   projects: Project[];

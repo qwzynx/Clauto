@@ -18,7 +18,8 @@
   const usage = $derived(s.providerUsage[provider]);
   const settings = $derived(s.settings);
 
-  const weekLimit = $derived(weekCapToday(settings, new Date(app.now)));
+  // The planned days count from the weekly reset, so the cap in force today needs its time.
+  const weekLimit = $derived(weekCapToday(settings, new Date(app.now), usage.week.resetsAt));
   const weekLimitLabel = $derived(settings.weeklyRamp ? "Today's share of the weekly cap" : 'Weekly cap');
 
   const usd = (n: number, of: number) => `$${n.toFixed(2)} of $${of}`;
@@ -26,6 +27,17 @@
   // The countdown is the report; the clock time is on hover.
   const windowReset = $derived(usage.window.resetsAt ? `resets in ${countdown(usage.window.resetsAt, app.now)}` : '–');
   const weekReset = $derived(usage.week.resetsAt ? `resets in ${countdown(usage.week.resetsAt, app.now)}` : '–');
+
+  // Where use is heading, from the readings Clauto keeps (see usage/forecast.ts): the window budget running out comes first, else the week.
+  const fc = $derived(s.forecast?.[provider]);
+  const windowLine = $derived(fc?.window.budgetAt ? `At this pace the budget runs out at ${clockTime(fc.window.budgetAt)}` : '');
+  const weekLine = $derived.by(() => {
+    const w = fc?.week;
+    if (!w || w.projectedPct === null || !usage.week.resetsAt) return '';
+    if (w.capAt) return `At this pace the weekly cap is reached ${weekday(w.capAt)}`;
+    return `On pace for ~${Math.round(w.projectedPct)}% by ${weekday(usage.week.resetsAt)} (cap ${settings.weeklyCapPct}%)`;
+  });
+  const step = $derived(fc?.pace.step ?? 0);
 </script>
 
 <div class="uz">
@@ -87,6 +99,17 @@
       <div class="uz-sub tabular" use:tooltip={usage.week.resetsAt ? weekday(usage.week.resetsAt) : 'No reset yet'}>{weekReset}</div>
     </div>
   </div>
+  {#if windowLine || weekLine || step}
+    <div class="uz-fc">
+      {#if windowLine}<p class="uz-line tabular">{windowLine}</p>{/if}
+      {#if weekLine}<p class="uz-line tabular" class:warn={fc?.week.state === 'ahead'}>{weekLine}</p>{/if}
+      {#if step}
+        <span class="uz-pace" class:down={step < 0} use:tooltip={fc?.pace.why ?? ''}>
+          <Icon name={step > 0 ? 'chevron-up' : 'chevron-down'} size={12} />leaning {step > 0 ? 'up' : 'down'} one step
+        </span>
+      {/if}
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -145,5 +168,41 @@
     font-size: calc(12px * var(--fs, 1));
     line-height: calc(16px * var(--fs, 1));
     color: var(--ink-3);
+  }
+  .uz-fc {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    margin-top: 12px;
+    text-align: center;
+  }
+  .uz-line {
+    margin: 0;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
+    color: var(--ink-3);
+    overflow-wrap: anywhere;
+  }
+  .uz-line.warn {
+    color: var(--warning-ink);
+  }
+  /* A small chip: pacing is only leaning each card's effort one step. */
+  .uz-pace {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 8px;
+    border-radius: var(--r-full);
+    border: 1px solid var(--line);
+    background: var(--surface-1);
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+  .uz-pace.down {
+    background: var(--warning-wash);
+    color: var(--warning-ink);
   }
 </style>

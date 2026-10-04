@@ -131,6 +131,8 @@
             {#key current.step}<span class="ellip xfade">{current.step}</span>{/key}
           </div>
           <div class="ttl clamp-2" title={current.title}>{current.title}</div>
+          <!-- What it runs on and why: the card's size, what was learned, the effort setting, the week's pace. -->
+          {#if current.why || current.pick}<div class="pick" title={current.why ?? current.pick}>{current.why ?? current.pick}</div>{/if}
           <div class="tmeta tabular">{elapsed(current.startedAt, app.now)}</div>
         </div>
       {/if}
@@ -333,6 +335,13 @@
     font-size: calc(14px * var(--fs, 1));
     line-height: calc(20px * var(--fs, 1));
     font-weight: 550;
+    overflow-wrap: anywhere;
+  }
+  .pick {
+    margin-top: 2px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
+    color: var(--ink-3);
     overflow-wrap: anywhere;
   }
   .tmeta {

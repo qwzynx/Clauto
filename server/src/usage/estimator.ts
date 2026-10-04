@@ -1,7 +1,8 @@
 import type { Db } from '../db.ts';
-import type { Choice, Estimate, Range } from '../../../shared/types.ts';
-import type { UsageTracker } from './limits.ts';
+import type { Choice, Estimate, Provider, Range } from '../../../shared/types.ts';
+import { codexUnits, type UsageTracker } from './limits.ts';
 import { family } from './presets.ts';
+import { unknownEstimate } from '../providers.ts';
 
 const EFFORT_IDX: Record<string, number> = { low: 0, medium: 1, high: 2, xhigh: 3, max: 4 };
 /** Cost relative to `high`: each step up costs about 1.6× more on real Claude Code runs. */
@@ -162,10 +163,21 @@ interface Row {
   id: number;
   kind: string;
   features: string;
-  cost_units: number;
+  cost_units: number | null;
+  tokens: string | null;
   model: string;
   models: string | null;
   project_id: number | null;
+}
+
+/** What a finished run spent, in the units its provider's estimates are kept in: cost units for Claude, token units for Codex (see codexUnits). */
+function spent(r: Row, provider: Provider): number {
+  if (provider === 'claude') return r.cost_units ?? 0;
+  try {
+    return r.tokens ? codexUnits(JSON.parse(r.tokens)) : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -181,16 +193,22 @@ interface Row {
  */
 export class Estimator {
   private db: Db;
-  private usage: UsageTracker;
-  private cache: { model: Model | null; count: number; lastId: number } | null = null;
+  /** Each provider's tracker converts its units to % of its own limits. */
+  private trackers: Partial<Record<Provider, UsageTracker>>;
+  private cache: Partial<Record<Provider, { model: Model | null; count: number; lastId: number }>> = {};
 
   constructor(db: Db, usage: UsageTracker) {
     this.db = db;
-    this.usage = usage;
+    this.trackers = { claude: usage };
+  }
+
+  /** Another provider's tracker, so its runs' estimates are converted with its own ratio. */
+  attach(provider: Provider, tracker: UsageTracker) {
+    this.trackers[provider] = tracker;
   }
 
   invalidate() {
-    this.cache = null;
+    this.cache = {};
   }
 
   private vec(f: Features, m: Pick<Model, 'kinds' | 'models' | 'projects'>): number[] {
@@ -205,17 +223,19 @@ export class Estimator {
     ];
   }
 
-  private fit(): Model | null {
-    const rows = this.db.sql
+  private fit(provider: Provider): Model | null {
+    const all = this.db.sql
       .prepare(
-        `SELECT id, kind, features, cost_units, model, models, project_id FROM runs
-         WHERE provider = 'claude' AND status = 'done' AND cost_units > 0 AND features IS NOT NULL AND kind != 'probe'
+        `SELECT id, kind, features, cost_units, tokens, model, models, project_id FROM runs
+         WHERE provider = ? AND status = 'done' AND ${provider === 'claude' ? 'cost_units > 0' : 'tokens IS NOT NULL'} AND features IS NOT NULL AND kind != 'probe'
          ORDER BY id DESC LIMIT ${HISTORY}`,
       )
-      .all() as unknown as Row[];
+      .all(provider) as unknown as Row[];
+    const units = all.map((r) => spent(r, provider));
+    const rows = all.filter((_, i) => units[i] > 0);
     const count = rows.length;
     const lastId = rows[0]?.id ?? 0;
-    const cached = this.cache;
+    const cached = this.cache[provider];
     if (cached && cached.count === count && cached.lastId === lastId) return cached.model;
     let model: Model | null = null;
     if (count > 0) {
@@ -233,7 +253,7 @@ export class Estimator {
       };
       const X = fs.map((f) => this.vec(f, shape));
       // Learn the gap between what happened and the prior, in log space.
-      const y = rows.map((r, i) => Math.log(r.cost_units) - Math.log(priorUnits(fs[i]).mid));
+      const y = rows.map((r, i) => Math.log(spent(r, provider)) - Math.log(priorUnits(fs[i]).mid));
       const wt = rows.map((_, i) => Math.pow(0.5, i / HALF_LIFE));
       // Each kind keeps most of what its runs teach, so little of it spills over to other kinds through the shared parts;
       // the overall offset moves next fastest, then per-model and per-project offsets; slopes need the most evidence.
@@ -251,7 +271,7 @@ export class Estimator {
       });
       model = { w, ...shape, sigma: Math.max(0.15, Math.sqrt(ss / sw)), n: count };
     }
-    this.cache = { model, count, lastId };
+    this.cache[provider] = { model, count, lastId };
     return model;
   }
 
@@ -263,10 +283,14 @@ export class Estimator {
     return r ? mainModel(model, JSON.parse(r.models)) : model;
   }
 
-  /** `requested` is the model as chosen (an alias or an id); it sets the price the prior starts from. */
-  estimate(f: Features, requested?: string): Estimate {
-    if (requested) f = { ...f, tier: weight(this.resolve(requested)) };
-    const model = this.fit();
+  /**
+   * `requested` is the model as chosen (an alias or an id); it sets the price the prior starts from.
+   * Codex's estimates are kept in token units and come with a range in % only once its tracker has
+   * learned a conversion from its own runs; until then there is nothing honest to show.
+   */
+  estimate(f: Features, requested?: string, provider: Provider = 'claude'): Estimate {
+    if (requested) f = { ...f, tier: weight(provider === 'claude' ? this.resolve(requested) : requested) };
+    const model = this.fit(provider);
     let units: Range;
     let basis: Estimate['basis'] = 'prior';
     if (model) {
@@ -277,16 +301,20 @@ export class Estimator {
     } else {
       units = priorUnits(f);
     }
-    const w = this.usage.ratio('window');
-    const k = this.usage.ratio('week');
+    const tracker = this.trackers[provider];
+    if (!tracker) return unknownEstimate();
+    const w = tracker.ratio('window');
+    const k = tracker.ratio('week');
+    const calibrated = w.learned || k.learned;
     const scale = (r: Range, m: number): Range => ({ lo: r.lo * m, mid: r.mid * m, hi: r.hi * m });
+    const known = provider === 'claude' || calibrated;
     return {
       units,
-      window: scale(units, w.value),
-      week: scale(units, k.value),
+      window: known ? scale(units, w.value) : null,
+      week: known ? scale(units, k.value) : null,
       basis,
       samples: model?.n ?? 0,
-      calibrated: w.learned || k.learned,
+      calibrated,
     };
   }
 }

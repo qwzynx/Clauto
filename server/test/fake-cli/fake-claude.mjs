@@ -13,6 +13,7 @@
 //   [fail-twice]   -> creates FAIL and never fixes it
 //   [slow]         -> sleeps FAKE_SLOW_MS (default 4000) before finishing
 //   [error]        -> exits with an error result
+//   [error-once]   -> errors on the first call only; a resumed call (the retry) goes through
 //   [ratelimit]    -> rejected rate limit event
 //   $FAKE_DOWN     -> while that file exists, every run (probes too) fails with a 529 overloaded error
 //   [split]        -> writes a.txt and b.txt and proposes two commits (one with a co-author line to strip)
@@ -89,6 +90,12 @@ if (has('[slow]')) await new Promise((r) => setTimeout(r, Number(process.env.FAK
 if (has('[ratelimit]') && !resume) {
   out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: Math.floor(Date.now() / 1000) + 3600, unifiedWindows: { five_hour: { utilization: 1, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, seven_day: { utilization: 0.5, resetsAt: Math.floor(Date.now() / 1000) + 86400 } } }, session_id: session });
   out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: "You've hit your usage limit", session_id: session, total_cost_usd: 0, usage: {}, permission_denials: [], api_error_status: 429 });
+  process.exit(1);
+}
+
+// Fails once, on the first call (not a resumed one), then behaves: a flaky run, which a retry in the same session gets past.
+if (has('[error-once]') && !resume) {
+  out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'simulated flaky failure', session_id: session, total_cost_usd: 0.01, usage: {}, permission_denials: [] });
   process.exit(1);
 }
 

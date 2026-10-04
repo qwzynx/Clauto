@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { runCodex, codexArgs, strictSchema } from '../src/codex/codex.ts';
 import { fetchCodexUsage, parseCodexRate } from '../src/codex/usage.ts';
 import { Db, DEFAULT_SETTINGS } from '../src/db.ts';
-import { UsageTracker } from '../src/usage/limits.ts';
+import { codexUnits, UsageTracker } from '../src/usage/limits.ts';
+import { Estimator, features } from '../src/usage/estimator.ts';
 import { RESULT_SCHEMA } from '../src/autopilot/task.ts';
 import { providerChoice } from '../src/providers.ts';
 
@@ -98,4 +99,56 @@ test('provider data stays separate across SQLite reopen and default Claude behav
   db.sql.close();
   assert.equal(providerChoice(DEFAULT_SETTINGS, 'codex', 0.5, 'Fix bug').model, 'default');
   assert.notEqual(providerChoice(DEFAULT_SETTINGS, 'claude', 0.5, 'Fix bug').model, 'default');
+});
+
+const rate = (windowPct: number, weekPct: number) => ({ status: 'allowed', windowPct, windowResetsAt: 5_000_000, weekPct, weekResetsAt: 90_000_000 });
+
+test('Codex runs teach their own conversion to quota, and estimates in % appear once it is learned', () => {
+  const db = new Db(join(dir, 'estimates.db'));
+  const claude = new UsageTracker(db, () => 1000);
+  const codex = new UsageTracker(db, () => 1000, () => null, null, 'codex');
+  const estimator = new Estimator(db, claude);
+  estimator.attach('codex', codex);
+  const choice = { provider: 'codex' as const, model: 'default', effort: 'high' as const, appendNote: '', complexity: 0.5, preset: 'balanced' as const };
+  const f = features('Implement the card', choice, 'task', 1);
+
+  // Its own starting guess (1.5% of the window per unit), and nothing to show until it has learned one.
+  assert.deepEqual(codex.ratio('window'), { value: 1.5, learned: false });
+  assert.equal(codex.ratio('week').value, 0.15);
+  assert.equal(claude.ratio('window').value, 2.5);
+  const before = estimator.estimate(f, 'default', 'codex');
+  assert.equal(before.window, null);
+  assert.equal(before.calibrated, false);
+  assert.ok(before.units.mid > 0);
+
+  // A run's tokens are units, set against the quota reading taken after it: 2 units moved the window 6 points.
+  const units = codexUnits({ input: 200_000, cacheRead: 500_000, output: 20_000 });
+  assert.ok(Math.abs(units - 0.5125) < 1e-9);
+  codex.recordRun(1, rate(10, 4));
+  codex.recordRun(1, rate(13, 4));
+  assert.equal(codex.ratio('window').learned, false, '1 unit at 1.5%/unit is not 3 points yet');
+  const run = codex.recordRun(1, rate(16, 5));
+  assert.equal(codex.ratio('window').learned, true);
+  assert.equal(codex.ratio('window').value, 3);
+  assert.equal(run.window, 3);
+  // Claude's ratio is its own.
+  assert.equal(claude.ratio('window').learned, false);
+
+  // Past runs of Codex shape the estimate in token units, and the ratio turns it into a range of the window.
+  for (let i = 0; i < 4; i++) {
+    db.sql
+      .prepare("INSERT INTO runs (kind, project_id, provider, model, effort, preset, prompt, features, status, started_at, tokens) VALUES ('task', 1, 'codex', 'default', 'high', 'balanced', 'x', ?, 'done', ?, ?)")
+      .run(JSON.stringify(f), 1 + i, JSON.stringify({ input: 200_000, cacheRead: 500_000, output: 20_000, cacheWrite: 0, thinking: 0 }));
+  }
+  estimator.invalidate();
+  const after = estimator.estimate(f, 'default', 'codex');
+  assert.equal(after.basis, 'model');
+  assert.equal(after.calibrated, true);
+  assert.ok(after.window && after.week);
+  assert.ok(Math.abs(after.window.mid - after.units.mid * 3) < 1e-9);
+  assert.ok(after.window.lo < after.window.mid && after.window.mid < after.window.hi);
+  assert.ok(after.units.mid > units * 0.5 && after.units.mid < units * 2, `${after.units.mid} learned from runs of ${units}`);
+  // Claude's estimates are untouched by Codex's runs.
+  assert.equal(estimator.estimate(f, 'sonnet').basis, 'prior');
+  db.sql.close();
 });

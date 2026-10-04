@@ -7,7 +7,7 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { newBoardText, parseBoard, findLane, cards, cardTitle, cardBody, serializeBoard, insertCardTop } from '../src/kanban/parser.ts';
 import { vaultDenyRules } from '../src/kanban/links.ts';
-import type { Project } from '../../shared/types.ts';
+import type { Effort, Project } from '../../shared/types.ts';
 
 const FAKE = fileURLToPath(new URL('./fake-cli/fake-claude.mjs', import.meta.url));
 const CLI = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
@@ -21,7 +21,10 @@ process.env.CLAUDE_CONFIG_DIR = join(root, 'claude');
 process.env.FAKE_SLOW_MS = '2500';
 
 const { createApp } = await import('../src/app.ts');
-const { Db } = await import('../src/db.ts');
+const { Db, DEFAULT_SETTINGS } = await import('../src/db.ts');
+const { relCost } = await import('../src/usage/lean.ts');
+const { autoRung } = await import('../src/usage/presets.ts');
+const { sizeCard } = await import('../src/usage/sizing.ts');
 const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
 let n = 0;
@@ -161,7 +164,9 @@ for (const lead of ['claude', 'codex'] as const) {
     assert.match(runs[1].prompt, /Review the implementation/);
     const codex = runs.find((r) => r.provider === 'codex');
     assert.equal(codex.cost_units, null);
-    assert.equal(codex.actual_window, null);
+    // A Codex run has no dollar cost, but its tokens are set against its own quota: its share of the window is recorded.
+    assert.ok(codex.actual_window > 0);
+    assert.equal(runs.find((r) => r.provider === 'claude').actual_window > 0, true);
     assert.match(readFileSync(f.boardFile, 'utf8'), /reviewed by/);
     assert.match(readFileSync(f.boardFile, 'utf8'), /Codex 150 tokens/);
     assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
@@ -231,7 +236,7 @@ test('Codex prompt API preserves follow-up sessions and filters provider histori
   await until(() => f.db.sql.prepare('SELECT status FROM runs WHERE id = ?').get(first.runId)?.status === 'done', 5000, 'Codex prompt completion');
   const detail = await apiGet(f, `/runs/${first.runId}`);
   assert.equal(detail.provider, 'codex');
-  assert.equal(detail.actualWindow, null);
+  assert.ok(detail.actualWindow > 0);
   assert.equal(detail.tokens.output, 50);
   assert.equal((await apiPost(f, '/prompt', { ...request, provider: 'claude', resumeRunId: first.runId })).status, 400);
   assert.equal((await apiPost(f, '/prompt', { ...request, projectId: null, resumeRunId: first.runId })).status, 400);
@@ -254,7 +259,7 @@ test('happy path: This week → Doing → Testing with a note, a task branch and
   await until(() => lanes(f.boardFile).Testing.length === 2, 20000, 'both cards in Testing');
   stop(f);
   const text = readFileSync(f.boardFile, 'utf8');
-  assert.match(text, /- \[ \] Add feature A %%clauto:[0-9a-f]{6}%%\n\t%% ↳ .* · picked up · sonnet\/\w+ · est [\d.]+–[\d.]+% %%\n\t%% ↳ .* · made the change · [\d.]+% \(est [\d.]+–[\d.]+%\) · clauto\/add-feature@[0-9a-f]+ · tests pass %%/);
+  assert.match(text, /- \[ \] Add feature A %%clauto:[0-9a-f]{6}%%\n\t%% ↳ .* · picked up · sonnet\/\w+ · est [\d.]+–[\d.]+% · pinned sonnet\/medium · size \.\d+ \(feature\) %%\n\t%% ↳ .* · made the change · [\d.]+% \(est [\d.]+–[\d.]+%\) · clauto\/add-feature@[0-9a-f]+ · tests pass %%/);
   assert.deepEqual(lanes(f.boardFile)['This week'], []);
   // Work is on task branches; main is untouched and checked out again.
   assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
@@ -438,9 +443,8 @@ test('weekly cap stops all prompting until the limits change', async () => {
   stop(f);
 });
 
-test("planned by day, autopilot waits for midnight once today's share is used, without tripping the weekly cap", async (t) => {
-  // On Sunday the whole cap applies, so there's no daily share to hit.
-  if (new Date().getDay() === 0) return t.skip('Sunday');
+test("planned by day, autopilot waits for the next plan day once today's share is used, without tripping the weekly cap", async () => {
+  // With the weekly reset three days away it is the fifth plan day, whatever the weekday (a Sunday has no special share any more).
   const f = fixture(['Planned card']);
   addProject(f);
   f.db.saveSettings({ ...f.db.getSettings(), weeklyRamp: true });
@@ -450,6 +454,25 @@ test("planned by day, autopilot waits for midnight once today's share is used, w
   assert.match(f.inst.autopilot.status.reason, /today's share of the weekly cap used/);
   assert.equal(f.inst.usage.state().weeklyCapHit, false);
   stop(f);
+  assert.equal(fakeCalls(f.log).length, 0);
+});
+
+test("a used-up day share waits for the next plan day, counted from the weekly reset's time, not for midnight", async () => {
+  const f = fixture(['Planned card']);
+  addProject(f);
+  f.db.saveSettings({ ...f.db.getSettings(), weeklyRamp: true });
+  const reset = Date.now() + 3 * 86400_000 + 5 * 3600_000 + 17 * 60_000;
+  f.inst.usage.applyRate({ status: 'allowed', windowPct: 10, windowResetsAt: Date.now() + 3600_000, weekPct: 79, weekResetsAt: reset });
+  start(f);
+  await until(() => f.inst.autopilot.status.mode === 'waiting', 5000, 'waiting');
+  const gate = f.inst.autopilot.gate(0);
+  stop(f);
+  assert.equal(gate?.kind, 'day');
+  assert.match(gate!.reason, /today's share of the weekly cap used \(79% of the \d+% planned through \w+day\) — continues /);
+  // The wait ends 24 hours on from a multiple of the reset time: its time of day, within the next 24 hours.
+  assert.equal(Math.abs((gate!.until - reset) % 86_400_000), 0);
+  assert.ok(gate!.until > Date.now() && gate!.until - Date.now() <= 86_400_000);
+  assert.equal(new Date(gate!.until).getMinutes(), new Date(reset).getMinutes());
   assert.equal(fakeCalls(f.log).length, 0);
 });
 
@@ -1455,4 +1478,387 @@ test('children recorded by a crashed server are stopped when the next one starts
   assert.ok(orphan.exitCode !== null || orphan.signalCode !== null, 'orphan stopped');
   assert.deepEqual(f.db.getMeta('livePids', null), []);
   f.inst.close();
+});
+
+// --- smarter picks: escalation, the reviewer, pacing, run-ahead, learning, and the reasons ---
+
+/** The model and effort a CLI call was given. */
+const rungOf = (c: { args: string[] }) => ({ model: c.args[c.args.indexOf('--model') + 1], effort: c.args[c.args.indexOf('--effort') + 1] as Effort });
+/** The system prompt a CLI call was given. */
+const rulesOf = (c: { args: string[] }) => c.args[c.args.indexOf('--append-system-prompt') + 1];
+const withoutIcebox = (f: ReturnType<typeof fixture>) => editBoard(f, (b) => b.lanes.splice(b.lanes.indexOf(findLane(b, 'Icebox')!), 1));
+/** An untouched window and week, so no usage check runs before the card and a card that needs most of the window may start. */
+const freshWindow = (f: ReturnType<typeof fixture>) =>
+  f.inst.usage.applyRate({ status: 'allowed', windowPct: 0, windowResetsAt: Date.now() + 4 * 3600_000, weekPct: 0, weekResetsAt: Date.now() + 5 * 86400_000 });
+const taskOf = (f: ReturnType<typeof fixture>, n = 0) => f.db.sql.prepare('SELECT * FROM tasks ORDER BY id').all()[n] as any;
+
+test('failing tests are fixed on the next rung up, which is saved on the task and dropped from the economy note', async () => {
+  const f = fixture(['[fail-tests] Flaky thing']);
+  addProject(f);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
+  stop(f);
+  const [first, fix] = fakeCalls(f.log);
+  assert.equal(fix.resume, first.session);
+  assert.ok(relCost(rungOf(fix)) > relCost(rungOf(first)), `${JSON.stringify(rungOf(first))} then ${JSON.stringify(rungOf(fix))}`);
+  const t = taskOf(f);
+  assert.equal(`${t.model}/${t.effort}`, `${rungOf(fix).model}/${rungOf(fix).effort}`);
+  assert.match(t.why, /↑ \S+\/\w+ after failing tests$/);
+  assert.deepEqual([t.attempts, t.run_errors, t.test_fails], [1, 0, 1]);
+  assert.equal(t.state, 'testing');
+  assert.ok(t.cap > relCost(rungOf(first)));
+});
+
+test('a retry under Fast stays within what Auto would spend on the card, and escalating can be turned off', async () => {
+  const f = fixture(['[fail-tests] Flaky thing']);
+  addProject(f);
+  f.inst.autopilot.setEffort('fast');
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
+  stop(f);
+  const [first, fix] = fakeCalls(f.log);
+  const auto = autoRung(DEFAULT_SETTINGS.ladder, 0.5, sizeCard('[fail-tests] Flaky thing').cx);
+  assert.ok(relCost(rungOf(first)) < relCost(auto), 'Fast started below Auto');
+  assert.ok(relCost(rungOf(fix)) > relCost(rungOf(first)) && relCost(rungOf(fix)) <= relCost(auto), `${JSON.stringify(rungOf(fix))} against Auto's ${JSON.stringify(auto)}`);
+  assert.match(rulesOf(first), /Work economically/);
+  assert.doesNotMatch(rulesOf(fix), /Work economically/, 'a retry on a stronger option is not asked to economize');
+
+  const off = fixture(['[fail-tests] Flaky thing']);
+  addProject(off);
+  off.db.saveSettings({ ...off.db.getSettings(), escalate: false });
+  start(off);
+  await until(() => lanes(off.boardFile).Testing.length === 1, 15000, 'Testing without escalating');
+  stop(off);
+  const [a, b] = fakeCalls(off.log);
+  assert.deepEqual(rungOf(b), rungOf(a));
+  assert.doesNotMatch(taskOf(off).why, /↑/);
+});
+
+test('a tag that names its effort never escalates, and a tag without one only gets more effort', async () => {
+  const exact = fixture(['[fail-tests] Pinned down #sonnet low']);
+  addProject(exact);
+  start(exact);
+  await until(() => lanes(exact.boardFile).Testing.length === 1, 15000, 'Testing');
+  stop(exact);
+  const [a, b] = fakeCalls(exact.log);
+  assert.deepEqual(rungOf(a), { model: 'sonnet', effort: 'low' });
+  assert.deepEqual(rungOf(b), { model: 'sonnet', effort: 'low' });
+  assert.doesNotMatch(taskOf(exact).why, /↑/);
+  assert.match(taskOf(exact).why, /tag sonnet low/);
+
+  const open = fixture(['[fail-tests] Flexible #opus']);
+  withoutIcebox(open);
+  freshWindow(open);
+  addProject(open);
+  start(open);
+  await until(() => lanes(open.boardFile).Testing.length === 1, 15000, 'Testing');
+  stop(open);
+  const [c, d] = fakeCalls(open.log);
+  assert.equal(rungOf(c).model, 'opus');
+  assert.equal(rungOf(d).model, 'opus', 'the model stays');
+  assert.ok(relCost(rungOf(d)) > relCost(rungOf(c)), 'the effort goes up');
+  assert.match(taskOf(open).why, /tag opus · .*↑ opus\/\w+ after failing tests/);
+});
+
+test('one run error and one failing test are each retried once, and the card reaches Testing instead of Blocked', async () => {
+  // It used to count both against one counter, so a run error and a test failure blocked the card with no fix attempt.
+  const f = fixture(['[error-once] [fail-tests] Flaky twice over']);
+  addProject(f);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 20000, 'Testing');
+  stop(f);
+  assert.deepEqual(lanes(f.boardFile).Blocked, []);
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.length, 3);
+  assert.deepEqual([calls[0].resume, calls[1].resume, calls[2].resume], [null, calls[0].session, calls[0].session]);
+  assert.match(calls[1].prompt, /previous attempt ended with an error/);
+  assert.match(calls[2].prompt, /failed\. This is attempt 2 of 2/);
+  const t = taskOf(f);
+  assert.deepEqual([t.state, t.attempts, t.run_errors, t.test_fails], ['testing', 2, 1, 1]);
+  assert.ok(relCost(rungOf(calls[1])) > relCost(rungOf(calls[0])));
+  assert.ok(relCost(rungOf(calls[2])) >= relCost(rungOf(calls[1])) && relCost(rungOf(calls[2])) <= t.cap);
+});
+
+test('a task that escalated resumes on the escalated rung after a pause', async () => {
+  const f = fixture(['[error-once] [slow] Flaky and slow']);
+  addProject(f);
+  start(f);
+  await until(() => fakeCalls(f.log).length === 2, 25000, 'the retry started');
+  f.inst.autopilot.pause();
+  await until(() => !f.inst.autopilot.working, 10000, 'paused');
+  const task = f.inst.autopilot.tasks.pending()!;
+  const retry = rungOf(fakeCalls(f.log)[1]);
+  assert.equal(`${task.model}/${task.effort}`, `${retry.model}/${retry.effort}`);
+  f.inst.autopilot.start();
+  await until(() => lanes(f.boardFile).Testing.length === 1, 25000, 'Testing');
+  stop(f);
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.length, 3);
+  assert.ok(relCost(retry) > relCost(rungOf(calls[0])));
+  assert.deepEqual(rungOf(calls[2]), retry, 'the resumed run did not start over from the first pick');
+  assert.equal(calls[2].resume, calls[0].session);
+});
+
+test("the paired reviewer follows the effort setting and the card's size, a rung below the implementer", async () => {
+  const reviewEffort = async (effort: 'fastest' | 'auto' | 'max') => {
+    const f = fixture(['Build the paired feature']);
+    // A card that needs most of the window starts only in a fresh one, which the ideas run would use up first.
+    withoutIcebox(f);
+    freshWindow(f);
+    const log = join(f.base, 'codex.jsonl');
+    process.env.FAKE_CODEX_LOG = log;
+    addProject(f, { provider: 'both', leadProvider: 'claude' });
+    f.inst.autopilot.setEffort(effort);
+    // The fake quota (12% a window, a day left) would lean every pick up a step: leave pacing out of what is measured here.
+    f.db.saveSettings({ ...f.db.getSettings(), pacing: false });
+    start(f);
+    await until(() => lanes(f.boardFile).Testing.length === 1, 25000, 'paired card in Testing');
+    stop(f);
+    const calls = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => /Review the implementation/.test(c.prompt));
+    assert.equal(calls.length, 1);
+    return calls[0].args.find((a: string) => a.startsWith('model_reasoning_effort='));
+  };
+  try {
+    assert.equal(await reviewEffort('auto'), 'model_reasoning_effort="medium"');
+    assert.equal(await reviewEffort('fastest'), 'model_reasoning_effort="low"');
+    assert.equal(await reviewEffort('max'), 'model_reasoning_effort="xhigh"');
+  } finally {
+    delete process.env.FAKE_CODEX_LOG;
+  }
+});
+
+test('the pick and why are saved on the task, written on the card and shown while it runs', async () => {
+  const f = fixture(['[slow] Add a CSV export, see src/export.ts']);
+  withoutIcebox(f);
+  addProject(f);
+  // The week is lagging with two days left and the window has room: pacing leans up.
+  f.inst.usage.applyRate({ status: 'allowed', windowPct: 5, windowResetsAt: Date.now() + 4 * 3600_000, weekPct: 10, weekResetsAt: Date.now() + 2 * 86400_000 });
+  start(f);
+  await until(() => f.inst.autopilot.status.current?.step === 'AI is working', 10000, 'working');
+  const cur = f.inst.autopilot.status.current!;
+  assert.equal(cur.pick, 'opus/xhigh', 'opus/high, a step up');
+  assert.match(cur.why!, /^opus\/xhigh · size \.45 \(feature, 1 file\) · pacing ↑: 2\.0 days left and only 14% of the 80% cap in sight$/);
+  assert.deepEqual((await apiGet(f, '/state')).autopilot.current.why, cur.why);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
+  stop(f);
+  const t = taskOf(f);
+  assert.deepEqual([t.pick_src, t.stop, t.why], ['auto', 'auto', cur.why]);
+  assert.ok(Math.abs(t.size - 0.45) < 1e-9 && t.cap > 0);
+  assert.match(readFileSync(f.boardFile, 'utf8'), /· picked up · opus\/xhigh · est [\d.]+–[\d.]+% · size \.45 \(feature, 1 file\) · pacing ↑: 2\.0 days left and only 14% of the 80% cap in sight %%/);
+  assert.equal(rungOf(fakeCalls(f.log)[0]).effort, 'xhigh');
+});
+
+test("a tag or a pin is the user's call: pacing and learning never move it, and the card says where the pick came from", async () => {
+  const f = fixture(['Add feature A #haiku', 'Add feature B']);
+  withoutIcebox(f);
+  addProject(f, { model: 'sonnet', effort: 'medium' });
+  f.inst.usage.applyRate({ status: 'allowed', windowPct: 5, windowResetsAt: Date.now() + 4 * 3600_000, weekPct: 10, weekResetsAt: Date.now() + 2 * 86400_000 });
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 2, 25000, 'both in Testing');
+  stop(f);
+  const [a, b] = fakeCalls(f.log);
+  assert.equal(rungOf(a).model, 'haiku');
+  assert.deepEqual(rungOf(b), { model: 'sonnet', effort: 'medium' });
+  assert.deepEqual([taskOf(f, 0).pick_src, taskOf(f, 1).pick_src], ['tag', 'pin']);
+  assert.match(taskOf(f, 0).why, /tag haiku/);
+  assert.match(taskOf(f, 1).why, /pinned sonnet\/medium/);
+  assert.doesNotMatch(taskOf(f, 1).why, /pacing/);
+  // Tags and pins teach nothing.
+  assert.deepEqual([taskOf(f, 0).outcome, taskOf(f, 1).outcome], ['-', '-']);
+  assert.equal(f.db.getMeta('sizing:1', null), null);
+});
+
+// The window is at 55% of its 60% budget: a big card needs more than is left, a typo does not.
+const BIG = 'Refactor the engine across server/src/a.ts and web/src/b.ts and migrate the cache';
+const TYPO = 'Fix a typo in README.md';
+function nearlyFull(f: ReturnType<typeof fixture>) {
+  withoutIcebox(f);
+  addProject(f);
+  // The fake CLI reports its own utilization after a run: keep it where it was.
+  const counter = join(f.base, 'counter');
+  writeFileSync(counter, '0.55');
+  process.env.FAKE_COUNTER = counter;
+  f.inst.usage.applyRate({ status: 'allowed', windowPct: 55, windowResetsAt: Date.now() + 3 * 3600_000, weekPct: 10, weekResetsAt: Date.now() + 5 * 86400_000 });
+}
+
+test('a card that does not fit what is left of the window lets a smaller one behind it run ahead, and says so on the card', async () => {
+  const f = fixture([BIG, 'Add feature C', TYPO]);
+  nearlyFull(f);
+  try {
+    start(f);
+    await until(() => lanes(f.boardFile).Testing.length === 1, 20000, 'the typo in Testing');
+    await sleep(1500);
+    stop(f);
+    assert.deepEqual(lanes(f.boardFile)['This week'], [BIG, 'Add feature C'], 'the big card keeps its place at the top');
+    assert.deepEqual(lanes(f.boardFile).Testing, [TYPO]);
+    assert.deepEqual(fakeCalls(f.log).map((c) => c.prompt), [TYPO]);
+    assert.match(readFileSync(f.boardFile, 'utf8'), new RegExp(`${TYPO} %%clauto:[0-9a-f]{6}%%\\n\\t%% ↳ .* · picked up · .* · ran ahead of "${BIG}": needs ~\\d+%, 5% left %%`));
+    // Only the card that ran got an id.
+    const board = readFileSync(f.boardFile, 'utf8');
+    assert.match(board, new RegExp(`${BIG} %%clauto:[0-9a-f]{6}%%`));
+    assert.doesNotMatch(board, /Add feature C %%clauto/);
+  } finally {
+    delete process.env.FAKE_COUNTER;
+  }
+});
+
+test('run-ahead looks only as far as the setting allows, and 0 holds everything behind a card that does not fit', async () => {
+  const f = fixture([BIG, 'Add feature C', TYPO]);
+  nearlyFull(f);
+  const put = (body: object) => f.inst.app.request('/api/settings', { method: 'PUT', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }, local);
+  try {
+    f.db.saveSettings({ ...f.db.getSettings(), lookahead: 1 });
+    start(f);
+    await until(() => f.inst.autopilot.status.mode === 'waiting' && /would exceed/.test(f.inst.autopilot.status.reason), 10000, 'waiting for room');
+    await sleep(800);
+    assert.equal(fakeCalls(f.log).length, 0, 'one card ahead is the other big one, and it does not fit either');
+    // Looking two ahead finds the typo.
+    assert.equal((await put({ lookahead: 2 })).status, 200);
+    await until(() => lanes(f.boardFile).Testing.length === 1, 20000, 'the typo in Testing');
+    assert.deepEqual(fakeCalls(f.log).map((c) => c.prompt), [TYPO]);
+    // Turned off, nothing runs ahead of a card that does not fit.
+    stop(f);
+    const g = fixture([BIG, TYPO]);
+    nearlyFull(g);
+    g.db.saveSettings({ ...g.db.getSettings(), lookahead: 0 });
+    start(g);
+    await until(() => g.inst.autopilot.status.mode === 'waiting', 10000, 'waiting');
+    await sleep(800);
+    assert.equal(allCalls(g.log).length, 0);
+    assert.deepEqual(lanes(g.boardFile)['This week'], [BIG, TYPO]);
+    stop(g);
+  } finally {
+    delete process.env.FAKE_COUNTER;
+  }
+});
+
+test('the new settings are checked like the rest', async () => {
+  const f = fixture([]);
+  const put = (body: object) => f.inst.app.request('/api/settings', { method: 'PUT', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }, local);
+  const settings = async () => (await apiGet(f, '/settings')) as typeof DEFAULT_SETTINGS;
+  assert.deepEqual([(await settings()).lookahead, (await settings()).pacing, (await settings()).calibrate, (await settings()).escalate], [2, true, true, true]);
+  assert.equal((await put({ lookahead: 9 })).status, 200);
+  assert.equal((await settings()).lookahead, 3);
+  await put({ lookahead: -4 });
+  assert.equal((await settings()).lookahead, 0);
+  await put({ lookahead: 1.6 });
+  assert.equal((await settings()).lookahead, 2);
+  const bad = await put({ lookahead: 'lots', pacing: false });
+  assert.equal(bad.status, 400);
+  assert.equal((await settings()).pacing, true, 'nothing is half-saved');
+  await put({ pacing: false, calibrate: 'false', escalate: false });
+  assert.deepEqual([(await settings()).pacing, (await settings()).calibrate, (await settings()).escalate], [false, false, false]);
+  assert.equal((await settings()).lookahead, 2, 'what was not sent stays');
+});
+
+test('a finished card the user sends back to This week is marked as rework, and its next round starts a rung higher', async () => {
+  const f = fixture(['Add feature A']);
+  withoutIcebox(f);
+  addProject(f);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
+  const first = taskOf(f);
+  assert.ok(['.', 'c'].includes(first.outcome), `marked once it finished: ${first.outcome}`);
+  assert.equal(f.db.getMeta<any>('sizing:1', null).bands.mid.recent.length, 1);
+  // The user sends it back, as they would in Obsidian.
+  editBoard(f, (b) => {
+    const testing = findLane(b, 'Testing')!;
+    const card = cards(testing)[0];
+    testing.items.splice(testing.items.indexOf(card), 1);
+    insertCardTop(findLane(b, 'This week')!, card);
+  });
+  await until(() => f.db.sql.prepare('SELECT COUNT(*) AS n FROM tasks').get()!.n === 2 && taskOf(f, 1).state === 'testing', 25000, 'a second round in Testing');
+  stop(f);
+  assert.equal(taskOf(f, 0).outcome, 'R');
+  const sizing = f.db.getMeta<any>('sizing:1', null).bands.mid;
+  assert.deepEqual(sizing.recent[0], { id: taskOf(f, 0).id, m: 'R' });
+  assert.ok(sizing.off > 0.5, `${sizing.off}`);
+  const [one, two] = fakeCalls(f.log);
+  assert.ok(relCost(rungOf(two)) > relCost(rungOf(one)), `${JSON.stringify(rungOf(one))} then ${JSON.stringify(rungOf(two))}`);
+  assert.match(taskOf(f, 1).why, /↑ above last round \(it was sent back\)/);
+});
+
+test('throwing a finished card away in Review & push counts as rework too', async () => {
+  const f = fixture(['Add feature A']);
+  withoutIcebox(f);
+  const p = addProject(f);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
+  stop(f);
+  assert.ok(['.', 'c'].includes(taskOf(f).outcome));
+  const res = await apiPost(f, `/projects/${p.id}/discard`, { branch: taskOf(f).branch, card: 'backlog' });
+  assert.equal(res.status, 200);
+  assert.equal(taskOf(f).outcome, 'R');
+  assert.deepEqual(lanes(f.boardFile).Backlog, ['Add feature A']);
+});
+
+test('a task that ended while Clauto was down is marked at boot', async () => {
+  const f = fixture(['Add feature A']);
+  withoutIcebox(f);
+  addProject(f);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
+  stop(f);
+  f.db.sql.prepare('UPDATE tasks SET outcome = NULL').run();
+  f.db.setMeta('sizing:1', null);
+  f.inst.boot();
+  f.inst.autopilot.pause();
+  assert.ok(['.', 'c'].includes(taskOf(f).outcome));
+  assert.equal(f.db.getMeta<any>('sizing:1', null).bands.mid.n, 1);
+});
+
+test('Codex runs record their share of the window, learn their own quota ratio and then get estimates in %', async () => {
+  const f = fixture([]);
+  const p = addProject(f, { provider: 'codex' });
+  const counter = join(f.base, 'codex-counter');
+  writeFileSync(counter, '12');
+  process.env.FAKE_CODEX_COUNTER = counter;
+  process.env.FAKE_CODEX_SCALE = '10000';
+  try {
+    const ask = async () => ((await (await apiPost(f, '/estimate', { prompt: 'Hello', dial: 0.5, provider: 'codex', projectId: p.id })).json()) as any).estimate;
+    const before = await ask();
+    assert.equal(before.window, null);
+    assert.equal(before.calibrated, false);
+    const ids: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      const sent = (await (await apiPost(f, '/prompt', { prompt: 'Hello', dial: 0.5, provider: 'codex', projectId: p.id })).json()) as any;
+      await until(() => f.db.sql.prepare('SELECT status FROM runs WHERE id = ?').get(sent.runId)?.status === 'done', 8000, `Codex prompt ${i + 1}`);
+      ids.push(sent.runId);
+    }
+    const runs = f.db.sql.prepare(`SELECT actual_window, actual_week, cost_units FROM runs WHERE id IN (${ids.join(',')})`).all() as any[];
+    assert.ok(runs.every((r) => r.actual_window > 0 && r.actual_week > 0 && r.cost_units === null), JSON.stringify(runs));
+    const ratio = f.inst.runner.usageFor('codex').ratio('window');
+    assert.equal(ratio.learned, true);
+    assert.ok(ratio.value < 1.5, `2 points of quota per ~6 units: ${ratio.value}`);
+    const after = await ask();
+    assert.equal(after.calibrated, true);
+    assert.ok(after.window && after.window.lo < after.window.hi);
+    assert.equal(after.basis, 'model');
+    assert.equal(f.inst.usage.ratio('window').learned, false, "Claude's ratio is untouched");
+  } finally {
+    delete process.env.FAKE_CODEX_COUNTER;
+    delete process.env.FAKE_CODEX_SCALE;
+  }
+});
+
+test('the state carries a forecast per provider, from the readings Clauto stored', async () => {
+  const f = fixture([]);
+  const now = Date.now();
+  const windowReset = now + 6 * 3600_000;
+  const weekReset = now + 2 * 86400_000;
+  for (let i = 6; i >= 0; i--) {
+    f.db.sql
+      .prepare("INSERT INTO usage_snapshots (ts, provider, window_pct, window_resets, week_pct, week_resets, source) VALUES (?, 'claude', ?, ?, ?, ?, 'server')")
+      .run(now - i * 10 * 60_000, 24 + (6 - i), windowReset, 36 + (6 - i) / 3, weekReset);
+  }
+  f.inst.usage.applyRate({ status: 'allowed', windowPct: 30, windowResetsAt: windowReset, weekPct: 38, weekResetsAt: weekReset });
+  const state = await apiGet(f, '/state');
+  const claude = state.forecast.claude;
+  assert.equal(claude.provider, 'claude');
+  assert.ok(Math.abs(claude.window.ratePerHour - 6) < 0.5, `${claude.window.ratePerHour}`);
+  assert.ok(claude.window.budgetAt > now && claude.window.budgetAt < windowReset);
+  assert.equal(claude.week.state, 'under');
+  assert.ok(claude.week.projectedPct > 38 && claude.week.projectedPct < 80);
+  assert.deepEqual(state.forecast.codex.window, { ratePerHour: null, budgetAt: null, limitAt: null });
+  assert.equal(state.forecast.codex.week.state, 'unknown');
 });

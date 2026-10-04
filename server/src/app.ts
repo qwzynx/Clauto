@@ -15,8 +15,10 @@ import { BoardWatcher } from './kanban/watcher.ts';
 import { UsageTracker } from './usage/limits.ts';
 import { LocalSpend } from './usage/spend.ts';
 import { Estimator, features } from './usage/estimator.ts';
-import { choose } from './usage/presets.ts';
-import { providerChoice, unknownEstimate } from './providers.ts';
+import { Calibrator } from './usage/calibrate.ts';
+import { forecast } from './usage/forecast.ts';
+
+import { providerChoice } from './providers.ts';
 import { Runner, toSummary } from './runner.ts';
 import { Hub } from './hub.ts';
 import { Notifier } from './notify.ts';
@@ -35,6 +37,7 @@ import type {
   BoardEvent,
   CardFate,
   Effort,
+  Forecast,
   ManualOverride,
   ModelShare,
   Project,
@@ -48,6 +51,7 @@ import { AUTOPILOT_EFFORTS, EFFORTS } from '../../shared/types.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const USAGE_POLL_MS = 5 * 60_000;
+const FORECAST_TTL_MS = 20_000;
 const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version as string;
 
 export function createApp(opts: { db?: Db } = {}) {
@@ -68,6 +72,9 @@ export function createApp(opts: { db?: Db } = {}) {
   );
   const estimator = new Estimator(db, usage);
   const runner = new Runner(db, hub, usage, estimator);
+  // Codex's runs are estimated in token units and converted with its own tracker's ratio.
+  estimator.attach('codex', runner.usageFor('codex'));
+  const calibrator = new Calibrator(db, settings);
   const notifier = new Notifier(hub, settings);
 
   const watcher = new BoardWatcher(db, store, guard, (m) => {
@@ -88,7 +95,7 @@ export function createApp(opts: { db?: Db } = {}) {
     pushState();
   });
 
-  const ctx = { db, store, watcher, usage, estimator, runner, hub, notifier, guard, settings };
+  const ctx = { db, store, watcher, usage, estimator, calibrator, runner, hub, notifier, guard, settings };
   const autopilot = new Autopilot(ctx);
   const shipper = new Shipper(ctx, autopilot);
   const previews = new Previewer(db, hub, join(dataDir(), 'previews'));
@@ -143,17 +150,29 @@ export function createApp(opts: { db?: Db } = {}) {
     });
   }
 
+  /** Where each provider's usage is heading; a state push every few seconds shouldn't redo it each time. */
+  let forecastCache: { at: number; data: Record<Provider, Forecast> } | null = null;
+  function forecasts(): Record<Provider, Forecast> {
+    const now = Date.now();
+    if (!forecastCache || now - forecastCache.at > FORECAST_TTL_MS) {
+      const s = settings();
+      forecastCache = { at: now, data: { claude: forecast(db, 'claude', usage.state(), s, now), codex: forecast(db, 'codex', runner.usageFor('codex').state(), s, now) } };
+    }
+    return forecastCache.data;
+  }
+
   function appState(): AppState {
     return {
       settings: settings(),
       boards: boards(),
       usage: usage.state(),
       providerUsage: { claude: usage.state(), codex: runner.usageFor('codex').state() },
+      forecast: forecasts(),
       providerErrors: { ...runner.providerErrors },
       autopilot: autopilot.status,
       projects: db.listProjects(),
       lastEvent: lastEvent(),
-      stats: computeStats(db, usage.ratio('window').value),
+      stats: computeStats(db, usage.ratio('window').value, usage.state().week.resetsAt),
       pinSet: auth.pinSet(),
       apiKeyHint: apiKeyHint(db),
       version: VERSION,
@@ -308,6 +327,7 @@ export function createApp(opts: { db?: Db } = {}) {
       }
     }
     db.saveSettings(next);
+    forecastCache = null;
     // Changing the limits is what lifts a reached weekly cap.
     const limitsChanged = (['weeklyCapPct', 'weeklyRamp', 'weeklyDays', 'windowBudgetPct', 'billing', 'apiWindowUsd', 'apiWeekUsd'] as const).some(
       (k) => JSON.stringify(next[k]) !== JSON.stringify(prev[k]),
@@ -367,7 +387,7 @@ export function createApp(opts: { db?: Db } = {}) {
     if (b.provider !== undefined && !['claude', 'codex'].includes(b.provider)) return c.json({ error: 'Choose Claude or Codex' }, 400);
     const project = b.projectId ? db.getProject(b.projectId) : undefined;
     const choice = providerChoice(settings(), b.provider ?? settings().defaultProvider, clamp(b.dial, 0, 1), b.prompt ?? '', b.manual);
-    const estimate = choice.provider === 'codex' ? unknownEstimate() : estimator.estimate(features(b.prompt ?? '', choice, 'prompt', project?.id ?? null), choice.model);
+    const estimate = estimator.estimate(features(b.prompt ?? '', choice, 'prompt', project?.id ?? null), choice.model, choice.provider);
     return c.json({ choice, estimate });
   });
 
@@ -389,7 +409,7 @@ export function createApp(opts: { db?: Db } = {}) {
     if (resume && (resume.project_id !== (project?.id ?? null) || (b.provider && b.provider !== resume.provider))) return c.json({ error: 'Continue with the original provider and project, or start a new prompt' }, 400);
     const choice = providerChoice(settings(), resume?.provider ?? b.provider ?? settings().defaultProvider, clamp(b.dial, 0, 1), b.prompt, b.manual);
     const f = features(b.prompt, choice, 'prompt', project?.id ?? null);
-    const estimate = choice.provider === 'codex' ? unknownEstimate() : estimator.estimate(f, choice.model);
+    const estimate = estimator.estimate(f, choice.model, choice.provider);
     let cwd = project?.dir;
     if (!cwd) {
       cwd = join(dataDir(), 'scratch');
@@ -682,6 +702,8 @@ export function createApp(opts: { db?: Db } = {}) {
       boardEventsDeleted: scope === 'history' || scope === 'all' ? affected('DELETE FROM board_events') : 0,
       usageSnapshotsDeleted: scope === 'usage' || scope === 'all' ? affected('DELETE FROM usage_snapshots') : 0,
     }));
+    // What autopilot learned about card sizes came from the tasks that are gone now.
+    if (scope === 'history' || scope === 'all') affected("DELETE FROM meta WHERE key LIKE 'sizing:%'");
     estimator.invalidate();
     pushState();
     return c.json({ ok: true, scope, counts });
@@ -705,7 +727,7 @@ export function createApp(opts: { db?: Db } = {}) {
       tasks: affected('DELETE FROM tasks WHERE project_id = ?', id),
       boardEvents: affected('DELETE FROM board_events WHERE project_id = ?', id),
       // As text: a number would be bound as a real and read "snap:1.0:…".
-      meta: affected("DELETE FROM meta WHERE key LIKE 'snap:' || ? || ':%' OR key = 'ideas:' || ?", String(id), String(id)),
+      meta: affected("DELETE FROM meta WHERE key LIKE 'snap:' || ? || ':%' OR key = 'ideas:' || ? OR key = 'sizing:' || ?", String(id), String(id), String(id)),
     };
   }
 
@@ -759,6 +781,12 @@ export function createApp(opts: { db?: Db } = {}) {
   let pruneSoon: NodeJS.Timeout | null = null;
   function boot() {
     refreshProjects();
+    // Tasks that ended while Clauto wasn't looking still count toward what it learns.
+    try {
+      calibrator.catchUp();
+    } catch (e) {
+      console.error('[calibrate]', e);
+    }
     autopilot.boot();
     // Claude's usage report is free to read: keep the limits current, including use from outside Clauto.
     void syncUsage();
@@ -790,7 +818,7 @@ export function createApp(opts: { db?: Db } = {}) {
   const drain = () => autopilot.drain();
   const idle = () => !autopilot.working && !shipper.running && runner.activeCount === 0;
 
-  return { app, boot, close, drain, idle, prune, db, autopilot, shipper, hub, usage, runner, store, estimator, auth };
+  return { app, boot, close, drain, idle, prune, db, autopilot, shipper, hub, usage, runner, store, estimator, calibrator, auth };
 }
 
 /** A request the client got wrong: the message is shown to them as is. */
@@ -898,7 +926,8 @@ function parseSettings(body: unknown, prev: Settings): Settings {
       return clamp(Math.round(n), 0, 100);
     });
   }
-  for (const k of ['weeklyRamp', 'resumeOnWeeklyReset', 'startOnBoot'] as const) if (has(b, k)) next[k] = boolField(b[k], prev[k]);
+  if (has(b, 'lookahead')) next.lookahead = clamp(Math.round(number(b.lookahead, 'lookahead')), 0, 3);
+  for (const k of ['weeklyRamp', 'resumeOnWeeklyReset', 'startOnBoot', 'pacing', 'calibrate', 'escalate'] as const) if (has(b, k)) next[k] = boolField(b[k], prev[k]);
 
   if (has(b, 'defaultProvider')) next.defaultProvider = oneOf(b.defaultProvider, 'defaultProvider', ['claude', 'codex']);
   if (has(b, 'billing')) next.billing = oneOf(b.billing, 'billing', ['subscription', 'api']);

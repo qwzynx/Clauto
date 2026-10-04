@@ -12,13 +12,20 @@ import { Autopilot } from '../src/autopilot/loop.ts';
 import type { Ctx } from '../src/autopilot/task.ts';
 import { lean, relCost } from '../src/usage/lean.ts';
 import { LocalSpend, messageUnits } from '../src/usage/spend.ts';
-import { AUTOPILOT_EFFORTS, type AutopilotEffort, type Effort, type Project, type Rung } from '../../shared/types.ts';
+import { Calibrator } from '../src/usage/calibrate.ts';
+import { AUTOPILOT_EFFORTS, type AutopilotEffort, type CardView, type Effort, type Project, type Rung, type Settings } from '../../shared/types.ts';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { weekCapToday } from '../../shared/limits.ts';
 import { parseUsage } from '../src/claude/usage-api.ts';
 import type { RateInfo } from '../src/claude/types.ts';
 
 const tmpDb = () => new Db(join(mkdtempSync(join(tmpdir(), 'clauto-db-')), 'c.db'));
+
+/** What an Autopilot needs to size and plan cards, without the boards, CLIs and git it needs to run them. */
+const autopilotCtx = (db: Db, settings: () => Settings = () => DEFAULT_SETTINGS) => {
+  const usage = new UsageTracker(db);
+  return { db, settings, usage, estimator: new Estimator(db, usage), calibrator: new Calibrator(db, settings), runner: { usageFor: () => usage } } as unknown as Ctx;
+};
 
 const rate = (w: number, k: number, resets = 1_000_000): RateInfo => ({
   status: 'allowed',
@@ -360,8 +367,9 @@ test('a card is sized as work, so a one-line feature is not mistaken for a trivi
   assert.ok(complexity(feature) < 0.3 && cardComplexity(feature) > 0.5);
   assert.equal(auto(feature), 'opus/high');
   assert.equal(auto('Adding local database that saves the data but resets fully when new data is put in'), 'opus/high');
-  // A change that reaches everywhere, or a card with steps and files, climbs further.
-  assert.equal(auto('Add numbers to the left of the lists everywhere (top tracks, artists, albums, podcasts). Should consider every list'), 'opus/xhigh');
+  // A change that reaches everywhere climbs a little (it used to jump to opus/xhigh on wording alone: the size now
+  // adds one "wide reach" step, and only steps, files and the like push a feature that far), and a card with steps and files climbs further.
+  assert.equal(auto('Add numbers to the left of the lists everywhere (top tracks, artists, albums, podcasts). Should consider every list'), 'opus/high');
   const detailed = 'Add CSV export\n\n- pick columns\n- choose delimiter\n- remember the last choice\n- export the filtered rows only\n\nFrom the toolbar and every table\'s menu, see src/export.ts and src/table.ts.';
   assert.ok(cardComplexity(detailed) > cardComplexity(feature));
   assert.equal(auto(detailed), 'opus/xhigh');
@@ -524,40 +532,43 @@ test('autopilot effort leans on what Auto picks for the card: a card that needs 
 
 test('autopilot effort: Auto follows the project, the other settings lean each card from there', () => {
   const db = tmpDb();
-  const ap = new Autopilot({ db, settings: () => DEFAULT_SETTINGS } as unknown as Ctx);
+  const ctx = () => autopilotCtx(db);
+  const ap = new Autopilot(ctx());
   const project = (extra: Partial<Project> = {}) => ({ id: 1, dial: PRESET_DIAL.balanced, model: undefined, effort: undefined, ...extra }) as Project;
+  const card = (title: string): CardView => ({ id: null, title, body: '', checked: false });
+  const choiceFor = (p: Project, title: string) => ap.plan(p, '', card(title), 'claude').choice;
   const small = 'Fix a typo in README.md';
   const big = 'Refactor the whole sync engine end-to-end: redesign the storage layer, migrate the schema, and optimize performance across every module.';
 
   assert.equal(ap.status.effort, 'auto');
-  const auto = ap.choiceFor(project(), small, null);
+  const auto = choiceFor(project(), small);
   assert.deepEqual(auto, { ...choose(DEFAULT_SETTINGS, PRESET_DIAL.balanced, small, { model: undefined, effort: undefined }, true, cardComplexity(small)), provider: 'claude' });
   // Auto keeps a project's own pin.
-  assert.deepEqual(ap.choiceFor(project({ model: 'opus', effort: 'high' }), small, null), { ...auto, model: 'opus', effort: 'high' });
-  const autoBig = ap.choiceFor(project(), big, null);
+  assert.deepEqual(choiceFor(project({ model: 'opus', effort: 'high' }), small), { ...auto, model: 'opus', effort: 'high' });
+  const autoBig = choiceFor(project(), big);
   assert.equal(autoBig.model, 'opus');
 
   ap.setEffort('fast');
-  const fast = ap.choiceFor(project(), small, null);
+  const fast = choiceFor(project(), small);
   assert.equal(fast.preset, 'low');
   assert.equal(fast.appendNote, DEFAULT_SETTINGS.economyNote);
   assert.ok(relCost(fast) < relCost(auto));
-  assert.equal(ap.choiceFor(project(), big, null).model, 'opus', 'a big card keeps its model');
+  assert.equal(choiceFor(project(), big).model, 'opus', 'a big card keeps its model');
   // So does a one-line feature card.
-  assert.equal(ap.choiceFor(project(), 'Filters rework: the time of day filter should be 2 points on one slider instead of 2 separate sliders.', null).model, 'opus');
+  assert.equal(choiceFor(project(), 'Filters rework: the time of day filter should be 2 points on one slider instead of 2 separate sliders.').model, 'opus');
   // A project pinned to Opus max: Fast turns the effort down and keeps Opus.
-  assert.deepEqual(ap.choiceFor(project({ model: 'opus', effort: 'max' }), small, null), { ...fast, model: 'opus', effort: 'medium' });
+  assert.deepEqual(choiceFor(project({ model: 'opus', effort: 'max' }), small), { ...fast, model: 'opus', effort: 'medium' });
   ap.setEffort('fastest');
-  assert.deepEqual(ap.choiceFor(project({ model: 'opus', effort: 'max' }), small, null), { ...fast, model: 'opus', effort: 'low' });
+  assert.deepEqual(choiceFor(project({ model: 'opus', effort: 'max' }), small), { ...fast, model: 'opus', effort: 'low' });
 
   ap.setEffort('thorough');
-  const thorough = ap.choiceFor(project(), small, null);
+  const thorough = choiceFor(project(), small);
   assert.equal(thorough.preset, 'max');
   assert.equal(thorough.appendNote, '');
   assert.ok(relCost(thorough) > relCost(auto));
 
   // A tag naming its effort runs as written, and the setting survives a restart.
   ap.setEffort('max');
-  assert.deepEqual(ap.choiceFor(project(), small, { model: 'haiku', effort: 'low' }), { ...auto, model: 'haiku', effort: 'low' });
-  assert.equal(new Autopilot({ db, settings: () => DEFAULT_SETTINGS } as unknown as Ctx).status.effort, 'max');
+  assert.deepEqual(choiceFor(project(), `${small} #haiku low`), { ...auto, model: 'haiku', effort: 'low' });
+  assert.equal(new Autopilot(ctx()).status.effort, 'max');
 });
