@@ -1862,3 +1862,16 @@ test('the state carries a forecast per provider, from the readings Clauto stored
   assert.deepEqual(state.forecast.codex.window, { ratePerHour: null, budgetAt: null, limitAt: null });
   assert.equal(state.forecast.codex.week.state, 'unknown');
 });
+
+test('a big card that fit a fresh window still starts after the Icebox ideas run spent some of it', async () => {
+  const f = fixture(['Big rework #opus']);
+  // Needs about 43% at p90: it fits a fresh window, but not the 10% the ideas run reports on top of it.
+  f.db.saveSettings({ ...f.db.getSettings(), windowBudgetPct: 50 });
+  freshWindow(f);
+  addProject(f);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
+  stop(f);
+  assert.equal(ideaCalls(f.log).length, 1, 'the ideas run came first');
+  assert.equal(rungOf(fakeCalls(f.log)[0]).model, 'opus');
+});

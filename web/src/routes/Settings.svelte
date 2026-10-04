@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { slide } from 'svelte/transition';
   import type { Effort, Settings } from '../../../shared/types.ts';
-  import { weekCapToday, weekdayIndex } from '../../../shared/limits.ts';
+  import { planWeekday, weekCapToday } from '../../../shared/limits.ts';
   import { api, ApiError } from '../lib/api.ts';
   import { ago, plural } from '../lib/format.ts';
   import { app, pending, toast } from '../lib/store.svelte.ts';
@@ -364,8 +364,10 @@
   // ---- derived display ----------------------------------------------------------
   const u = $derived(app.state!.usage);
   const current = (kind: 'window' | 'week') => (u.source === 'none' ? null : u[kind].usedPct);
-  const today = $derived(weekdayIndex(new Date(app.now)));
-  const todayCap = $derived(weekCapToday(s, new Date(app.now)));
+  // Planned days run from the account's weekly reset once it is known, so "today" is the plan day it falls in.
+  const weekReset = $derived(app.state!.usage.week.resetsAt);
+  const today = $derived(planWeekday(new Date(app.now), weekReset));
+  const todayCap = $derived(weekCapToday(s, new Date(app.now), weekReset));
   const ideaModels = $derived([...new Set([s.ideas.model, ...s.ladder.map((r) => r.model), ...models])]);
   const usageTone = $derived<Tone>(u.source === 'server' ? 'good' : u.source === 'local' ? (u.calibrated ? 'idle' : 'warning') : 'off');
   const usageText = $derived(
@@ -541,7 +543,7 @@
           <Toggle
             bind:checked={s.weeklyRamp}
             label="Plan the cap by day"
-            hint="Choose how much of the weekly cap each day may use. What a day leaves unused carries over; once today's share is used, autopilot waits until midnight."
+            hint="Choose how much of the weekly cap each day may use. What a day leaves unused carries over; once today's share is used, autopilot waits for the next day. Days start at the time of day your weekly limit resets once Clauto knows it, otherwise at midnight."
           />
           {#if s.weeklyRamp}
             <div transition:slide={{ duration: dur(220) }}>
@@ -603,6 +605,23 @@
               <div class="seg-wrap"><Segmented options={EFFORTS.map((e) => [e, e] as const)} bind:value={s.ideas.effort} label="Effort for Icebox ideas" size="sm" /></div>
             </div>
           </div>
+        </div>
+        <div class="zone">
+          <h3 class="sub">Smart picks</h3>
+          <p class="note">How autopilot sizes up each card and spends your usage. A card's tag (<code>#opus max</code>) and a project's pinned model always win.</p>
+          <div class="toggles mt">
+            <Toggle bind:checked={s.calibrate} label="Learn from outcomes" hint="Move picks for each size of card up or down by how recent cards of that size turned out: blocked, retried, sent back, or clean." />
+            <Toggle bind:checked={s.escalate} label="Retry on a stronger option" hint="When a run errors or tests fail, retry on the next stronger model or effort, within what Auto would spend on the card." />
+            <Toggle bind:checked={s.pacing} label="Pace by the week" hint="Lean each card's effort a step up when the week is heading well short of its cap, or a step down when it is heading past it." />
+          </div>
+          <Field label="Run ahead" for="lookahead" hint="When the top card needs more than is left of the window budget, how many cards behind it autopilot may look at to start one that fits. Off keeps strict top-first order.">
+            <select id="lookahead" class="input lookahead" bind:value={s.lookahead}>
+              <option value={0}>Off</option>
+              <option value={1}>1 card</option>
+              <option value={2}>2 cards</option>
+              <option value={3}>3 cards</option>
+            </select>
+          </Field>
         </div>
       </Section>
 
@@ -1154,7 +1173,8 @@
     font-weight: 500;
   }
   /* ---- Privacy & data ---- */
-  .retention {
+  .retention,
+  .lookahead {
     max-width: 260px;
   }
   .btnrow {

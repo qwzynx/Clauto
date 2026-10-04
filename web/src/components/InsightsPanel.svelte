@@ -53,7 +53,7 @@
     <select class="input" aria-label="Usage chart provider" bind:value={provider.value}><option value="claude">Claude usage history</option><option value="codex">Codex usage history</option></select>
     {#if media.desktop}
       <div class="cols">
-        <div class="col"><UsageChart {points} settings={s.settings} {avg} {height} provider={provider.value} /></div>
+        <div class="col"><UsageChart {points} settings={s.settings} {avg} {height} provider={provider.value} weekResetsAt={s.providerUsage[provider.value].week.resetsAt} /></div>
         <div class="col"><EstVsActual points={s.stats.estVsActual} accuracy={s.stats.estAccuracy} {height} /></div>
         <div class="col"><TasksChart days={s.stats.tasksPerDay} doneThisWeek={s.stats.tasksThisWeek} {height} /></div>
       </div>
@@ -61,7 +61,7 @@
       <Tabs {items} bind:value={tab} label="Insights" id="ins" onchange={(v) => (saved.value = v)} />
       <div class="tp" role="tabpanel" id="ins-panel-{tab}" aria-labelledby="ins-tab-{tab}">
         {#if tab === 'usage'}
-          <UsageChart {points} settings={s.settings} {avg} {height} provider={provider.value} />
+          <UsageChart {points} settings={s.settings} {avg} {height} provider={provider.value} weekResetsAt={s.providerUsage[provider.value].week.resetsAt} />
         {:else if tab === 'estimates'}
           <EstVsActual points={s.stats.estVsActual} accuracy={s.stats.estAccuracy} {height} />
         {:else}

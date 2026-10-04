@@ -10,7 +10,7 @@
   import { persisted } from '../lib/prefs.svelte.ts';
   import { pct, dateTime } from '../lib/format.ts';
 
-  let { points, settings, avg, height = 184, provider = 'claude' }: { points: Stats['usageSeries']; settings: Settings; avg: number | null; height?: number; provider?: 'claude' | 'codex' } = $props();
+  let { points, settings, avg, height = 184, provider = 'claude', weekResetsAt = null }: { points: Stats['usageSeries']; settings: Settings; avg: number | null; height?: number; provider?: 'claude' | 'codex'; /** The account's weekly reset, so planned days line up with it. */ weekResetsAt?: number | null } = $props();
 
   const kind = persisted<'window' | 'week'>('clauto.ui.usageKind', 'window');
   let width = $state(0);
@@ -22,7 +22,7 @@
   const t0 = $derived(Math.min(t1 - 24 * 3600_000, ...shown.map((p) => p.t)));
   const x = $derived(linear(t0, t1, m.left, Math.max(m.left + 1, width - m.right)));
   const y = $derived(linear(0, 100, height - m.bottom, m.top));
-  const limit = $derived(kind.value === 'window' ? settings.windowBudgetPct : weekCapToday(settings, new Date(t1)));
+  const limit = $derived(kind.value === 'window' ? settings.windowBudgetPct : weekCapToday(settings, new Date(t1), weekResetsAt));
   const limitName = $derived(kind.value === 'window' ? 'budget' : settings.weeklyRamp ? 'today' : 'cap');
   const last = $derived(shown.at(-1) ?? null);
   const lastV = $derived(last ? (last[kind.value] as number) : null);

@@ -20,8 +20,10 @@ export function planDay(at: Date, resetsAt?: number | null): number {
   return Math.floor((((at.getTime() - resetsAt) % WEEK_MS) + WEEK_MS) % WEEK_MS / DAY_MS);
 }
 
-/** The weekday a plan day is named after: the plan day counted from the reset's weekday. */
-export const planDayName = (at: Date, resetsAt?: number | null) => WEEKDAYS[((resetsAt == null ? 0 : weekdayIndex(new Date(resetsAt))) + planDay(at, resetsAt)) % 7];
+/** The weekday (0 = Monday) a plan day is named after: the plan day counted from the reset's weekday. */
+export const planWeekday = (at: Date, resetsAt?: number | null) => ((resetsAt == null ? 0 : weekdayIndex(new Date(resetsAt))) + planDay(at, resetsAt)) % 7;
+
+export const planDayName = (at: Date, resetsAt?: number | null) => WEEKDAYS[planWeekday(at, resetsAt)];
 
 /** When the next plan day starts (ms): 24 hours on from the reset time, else the next local midnight. */
 export function nextPlanDay(at: Date, resetsAt?: number | null): number {

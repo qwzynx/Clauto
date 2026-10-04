@@ -60,7 +60,7 @@ export function gauges(provider: Provider = 'claude'): { window: GaugeView; week
   const api = usage.source === 'api';
   const mk = (kind: 'window' | 'week'): GaugeView => {
     const w = usage[kind];
-    const limit = kind === 'window' ? s.settings.windowBudgetPct : weekCapToday(s.settings, new Date(app.now));
+    const limit = kind === 'window' ? s.settings.windowBudgetPct : weekCapToday(s.settings, new Date(app.now), usage.week.resetsAt);
     const label = kind === 'window' ? (provider === 'codex' ? 'Usage window' : '5-hour window') : 'This week';
     const what = kind === 'window' ? 'budget' : 'cap today';
     const reset = w.resetsAt ? ` · resets in ${countdownShort(w.resetsAt, app.now)}` : '';

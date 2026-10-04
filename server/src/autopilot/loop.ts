@@ -101,6 +101,11 @@ export class Autopilot {
   private draining = false;
   /** Projects whose Icebox was already topped up (or tried) for the card about to start. */
   private ideasTried = new Set<number>();
+  /**
+   * The card that fit the window budget right before its project's Icebox ideas ran. The ideas run's own usage
+   * mustn't then push it out of a fresh window, so it keeps that clearance (only for "doesn't fit"; never past a limit).
+   */
+  private cleared = new Map<number, string>();
   onChange: (s: AutopilotStatus) => void = () => {};
 
   constructor(ctx: Ctx) {
@@ -421,6 +426,7 @@ export class Autopilot {
       // may run ahead of it (never past a weekly, daily or provider limit, which hold everything the same).
       let chosen: { card: CardView & { id: string }; plan: Plan; note?: string } = { card, plan: this.plan(p, file, card, provider) };
       let gate = this.gateFor(p, provider, chosen.plan);
+      if (gate?.kind === 'fit' && this.cleared.get(p.id) === card.id) gate = null;
       if (gate?.kind === 'fit' && settings.lookahead > 0) {
         const ahead = this.lookahead(p, file, card, chosen.plan, provider, settings.lookahead);
         if (ahead) {
@@ -439,6 +445,7 @@ export class Autopilot {
       if (!this.status.enabled) return this.rest();
       if (this.held.has(p.id)) continue;
       if (!this.ideasTried.has(p.id) && this.ideas.missing(p, file) > 0) {
+        if (chosen.card.id === card.id) this.cleared.set(p.id, card.id);
         const step = `adding ideas to the ${IDEA_LANE}`;
         this.set({ mode: 'working', reason: step, current: { taskId: 0, projectId: p.id, title: `${p.name} ${IDEA_LANE}`, step, startedAt: Date.now() } });
         return this.runExclusive(async () => {
@@ -448,6 +455,7 @@ export class Autopilot {
         }, undefined, provider);
       }
       this.ideasTried.delete(p.id);
+      this.cleared.delete(p.id);
       const { plan } = chosen;
       this.set({ current: { taskId: 0, projectId: p.id, title: chosen.card.title, step: 'starting', startedAt: Date.now(), pick: `${plan.choice.model}/${plan.choice.effort}`, why: plan.route.why } });
       const launch: Launch = { choice: plan.choice, est: plan.est, size: plan.size.cx, src: plan.route.src, stop: this.status.effort, cap: plan.route.cap, why: plan.route.why, note: chosen.note };
