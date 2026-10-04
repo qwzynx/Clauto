@@ -12,7 +12,7 @@ import type { Notifier } from '../notify.ts';
 import type { PathGuard } from '../paths.ts';
 import { resolveBoardFile } from '../paths.ts';
 import { linkedNotes, notesSection } from '../kanban/links.ts';
-import { killTree } from '../platform.ts';
+import { isWin, killTree, trackChild } from '../platform.ts';
 import type { BoardEvent, CardView, Choice, Estimate, ModelShare, Project, Provider, ProviderMode, Rung, Settings } from '../../../shared/types.ts';
 import { otherProvider, providerChoice } from '../providers.ts';
 import { weekCapToday } from '../../../shared/limits.ts';
@@ -95,6 +95,18 @@ export type Outcome = 'finished' | 'blocked' | 'rate-limited' | 'unavailable' | 
 
 export const DEFAULT_CLAUDE_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'TodoWrite', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(ls:*)'];
 
+/** Committing, branching and pushing are Clauto's job: an AI that moves HEAD puts its work where nothing looks for it. */
+export const GIT_WRITE_TOOLS = ['commit', 'checkout', 'switch', 'branch', 'reset', 'rebase', 'merge', 'stash', 'push', 'tag'].map((verb) => `Bash(git ${verb}:*)`);
+
+/** A card's runs and test fixes get this many tries between them before it goes to Blocked. */
+const MAX_ATTEMPTS = 2;
+/** This many cards in a row blocked by run errors pause autopilot. */
+const MAX_RUN_ERROR_BLOCKS = 3;
+/** The start of a block reason that comes from the CLI failing, as opposed to the card (a question, tests, permissions). */
+const RUN_FAILED = 'Failed twice. Last error:';
+/** The CLI's own words for a saved session it can no longer find. */
+const SESSION_GONE = /no conversation found|(session|conversation|thread|rollout)\b[^\n]{0,60}(not found|no longer exists|does not exist|doesn't exist|expired)|no (saved )?(session|rollout|thread) found|could not find (a |the )?(session|conversation|thread)/i;
+
 export function allowedToolsFor(p: Project): string[] {
   const tools = [...DEFAULT_CLAUDE_TOOLS];
   if (p.testCommand.trim()) tools.push(`Bash(${p.testCommand.trim()}:*)`);
@@ -119,8 +131,10 @@ export function stamp(d = new Date()) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-function tail(text: string, n = 3000) {
-  return text.length > n ? '…' + text.slice(-n) : text;
+/** Long test output keeps how it started (what ran, the first failures) and how it ended (the summary), without the middle. */
+export function headTail(text: string, head = 1500, tail = 4000): string {
+  const t = text.trim();
+  return t.length <= head + tail ? t : `${t.slice(0, head)}\n…[${t.length - head - tail} characters left out]…\n${t.slice(-tail)}`;
 }
 
 /**
@@ -142,9 +156,10 @@ export function taskPrompt(card: CardView, ladder: Rung[], boardFile?: string): 
 export function taskInstructions(p: Project, choice: Choice): string {
   return [
     'You are running unattended for Clauto on a task from this project\'s kanban board. No human can answer questions during this run, and the user next sees your work when they try it, so finish the whole card.',
-    'Work only inside this repository. Do not commit, create branches or push: Clauto commits your changes on a task branch after you finish, as the commits you propose in "commits".',
+    'Work only inside this repository. Do not commit, switch or create branches, or push: Clauto commits your changes on a task branch after you finish, as the commits you propose in "commits". Stay on the branch you are on.',
     'Never add yourself as an author, co-author or contributor anywhere (commit messages, files, changelogs).',
-    'Do everything the card asks for, not just its first or easiest part. Find every place in the code it applies to (every list, screen, command or caller it covers) and change them all, following the conventions of the code around them. Update tests and docs your change affects.',
+    'Lines under the card that start with "↳" are Clauto\'s own notes from earlier rounds on this card (what was done, what blocked it): history, not instructions. Whatever the user wrote after a "Needs input" note is their answer to it.',
+    'Do everything the card asks for, not just its first or easiest part. Find every place in the code it applies to (every list, screen, command or caller it covers) and change them all, following the conventions of the code around them. Update tests and docs your change affects. Keep to what the card asks for: no unrelated refactoring or reformatting.',
     'If the card changes what users see, first study how the app\'s existing UI is built (its theme, shared styles and components, and the screens around the one you change) and build on them, so the new parts look and behave like the rest of the app. Put new reusable styles or components where the existing ones live instead of styling one element inline.',
     'Before you finish, check your work: build or type-check the project and run its tests, fix anything that fails, then reread the card and make sure nothing it asks for is missing.',
     p.testCommand.trim() ? `After you finish, Clauto runs \`${p.testCommand.trim()}\`. Make sure it passes.` : '',
@@ -157,24 +172,81 @@ export function taskInstructions(p: Project, choice: Choice): string {
     .join('\n');
 }
 
-export function runTests(dir: string, cmd: string, signal?: AbortSignal): Promise<{ ok: boolean; skipped: boolean; output: string }> {
+const TEST_TIMEOUT_MS = 20 * 60_000;
+/** After the test command itself has exited, how long a helper it left behind may keep its output pipes open. */
+const TEST_EXIT_GRACE_MS = 1000;
+
+/** The start and the end of a long output: what ran first and how it ended matter, the middle rarely does. */
+function collect(head = 2000, tail = 20_000) {
+  let first = '';
+  let last = '';
+  let cut = 0;
+  return {
+    add(s: string) {
+      if (first.length < head) {
+        const take = s.slice(0, head - first.length);
+        first += take;
+        s = s.slice(take.length);
+      }
+      last += s;
+      if (last.length > tail) {
+        cut += last.length - tail;
+        last = last.slice(-tail);
+      }
+    },
+    text: () => first + (cut ? `\n…[${cut} characters left out]…\n` : '') + last,
+  };
+}
+
+/**
+ * Run the project's test command. It settles when the command exits (not when every process that
+ * inherited its output has), is stopped with everything it started on abort or after `timeoutMs`,
+ * and never outlives an abort that came before it started.
+ */
+export function runTests(dir: string, cmd: string, signal?: AbortSignal, timeoutMs = TEST_TIMEOUT_MS): Promise<{ ok: boolean; skipped: boolean; output: string }> {
   if (!cmd.trim()) return Promise.resolve({ ok: true, skipped: true, output: '' });
+  if (signal?.aborted) return Promise.resolve({ ok: false, skipped: false, output: 'Stopped before the tests ran.' });
   return new Promise((resolve) => {
-    // shell: /bin/sh on Linux and macOS, cmd.exe on Windows
-    const child = spawn(cmd, { shell: true, cwd: dir, env: { ...process.env, CI: '1', CLAUTO: '1' }, windowsHide: true });
-    let out = '';
-    const add = (d: Buffer) => (out = (out + d.toString()).slice(-20_000));
+    // shell: /bin/sh on Linux and macOS, cmd.exe on Windows; on POSIX its own process group, so a kill reaches everything it started
+    const child = spawn(cmd, { shell: true, cwd: dir, env: { ...process.env, CI: '1', CLAUTO: '1' }, windowsHide: true, detached: !isWin });
+    const untrack = trackChild(child, cmd.slice(0, 30));
+    const out = collect();
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    let grace: NodeJS.Timeout | undefined;
+    const abort = () => killTree(child);
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(grace);
+      signal?.removeEventListener('abort', abort);
+      untrack();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      resolve({ ok, skipped: false, output: out.text() });
+    };
+    const add = (d: Buffer) => out.add(d.toString());
     child.stdout.on('data', add);
     child.stderr.on('data', add);
-    const timer = setTimeout(() => killTree(child, 'SIGKILL'), 20 * 60_000);
-    const abort = () => killTree(child);
+    timer = setTimeout(() => {
+      out.add(`\n[Clauto] The test command ran for more than ${timeoutMs >= 120_000 ? `${Math.round(timeoutMs / 60_000)} minutes` : `${Math.round(timeoutMs / 1000)}s`} and was stopped.`);
+      killTree(child, 'SIGKILL');
+      finish(false);
+    }, timeoutMs);
     signal?.addEventListener('abort', abort, { once: true });
-    child.on('error', (e) => (out += `\n${e.message}`));
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', abort);
-      resolve({ ok: code === 0, skipped: false, output: out });
+    child.on('error', (e) => {
+      out.add(`\n${e.message}`);
+      if (!child.pid) finish(false);
     });
+    child.on('exit', (code) => {
+      grace = setTimeout(() => {
+        // Something it started still holds the pipes: stop it and report the result of the command itself.
+        killTree(child, 'SIGKILL');
+        finish(code === 0);
+      }, TEST_EXIT_GRACE_MS);
+    });
+    child.on('close', (code) => finish(code === 0));
   });
 }
 
@@ -249,6 +321,20 @@ export class TaskRunner {
     });
   }
 
+  /**
+   * move() for steps that must not end in an error: a board without the lane, or a card the user took
+   * off the board mid-run, would otherwise throw after the work was done and be retried forever.
+   * Returns why it could not move the card, or null when it moved.
+   */
+  private tryMove(p: Project, file: string, task: TaskRow, to: string, note: string, usagePct: number | null): string | null {
+    try {
+      this.move(p, file, task, to, note, usagePct);
+      return null;
+    } catch (e) {
+      return (e as Error).message;
+    }
+  }
+
   /** Each model's share of what the task's runs spent, largest first; null before anything was spent. */
   split(taskId: number): ModelShare[] | null {
     const rows = this.c.db.sql.prepare('SELECT models FROM runs WHERE task_id = ? AND models IS NOT NULL').all(taskId) as { models: string }[];
@@ -278,11 +364,10 @@ export class TaskRunner {
     let task = this.get(Number(res.lastInsertRowid));
     this.onStep(task, 'preparing git branch');
 
-    const own = g.ownPaths(p.dir, [file]);
     try {
       if (!(await g.isRepo(p.dir))) return this.block(p, file, task, 'Project folder is not a git repository.');
       if (!(await g.hasIdentity(p.dir))) return this.block(p, file, task, `${g.NO_IDENTITY}, then move the card back to This week.`, false);
-      const dirty = await g.dirtyFiles(p.dir, own);
+      const dirty = await g.dirtyFiles(p.dir, await g.ownPaths(p.dir, [file]));
       if (dirty.length) {
         const list = dirty.slice(0, 3).join(', ') + (dirty.length > 3 ? ` +${dirty.length - 3} more` : '');
         return this.block(p, file, task, `Working tree has uncommitted changes (${list}). Commit or stash them, then move the card back to This week.`, false);
@@ -302,7 +387,9 @@ export class TaskRunner {
       return this.block(p, file, task, `Git error: ${(e as Error).message}`, false);
     }
 
-    this.move(p, file, task, 'Doing', `picked up · ${choice.model}/${choice.effort} · est ${fmtRange(est)}`, null);
+    // No Doing lane, or the card is already gone: block it with the reason instead of working on a card that can't be tracked.
+    const moved = this.tryMove(p, file, task, 'Doing', `picked up · ${choice.model}/${choice.effort} · est ${fmtRange(est)}`, null);
+    if (moved) return this.block(p, file, this.get(task.id), `Could not move the card to Doing: ${moved}`);
     this.step(task, 'running', 'AI is working');
     return this.work(this.get(task.id), p, file, choice, signal, { prompt: taskPrompt(card, this.c.settings().ladder, file).prompt, fresh: true, est });
   }
@@ -327,15 +414,22 @@ export class TaskRunner {
     if (task.state === 'picked' || (task.state === 'running' && !task.session_id)) {
       // Nothing ran yet: put the card back and let it be picked again.
       if (task.base) await g.checkout(p.dir, task.base).catch(() => {});
-      const where = this.c.store.card(file, task.card_id);
-      if (where && where.lane.toLowerCase() === 'doing') this.move(p, file, task, 'This week', 'interrupted before the AI started · requeued', null);
-      this.update(task.id, { state: 'abandoned' });
+      let failed: string | null = null;
+      try {
+        const where = this.c.store.card(file, task.card_id);
+        if (where && where.lane.toLowerCase() === 'doing') failed = this.tryMove(p, file, task, 'This week', 'interrupted before the AI started · requeued', null);
+      } catch (e) {
+        failed = (e as Error).message;
+      }
+      this.update(task.id, { state: 'abandoned', ...(failed ? { blocked_reason: `could not requeue the card: ${failed}` } : {}) });
       return 'finished';
     }
 
     if (task.branch) {
       try {
         await g.checkout(p.dir, task.branch);
+        // If the task was parked, its edits are in a commit on top of the branch: take it apart, so the tree is as the AI left it.
+        await g.unpark(p.dir, task.base);
       } catch (e) {
         return this.block(p, file, task, `Could not return to branch ${task.branch}: ${(e as Error).message}`);
       }
@@ -353,6 +447,76 @@ export class TaskRunner {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * A task is waiting (paused, usage limit, outage, active hours, budget). Its edits would sit uncommitted
+   * in the user's checkout for hours, and whatever the user changes meanwhile would be swept into the card's
+   * commit. So commit them on the task branch as a park commit and go back to the base branch; resume()
+   * takes the commit apart again. Does nothing when the task isn't checked out. Returns why it couldn't, or null.
+   */
+  async park(task: TaskRow, why: string): Promise<string | null> {
+    const p = this.c.db.getProject(task.project_id);
+    const file = p && this.boardFile(p);
+    if (!p || !file || !task.branch || !task.base) return null;
+    try {
+      // Anywhere else (already parked, or the user is on their own branch) the checkout isn't ours to touch.
+      if ((await g.currentBranch(p.dir)) !== task.branch) return null;
+      const own = await g.ownPaths(p.dir, [file]);
+      if ((await g.dirtyFiles(p.dir, own)).length) await g.commitAll(p.dir, g.parkMessage(task.title, why, task.card_id), own, true);
+      await g.checkout(p.dir, task.base);
+      return null;
+    } catch (e) {
+      return oneLine((e as Error).message);
+    }
+  }
+
+  /**
+   * Why a waiting task can't pick up its branch yet, or null. If the user left changes of their own in the
+   * checkout, switching to the task branch would mix them with the AI's work: wait for them to commit or stash.
+   */
+  async resumeBlocker(task: TaskRow): Promise<string | null> {
+    const p = this.c.db.getProject(task.project_id);
+    const file = p && this.boardFile(p);
+    // A task that never started only has its card put back; it doesn't use the branch.
+    if (!p || !file || !task.branch || task.state === 'picked' || (task.state === 'running' && !task.session_id)) return null;
+    try {
+      if ((await g.currentBranch(p.dir)) === task.branch) return null;
+      const dirty = await g.dirtyFiles(p.dir, await g.ownPaths(p.dir, [file]));
+      if (!dirty.length) return null;
+      const list = dirty.slice(0, 3).join(', ') + (dirty.length > 3 ? ` +${dirty.length - 3} more` : '');
+      return `uncommitted changes in the repo (${list}); commit or stash them so the task can continue on ${task.branch}`;
+    } catch {
+      return null;
+    }
+  }
+
+  /** A card whose runs keep throwing: block it with the reason; if even the board can't take that, only the database records it. */
+  async giveUp(task: TaskRow, reason: string): Promise<void> {
+    const p = this.c.db.getProject(task.project_id);
+    const file = p && this.boardFile(p);
+    try {
+      if (p && file) {
+        await this.block(p, file, this.get(task.id), reason);
+        return;
+      }
+    } catch {
+      // recorded below
+    }
+    this.step(this.get(task.id), 'blocked', 'blocked', { blocked_reason: reason });
+  }
+
+  /**
+   * Cards blocked in a row by the CLI failing (not by a question, a permission, or tests) point at something wrong
+   * with the setup, like an expired login, rather than with the cards. Returns the last error once that many have
+   * happened, and starts counting again.
+   */
+  systemicFailure(): string | null {
+    const streak = this.c.db.getMeta<number>('runErrorStreak', 0);
+    if (streak < MAX_RUN_ERROR_BLOCKS) return null;
+    const last = this.c.db.getMeta<string>('runErrorLast', '');
+    this.c.db.setMeta('runErrorStreak', 0);
+    return last || 'unknown error';
   }
 
   /**
@@ -405,11 +569,15 @@ export class TaskRunner {
     let first = !!opts.fresh;
     let summary = task.summary ?? '';
     let skipRun = !!opts.verifyOnly;
+    /** The test failure the next run is to fix, kept so a run that has to start over still hears about it. */
+    let fix = '';
+    let startedOver = false;
 
     for (;;) {
       if (signal.aborted) return this.halt(p, file, task, signal);
       if (!skipRun) {
         const append = taskInstructions(p, choice);
+        const resumedRun = !first;
         const exec = await this.c.runner.run({
           kind: 'task',
           projectId: p.id,
@@ -419,6 +587,7 @@ export class TaskRunner {
           append,
           cwd: p.dir,
           allowedTools: allowedToolsFor(p),
+          disallowedTools: GIT_WRITE_TOOLS,
           autoPermissions: p.autoPermissions,
           jsonSchema: RESULT_SCHEMA,
           resumeId: first ? null : this.get(task.id).session_id,
@@ -433,6 +602,19 @@ export class TaskRunner {
         this.update(task.id, { usage_pct: t.usage_pct + (exec.actual.window || 0) });
 
         if (r.killed) return this.halt(p, file, task, signal);
+        if (!r.ok && resumedRun && !startedOver && !r.rateLimited && !r.unavailable && SESSION_GONE.test(r.error ?? '')) {
+          // The CLI no longer has the saved session (cleaned up, or another machine's): start over from the card
+          // instead of blocking it, and say that earlier work may already be in the repository.
+          startedOver = true;
+          this.update(task.id, { session_id: null });
+          nextPrompt = [
+            this.cardPrompt(file, this.get(task.id)),
+            'Clauto note: your earlier session on this card could not be resumed, so part of the work may already be in the repository. Check its current state (git status, git diff) first, then finish the card.',
+            fix,
+          ].filter(Boolean).join('\n\n');
+          first = true;
+          continue;
+        }
         if (r.rateLimited) {
           this.onStep(this.get(task.id), 'waiting for usage limit reset');
           return 'rate-limited';
@@ -447,7 +629,7 @@ export class TaskRunner {
         if (!r.ok) {
           const attempts = t.attempts + 1;
           this.update(task.id, { attempts });
-          if (attempts >= 2) return this.block(p, file, this.get(task.id), `Failed twice. Last error: ${oneLine(r.error ?? 'unknown error')}`);
+          if (attempts >= MAX_ATTEMPTS) return this.block(p, file, this.get(task.id), `${RUN_FAILED} ${oneLine(r.error ?? 'unknown error')}`);
           // Without a session to resume, the retry has to start from the original prompt.
           nextPrompt = this.get(task.id).session_id
             ? `The previous attempt ended with an error: ${oneLine(r.error ?? '')}. Continue the task.`
@@ -489,12 +671,30 @@ export class TaskRunner {
       const attempts = t.attempts + 1;
       this.update(task.id, { attempts, tests_passed: 0, reviewed: 0 });
       const lastLines = test.output.trim().split('\n').slice(-3).join(' | ');
-      if (attempts >= 2) return this.block(p, file, this.get(task.id), `Tests failed twice: ${lastLines}`);
-      nextPrompt = `The test command \`${p.testCommand}\` failed:\n\n${tail(test.output)}\n\nFix the problem so the tests pass.`;
+      if (attempts >= MAX_ATTEMPTS) return this.block(p, file, this.get(task.id), `Tests failed twice: ${lastLines}`);
+      const last = attempts + 1 >= MAX_ATTEMPTS;
+      fix = [
+        `The test command \`${p.testCommand}\` failed. This is attempt ${attempts + 1} of ${MAX_ATTEMPTS}${last ? ', the last one: if the tests still fail, the card goes to Blocked' : ''}.`,
+        `Card: ${task.title}`,
+        headTail(test.output),
+        'Fix the problem at its cause so the tests pass; never weaken, skip or delete tests to make them pass.',
+      ].join('\n\n');
+      nextPrompt = fix;
       this.step(task, 'running', 'fixing failing tests');
     }
     const t = this.get(task.id);
     return this.finish(p, file, t, t.tests_passed === 1);
+  }
+
+  /** The card as the AI was first given it, read from the board again (a resumed task doesn't keep its prompt). */
+  private cardPrompt(file: string, task: TaskRow): string {
+    try {
+      const card = this.c.store.card(file, task.card_id);
+      if (card) return taskPrompt(card.card, this.c.settings().ladder, file).prompt;
+    } catch {
+      // an unreadable board falls back to the title
+    }
+    return task.title;
   }
 
   private async review(task: TaskRow, p: Project, file: string, signal: AbortSignal): Promise<Outcome | null> {
@@ -502,18 +702,22 @@ export class TaskRunner {
     const usage = this.c.runner.usageFor(provider).state();
     const settings = this.c.settings();
     if (usage.rateLimitedUntil || usage.weeklyCapHit || (usage.window.usedPct ?? 0) >= settings.windowBudgetPct || (usage.week.usedPct ?? 0) >= weekCapToday(settings)) return 'budget-wait';
-    const card = this.c.store.card(file, task.card_id);
-    const original = card ? taskPrompt(card.card, settings.ladder, file).prompt : task.title;
+    const original = this.cardPrompt(file, task);
     const choice = providerChoice(settings, provider, p.dial, original);
     const { result: r, actual } = await this.c.runner.run({
       kind: 'task', projectId: p.id, taskId: task.id, choice, cwd: p.dir,
-      prompt: `Review the implementation of this card independently. Inspect the current changes and look for missed requirements, regressions and missing tests. Fix concrete issues you find; avoid unrelated refactoring. Check the entire card, then propose commits for all of its changes.\n\nCard:\n${original}\n\nImplementer's summary:\n${task.summary ?? ''}`,
-      append: taskInstructions(p, choice), allowedTools: allowedToolsFor(p), autoPermissions: p.autoPermissions,
+      prompt: `Review the implementation of this card independently. The changes are uncommitted: inspect them with \`git diff\` and \`git status\` (new files only show in the status), and look for missed requirements, regressions and missing tests. Fix concrete issues you find; avoid unrelated refactoring. Check the entire card, then propose commits for all of its changes.\n\nCard:\n${original}\n\nImplementer's summary:\n${task.summary ?? ''}`,
+      append: taskInstructions(p, choice), allowedTools: allowedToolsFor(p), disallowedTools: GIT_WRITE_TOOLS, autoPermissions: p.autoPermissions,
       jsonSchema: RESULT_SCHEMA, resumeId: task.review_session_id, estimate: null, features: null, signal,
       onSession: (id) => this.update(task.id, { review_session_id: id }),
     });
     if (actual.window !== null) this.update(task.id, { usage_pct: this.get(task.id).usage_pct + actual.window });
     if (r.killed) return this.halt(p, file, task, signal);
+    if (!r.ok && task.review_session_id && !r.rateLimited && !r.unavailable && SESSION_GONE.test(r.error ?? '')) {
+      // The reviewer's saved session is gone: the review starts over in a new one.
+      this.update(task.id, { review_session_id: null });
+      return this.review(this.get(task.id), p, file, signal);
+    }
     if (r.rateLimited) return 'rate-limited';
     if (r.unavailable) { this.unavailableError = r.error; return 'unavailable'; }
     const result = r.structured ?? tryJson(r.text);
@@ -527,7 +731,7 @@ export class TaskRunner {
     return null;
   }
 
-  /** The user cut the task short: a pause leaves it unfinished (branch and changes intact) to continue later; a stop blocks it. */
+  /** The user cut the task short: a pause leaves it unfinished to continue later (the autopilot loop then parks its edits on the branch); a stop blocks it. */
   private async halt(p: Project, file: string, task: TaskRow, signal: AbortSignal): Promise<Outcome> {
     if (signal.reason === 'pause') return 'paused';
     return this.block(p, file, this.get(task.id), 'Stopped by user.');
@@ -535,25 +739,37 @@ export class TaskRunner {
 
   private async finish(p: Project, file: string, task: TaskRow, testsPassed: boolean): Promise<Outcome> {
     this.step(task, 'committing', 'committing');
-    const own = g.ownPaths(p.dir, [file]);
-    let shas: string[] = [];
-    let pushNote = '';
+    // What the card changed on its branch, counting commits the AI made itself despite being told not to
+    // (and the ones an earlier pass of this step made before a crash), not only those made here.
+    let ahead = 0;
+    let tip = '';
+    let note = '';
     try {
+      const own = await g.ownPaths(p.dir, [file]);
+      // The AI moved to another branch: its edits are in this checkout, so bring them home before committing.
+      if (task.branch && (await g.currentBranch(p.dir)) !== task.branch) {
+        await g.checkout(p.dir, task.branch);
+        note += ` · the AI had left ${task.branch}, now back on it`;
+      }
       // Earlier blocked rounds left WIP commits; fold them into this round's commits.
       if (task.branch && task.base) await g.unwindWip(p.dir, task.base);
       const fallback = `${g.subjectFrom(task.title)}\n\n${task.summary ?? ''}`;
-      shas = await g.commitPlan(p.dir, parsePlan(task.commit_plan) ?? [], fallback, `Card: ${task.card_id}`, own);
-      if (shas.length && p.allowPush && task.branch) {
+      await g.commitPlan(p.dir, parsePlan(task.commit_plan) ?? [], fallback, `Card: ${task.card_id}`, own);
+      if (task.branch && task.base) {
+        ahead = await g.aheadCount(p.dir, task.base, task.branch);
+        tip = ahead ? await g.gitOk(p.dir, ['rev-parse', '--short', task.branch]) : '';
+      }
+      if (ahead > 0 && p.allowPush && task.branch) {
         try {
           await g.pushBranch(p.dir, task.branch);
-          pushNote = ' · pushed';
+          note += ' · pushed';
         } catch (e) {
-          pushNote = ` · push failed: ${oneLine((e as Error).message).slice(0, 80)}`;
+          note += ` · push failed: ${oneLine((e as Error).message).slice(0, 80)}`;
         }
       }
       if (task.base) await g.checkout(p.dir, task.base);
       // A branch without any work would only clutter the review list.
-      if (task.branch && task.base && (await g.aheadCount(p.dir, task.base, task.branch)) === 0) {
+      if (task.branch && task.base && ahead === 0) {
         const deleted = await g.deleteBranch(p.dir, task.branch).then(() => true, () => false);
         if (deleted) this.update(task.id, { branch: null });
       } else await this.leaveIfIdle(p, task);
@@ -561,12 +777,18 @@ export class TaskRunner {
       return this.block(p, file, task, `Git error while committing: ${oneLine((e as Error).message)}`);
     }
     const fresh = this.get(task.id);
-    const to = p.autoDone && testsPassed ? 'Done' : 'Testing';
-    const sha = shas.at(-1);
-    const change = sha ? `${task.branch}@${sha}${shas.length > 1 ? ` (${shas.length} commits)` : ''}` : 'no file changes';
+    // Nothing changed on the branch: tests passing says nothing, so it is for the user to look at, not done.
+    const to = p.autoDone && testsPassed && ahead > 0 ? 'Done' : 'Testing';
+    const change = ahead > 0 ? `${task.branch}@${tip}${ahead > 1 ? ` (${ahead} commits)` : ''}` : 'no file changes';
     const tests = !p.testCommand ? '' : testsPassed ? ' · tests pass' : '';
-    this.move(p, file, fresh, to, `${fresh.summary ?? 'done'} · ${this.usageLabel(fresh)} · ${change}${tests}${pushNote}`, fresh.provider === 'codex' || fresh.workflow === 'both' ? null : fresh.usage_pct);
+    // The work is committed and recorded either way: a board without the lane, or a card the user removed, only costs the move.
+    const moved = this.tryMove(p, file, fresh, to, `${fresh.summary ?? 'done'} · ${this.usageLabel(fresh)} · ${change}${tests}${note}`, fresh.provider === 'codex' || fresh.workflow === 'both' ? null : fresh.usage_pct);
     this.step(fresh, to === 'Done' ? 'done' : 'testing', to);
+    this.c.db.setMeta('runErrorStreak', 0);
+    if (moved) {
+      this.c.notifier.send('errors', `Finished but couldn't move the card: ${task.title}`, `${p.name} · ${moved}. ${ahead > 0 ? `The work is on ${task.branch}.` : 'There were no file changes.'}`);
+      return 'finished';
+    }
     this.c.notifier.send(to === 'Done' ? 'done' : 'testing', `Ready in ${to}: ${task.title}`, `${p.name} · ${fresh.summary ?? ''} · ${this.usageLabel(fresh)}`);
     return 'finished';
   }
@@ -580,12 +802,20 @@ export class TaskRunner {
 
   /** Move to Blocked with the reason on the card. WIP is committed to the task branch so the tree stays clean. */
   async block(p: Project, file: string, task: TaskRow, reason: string, touchGit = true): Promise<Outcome> {
+    // Run errors in a row are counted (see systemicFailure); any other way a card ends starts the count again.
+    const runError = reason.startsWith(RUN_FAILED);
+    this.c.db.setMeta('runErrorStreak', runError ? this.c.db.getMeta<number>('runErrorStreak', 0) + 1 : 0);
+    if (runError) this.c.db.setMeta('runErrorLast', reason.slice(RUN_FAILED.length).trim());
     if (touchGit && task.branch) {
       try {
-        const own = g.ownPaths(p.dir, [file]);
-        const wip = (await g.dirtyFiles(p.dir, own)).length ? await g.commitAll(p.dir, g.wipMessage(task.title, reason), own) : null;
-        if (task.base) await g.checkout(p.dir, task.base);
-        if (!wip) await this.leaveIfIdle(p, task);
+        // Only what is checked out on the task branch is the AI's. A parked task is already home, and the user's
+        // own edits in the checkout then are not ours to commit.
+        if ((await g.currentBranch(p.dir)) === task.branch) {
+          const own = await g.ownPaths(p.dir, [file]);
+          const wip = (await g.dirtyFiles(p.dir, own)).length ? await g.commitAll(p.dir, g.wipMessage(task.title, reason, task.card_id), own, true) : null;
+          if (task.base) await g.checkout(p.dir, task.base);
+          if (!wip) await this.leaveIfIdle(p, task);
+        } else await this.leaveIfIdle(p, task);
       } catch {
         // leave the repo as is; the reason below still reaches the user
       }

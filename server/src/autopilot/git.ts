@@ -1,11 +1,18 @@
 import { execFile } from 'node:child_process';
-import { relative, isAbsolute, resolve } from 'node:path';
+import path, { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { canonical } from '../paths.ts';
+import { isWin } from '../platform.ts';
+
+/** Commit hooks (tests, linters) and network operations can take a while; everything else is quick. */
+const SLOW_GIT = new Set(['commit', 'push', 'fetch', 'pull']);
 
 export function git(cwd: string, args: string[], opts: { raw?: boolean } = {}): Promise<{ code: number; out: string; err: string }> {
+  const slow = SLOW_GIT.has(args.find((a) => !a.startsWith('-')) ?? '');
   return new Promise((resolve) => {
-    execFile('git', args, { cwd, timeout: 60_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+    // Unattended: a credential or host-key prompt must fail the command, not wait for a person who isn't there.
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+    execFile('git', args, { cwd, env, timeout: slow ? 600_000 : 60_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
       const code = error ? (typeof (error as any).code === 'number' ? (error as any).code : 1) : 0;
       const out = stdout.toString();
       resolve({ code, out: opts.raw ? out : out.trim(), err: stderr.toString().trim() });
@@ -31,23 +38,42 @@ export async function hasIdentity(dir: string): Promise<boolean> {
 export const NO_IDENTITY =
   'git has no author name/email for this repo. Run `git config --global user.name "Your Name"` and `git config --global user.email you@example.com`';
 
-/** Paths (relative to the repo) that Clauto edits itself and must never count as the AI's work. */
-export function ownPaths(dir: string, files: (string | null)[]): string[] {
-  const root = canonical(dir);
+/** The repo's top folder: `git status` paths are relative to it, which isn't the project folder when that is a subfolder. */
+export async function topLevel(dir: string): Promise<string> {
+  const out = (await git(dir, ['rev-parse', '--show-toplevel'])).out;
+  return canonical(out || dir);
+}
+
+/**
+ * `files` as git prints paths: relative to `root`, with forward slashes even on Windows
+ * (so a board file inside the repo matches its `git status` line). Files outside the root are dropped.
+ */
+export function relativePaths(root: string, files: (string | null)[], p: Pick<typeof path, 'relative' | 'isAbsolute'> = path): string[] {
   return files
     .filter((f): f is string => !!f)
-    .map((f) => relative(root, canonical(f)))
-    .filter((r) => r && !r.startsWith('..') && !isAbsolute(r));
+    .map((f) => p.relative(root, f).replace(/\\/g, '/'))
+    .filter((r) => r && !r.startsWith('..') && !p.isAbsolute(r));
+}
+
+/** Paths (relative to the repo's top folder) that Clauto edits itself and must never count as the AI's work. */
+export async function ownPaths(dir: string, files: (string | null)[]): Promise<string[]> {
+  return relativePaths(await topLevel(dir), files.map((f) => (f ? canonical(f) : f)));
 }
 
 export async function dirtyFiles(dir: string, ignore: string[] = []): Promise<string[]> {
   // Raw output: porcelain lines start with a status column that may be a space.
   const out = await ok(dir, ['status', '--porcelain', '-z', '--untracked-files=all'], { raw: true });
-  return out
-    .split('\0')
-    .filter(Boolean)
-    .map((l) => l.slice(3))
-    .filter((f) => f && !ignore.includes(f));
+  const fold = (f: string) => (isWin ? f.toLowerCase() : f);
+  const skip = new Set(ignore.map(fold));
+  const entries = out.split('\0').filter(Boolean);
+  const files: string[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const [x, y] = entries[i];
+    files.push(entries[i].slice(3));
+    // A rename or copy is followed by its origin as an entry of its own, without a status.
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') i++;
+  }
+  return files.filter((f) => f && !skip.has(fold(f)));
 }
 
 export async function currentBranch(dir: string): Promise<string> {
@@ -111,12 +137,15 @@ export async function checkout(dir: string, branch: string) {
 }
 
 /** Commit everything except Clauto's own files. Returns the short sha, or null if there was nothing to commit. */
-export async function commitAll(dir: string, message: string, exclude: string[]): Promise<string | null> {
+export async function commitAll(dir: string, message: string, exclude: string[], temporary = false): Promise<string | null> {
+  // From the repo's top folder, where the excluded paths (relative to it) mean what they say.
+  dir = await topLevel(dir);
   await ok(dir, ['add', '-A']);
-  for (const f of exclude) await git(dir, ['reset', '-q', '--', f]);
+  for (const f of exclude) await git(dir, ['--literal-pathspecs', 'reset', '-q', '--', f]);
   const staged = await git(dir, ['diff', '--cached', '--quiet']);
   if (staged.code === 0) return null;
-  await ok(dir, ['commit', '-q', '-m', cleanMessage(message)]);
+  // A commit that is only a place to keep work for now (WIP, parked) isn't one for the repo's hooks to judge.
+  await ok(dir, ['commit', '-q', ...(temporary ? ['--no-verify'] : []), '-m', cleanMessage(message)]);
   return ok(dir, ['rev-parse', '--short', 'HEAD']);
 }
 
@@ -134,7 +163,8 @@ export const MAX_PLANNED_COMMITS = 4;
  * Returns the short shas, oldest first.
  */
 export async function commitPlan(dir: string, plan: PlannedCommit[], fallback: string, trailer: string, exclude: string[]): Promise<string[]> {
-  // Start from an empty index; only what each commit claims is staged.
+  // Start from an empty index; only what each commit claims is staged. Paths are relative to the repo's top folder.
+  dir = await topLevel(dir);
   await ok(dir, ['reset', '-q']);
   const groups = plan.slice(0, MAX_PLANNED_COMMITS);
   const shas: string[] = [];
@@ -164,18 +194,21 @@ function normPath(p: string): string {
 }
 
 const AI_NAME = /claude|anthropic/i;
+const CO_AUTHOR = /^\s*co-authored-by:/i;
+/** Any co-author line, and the signature lines an AI tool adds: "🤖 …Claude…", "Generated with/by [Claude Code]", "Signed-off-by: Claude". */
 const isAttribution = (line: string) =>
-  /^\s*co-authored-by:/i.test(line) || (AI_NAME.test(line) && /^\s*(🤖|generated\b|signed-off-by:)/i.test(line));
+  CO_AUTHOR.test(line) || (AI_NAME.test(line) && /^\s*(🤖|generated (with|by) \[?(claude|anthropic)|signed-off-by:)/i.test(line));
 
 /**
  * Commits are the user's own work: drop any co-author or "generated with" lines
- * an AI may have written, and keep the subject to one short line.
+ * an AI may have written, and keep the subject to one short line. The subject says
+ * what the commit does, so it only goes when it is a co-author line.
  */
 export function cleanMessage(message: string): string {
   const lines = message
     .replace(/\r\n?/g, '\n')
     .split('\n')
-    .filter((l) => !isAttribution(l));
+    .filter((l, i) => (i === 0 ? !CO_AUTHOR.test(l) : !isAttribution(l)));
   const text = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   const [subject, ...body] = text.split('\n');
   const short = subject.length > 72 ? subject.slice(0, 72).replace(/\s+\S*$/, '') || subject.slice(0, 72) : subject;
@@ -188,13 +221,45 @@ export function subjectFrom(title: string): string {
 }
 
 const WIP_PREFIX = 'clauto(wip):';
+/** The line that tells a commit made while a task waits (see parkMessage) from a blocked round's WIP commit. */
+const PARKED = /^Parked: /m;
 
-export function wipMessage(title: string, reason: string): string {
-  return `${WIP_PREFIX} ${subjectFrom(title)}\n\nBlocked: ${reason}`;
+/** A blocked round's partial work, committed on the task branch so the checkout stays clean. */
+export function wipMessage(title: string, reason: string, cardId?: string): string {
+  return `${WIP_PREFIX} ${subjectFrom(title)}\n\nBlocked: ${reason}${cardId ? `\n\nCard: ${cardId}` : ''}`;
 }
 
 /**
- * Undo the work-in-progress commits a blocked round left at the tip of the branch
+ * The AI's uncommitted edits while its task waits (paused, rate limited, outside active hours…): committed
+ * on the task branch so the user's checkout can go back to the base branch. resume() takes the commit apart again.
+ * It shares the WIP prefix, so an unfinished card's branch shows it as work in progress too.
+ */
+export function parkMessage(title: string, reason: string, cardId: string): string {
+  return `${WIP_PREFIX} ${subjectFrom(title)}\n\nParked: ${reason}\n\nCard: ${cardId}`;
+}
+
+/** Is the commit at HEAD a park commit that nothing else depends on (not on the base branch or a remote)? */
+export async function parkedAtTip(dir: string, base: string | null): Promise<boolean> {
+  const r = await git(dir, ['log', '-1', '--format=%B']);
+  if (r.code !== 0 || !r.out.startsWith(WIP_PREFIX) || !PARKED.test(r.out)) return false;
+  return !(await isShared(dir, base));
+}
+
+/** Take the park commit off the tip, leaving its changes in the working tree exactly as the AI left them (unstaged). */
+export async function unpark(dir: string, base: string | null): Promise<boolean> {
+  if (!(await parkedAtTip(dir, base))) return false;
+  await ok(dir, ['reset', '-q', '--mixed', 'HEAD~1']);
+  return true;
+}
+
+/** HEAD can't be rewritten: it is already on the base branch, or on a remote. */
+async function isShared(dir: string, base: string | null): Promise<boolean> {
+  if (base && (await git(dir, ['merge-base', '--is-ancestor', 'HEAD', base])).code === 0) return true;
+  return !!(await git(dir, ['branch', '-r', '--contains', 'HEAD'])).out;
+}
+
+/**
+ * Undo the work-in-progress commits a blocked round (or a pause) left at the tip of the branch
  * (keeping their changes in the working tree), so the finished card lands as clean
  * commits. Commits already on a remote are never rewritten.
  */
@@ -203,8 +268,7 @@ export async function unwindWip(dir: string, base: string): Promise<number> {
   for (;;) {
     const subject = (await git(dir, ['log', '-1', '--format=%s'])).out;
     if (!subject.startsWith(WIP_PREFIX)) return n;
-    if ((await git(dir, ['merge-base', '--is-ancestor', 'HEAD', base])).code === 0) return n;
-    if ((await git(dir, ['branch', '-r', '--contains', 'HEAD'])).out) return n;
+    if (await isShared(dir, base)) return n;
     await ok(dir, ['reset', '-q', 'HEAD~1']);
     n++;
   }

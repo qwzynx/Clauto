@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync, renameSync, statSync, existsSync, unlinkSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
+import { sleepSync } from '../platform.ts';
 import type { PathGuard } from '../paths.ts';
 import {
   parseBoard,
@@ -21,6 +22,7 @@ import {
   missingLanes,
   type Board,
   type CardItem,
+  type Lane,
 } from './parser.ts';
 import type { BoardView, CardView } from '../../../shared/types.ts';
 
@@ -30,6 +32,30 @@ export function hash(text: string) {
 
 export function newCardId() {
   return randomBytes(4).toString('hex').slice(0, 6);
+}
+
+/** Errors a file shows while something else (antivirus, a sync client, Obsidian) briefly holds it. */
+const LOCKED = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const RENAME_BACKOFF_MS = [50, 150, 400];
+
+/** Rename over a file that may be held for a moment (mostly Windows): retry a few times, then give up with the error. */
+export function renameRetry(from: string, to: string, rename: (a: string, b: string) => void = renameSync) {
+  for (let i = 0; ; i++) {
+    try {
+      return rename(from, to);
+    } catch (e) {
+      if (i >= RENAME_BACKOFF_MS.length || !LOCKED.has((e as NodeJS.ErrnoException).code ?? '')) throw e;
+      sleepSync(RENAME_BACKOFF_MS[i]);
+    }
+  }
+}
+
+/** Does another card on the board carry `id`, other than ones queued behind `card` in its own lane? */
+function sharesId(b: Board, lane: Lane, card: CardItem, id: string): boolean {
+  const queue = cards(lane);
+  return b.lanes.some((l) =>
+    cards(l).some((c) => c !== card && cardId(c) === id && !(l === lane && queue.indexOf(c) > queue.indexOf(card))),
+  );
 }
 
 /**
@@ -86,22 +112,30 @@ export class BoardStore {
     try {
       writeFileSync(tmp, text, 'utf8');
       this.ownWrites.set(file, hash(text));
-      renameSync(tmp, file);
+      renameRetry(tmp, file);
     } catch (e) {
-      if (existsSync(tmp)) unlinkSync(tmp);
+      try {
+        if (existsSync(tmp)) unlinkSync(tmp);
+      } catch {
+        // a leftover dotfile is harmless; the real error is the one to report
+      }
       throw e;
     }
   }
 
   // --- higher-level operations used by autopilot ---
 
-  /** Top card of a lane, giving it a Clauto id if it has none. */
+  /**
+   * Top card of a lane, giving it a Clauto id if it has none. A copy-pasted card carries its
+   * original's id, and then moves, notes and branches would land on the wrong card, so it gets a fresh one.
+   */
   topCard(file: string, laneName: string): (CardView & { id: string }) | null {
     return this.mutate(file, (b) => {
       const lane = findLane(b, laneName);
       const top = lane && cards(lane).find((c: CardItem) => cardView(c).title !== '');
       if (!top) return null;
-      if (!cardId(top)) setCardId(top, newCardId());
+      const id = cardId(top);
+      if (!id || sharesId(b, lane, top, id)) setCardId(top, newCardId());
       return cardView(top) as CardView & { id: string };
     });
   }

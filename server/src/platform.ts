@@ -1,5 +1,6 @@
 // Small OS helpers so the rest of the server doesn't branch on process.platform everywhere.
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, execFileSync, type ChildProcess } from 'node:child_process';
+import { constants } from 'node:os';
 import { statSync } from 'node:fs';
 import { delimiter, extname, join } from 'node:path';
 
@@ -23,16 +24,134 @@ export function which(cmd: string, path = process.env.PATH ?? ''): string | null
   return null;
 }
 
+/** Signal the process group a `detached` child leads. False when no such group exists (the child never led one). */
+function signalGroup(pid: number, signal: NodeJS.Signals): boolean {
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Stop a child and whatever it started. Windows has no signals, and a CLI
- * launched through a .cmd shim sits under cmd.exe, so kill the whole tree.
+ * Stop a child and whatever it started. Windows has no signals, and a CLI launched
+ * through a .cmd shim sits under cmd.exe, so kill the whole tree. On POSIX a child
+ * spawned `detached` leads its own process group, which is signalled so its helpers
+ * die too; one that doesn't lead a group (spawned without `detached`) gets a plain kill.
  */
 export function killTree(child: ChildProcess, signal: NodeJS.Signals = 'SIGTERM') {
   if (isWin && child.pid) {
     spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill());
-  } else {
+  } else if (!child.pid || !signalGroup(child.pid, signal)) {
     child.kill(signal);
   }
+}
+
+/** killTree for a process we only know by pid (an orphan of an earlier run). `sync` for exit handlers, where nothing async runs. */
+export function killPid(pid: number, signal: NodeJS.Signals = 'SIGTERM', sync = false) {
+  if (isWin) {
+    const args = ['/pid', String(pid), '/T', '/F'];
+    if (sync) spawnSync('taskkill', args, { stdio: 'ignore', windowsHide: true });
+    else spawn('taskkill', args, { stdio: 'ignore', windowsHide: true }).on('error', () => {});
+    return;
+  }
+  if (signalGroup(pid, signal)) return;
+  try {
+    process.kill(pid, signal);
+  } catch {
+    // already gone
+  }
+}
+
+/** A CLI (or test command) started by Clauto, remembered so a crash can't leave it working in the user's repo. */
+export interface LiveChild {
+  pid: number;
+  at: number;
+  /** Something the process's command line contains, so a recycled pid isn't mistaken for it. */
+  what: string;
+}
+
+const live = new Map<number, LiveChild>();
+let persist: (list: LiveChild[]) => void = () => {};
+
+/** Where the list of running children is saved after every change (the Runner keeps it in the database). */
+export function onLiveChildren(save: (list: LiveChild[]) => void) {
+  persist = save;
+}
+
+/** Remember a running child until it exits; call the returned function when it has. */
+export function trackChild(child: ChildProcess, what: string): () => void {
+  const pid = child.pid;
+  if (!pid) return () => {};
+  live.set(pid, { pid, at: Date.now(), what });
+  persist([...live.values()]);
+  return () => {
+    if (live.delete(pid)) persist([...live.values()]);
+  };
+}
+
+/** Kill every child still running, for the moment the server itself goes away. */
+export function killLiveChildren() {
+  for (const pid of live.keys()) killPid(pid, 'SIGKILL', true);
+  live.clear();
+  try {
+    persist([]);
+  } catch {
+    // the database may already be closed
+  }
+}
+
+let hooked = false;
+
+/** Once per process: children die with the server, whether it exits, gets SIGTERM/SIGINT or crashes with an exception. */
+export function killChildrenOnExit() {
+  if (hooked) return;
+  hooked = true;
+  process.on('exit', killLiveChildren);
+  for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+    process.on(sig, () => {
+      killLiveChildren();
+      // Keep the default (end the process) unless something else handles the signal.
+      if (process.listenerCount(sig) <= 1) process.exit(128 + (constants.signals[sig] ?? 0));
+    });
+  }
+}
+
+/** The command line (POSIX) or image name (Windows) of a running process; null when it isn't running. */
+function processInfo(pid: number): string | null {
+  try {
+    if (isWin) {
+      const out = execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true, timeout: 10_000 });
+      return /^"([^"]+)"/m.exec(out)?.[1] ?? null;
+    }
+    return execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 10_000 }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** A recorded process this old is more likely a recycled pid than a CLI still running. */
+const ORPHAN_MAX_AGE_MS = 12 * 3600_000;
+
+/**
+ * After a crash the CLIs of the previous run may still be editing the repository. Kill the
+ * recorded ones that are still alive and look like what was started (best effort); returns
+ * how many. Children this process started itself are left alone.
+ */
+export function reapOrphans(recorded: LiveChild[]): number {
+  let n = 0;
+  for (const r of recorded) {
+    if (!r || !Number.isInteger(r.pid) || r.pid <= 1 || live.has(r.pid) || Date.now() - r.at > ORPHAN_MAX_AGE_MS) continue;
+    const info = processInfo(r.pid);
+    if (!info) continue;
+    // A .cmd shim runs under cmd.exe, so on Windows only the kind of program can be told.
+    const looksRight = isWin ? /^(node|claude|codex|cmd|sh|bash)(\.exe)?$/i.test(info) : info.includes(r.what);
+    if (!looksRight) continue;
+    killPid(r.pid, 'SIGKILL', true);
+    n++;
+  }
+  return n;
 }
 
 /** Blocking sleep for the few synchronous CLI paths that need to wait a moment. */

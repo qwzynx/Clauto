@@ -103,9 +103,14 @@ export class IdeaKeeper {
     return `ideas:${projectId}`;
   }
 
-  /** How many ideas the Icebox is short of; 0 when the board has no Icebox lane. */
+  /** How many ideas the Icebox is short of; 0 when the board has no Icebox lane (or can't be read right now: ideas never hold a card up). */
   missing(p: Project, file: string): number {
-    const lane = findLane(this.c.store.read(file).board, IDEA_LANE);
+    let lane;
+    try {
+      lane = findLane(this.c.store.read(file).board, IDEA_LANE);
+    } catch {
+      return 0;
+    }
     if (!lane) return 0;
     const mine = new Set(this.c.db.getMeta<string[]>(this.key(p.id), []));
     const have = cards(lane).filter((c) => mine.has(cardId(c) ?? '')).length;

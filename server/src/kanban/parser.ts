@@ -63,6 +63,9 @@ export function parseBoard(text: string): Board {
       lane.items.push(card);
     } else if (card && /^\s+\S/.test(line)) {
       card.lines.push(raw);
+    } else if (card && /^\s*$/.test(line) && continues(lines, i)) {
+      // A blank line between paragraphs of one card (the next text is still indented): it stays inside the card.
+      card.lines.push(raw);
     } else {
       card = null;
       lane.items.push({ kind: 'raw', line: raw });
@@ -70,6 +73,16 @@ export function parseBoard(text: string): Board {
   }
   board.trailer = lines.slice(i);
   return board;
+}
+
+/** After the blank line at `at`, does the next non-blank line carry on the card, as indented text? */
+function continues(lines: string[], at: number): boolean {
+  for (let j = at + 1; j < lines.length; j++) {
+    const line = lines[j].replace(/\r$/, '');
+    if (/^\s*$/.test(line)) continue;
+    return /^\s+\S/.test(line);
+  }
+  return false;
 }
 
 export function serializeBoard(b: Board): string {
@@ -130,8 +143,8 @@ export function setChecked(card: CardItem, checked: boolean) {
 export function detectIndent(b: Board): string {
   for (const lane of b.lanes)
     for (const item of lane.items)
-      if (item.kind === 'card' && item.lines.length > 1) {
-        const m = /^(\t| +)/.exec(item.lines[1]);
+      if (item.kind === 'card') {
+        const m = /^(\t| +)/.exec(strip(item.lines.slice(1).find((l) => /\S/.test(l)) ?? ''));
         if (m) return m[1];
       }
   return '\t';

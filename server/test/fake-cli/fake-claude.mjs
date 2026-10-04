@@ -3,8 +3,13 @@
 // output captured in test/fixtures/claude-stream.jsonl.
 //
 // Behaviour is picked by markers in the prompt:
+//   [edit-first]   -> writes early.txt (first run only) before anything else, so a pause leaves uncommitted work behind
+//   [no-change]    -> finishes without touching a file
+//   [ai-commit]    -> commits its own work on the current branch (tools forbid it, but it must be handled)
+//   [switch-branch] -> checks out a new branch 'rogue' after writing its work
+//   [lose-session] -> a resumed run fails with 'No conversation found'
 //   [needs-input]  -> structured status needs_input
-//   [fail-tests]   -> creates FAIL (test command `test ! -f FAIL` fails); a resumed fix run removes it
+//   [fail-tests]   -> creates FAIL (the tests fail while it exists); a resumed fix run removes it
 //   [fail-twice]   -> creates FAIL and never fixes it
 //   [slow]         -> sleeps FAKE_SLOW_MS (default 4000) before finishing
 //   [error]        -> exits with an error result
@@ -18,6 +23,7 @@
 // Every invocation is appended to $FAKE_LOG as JSON (argv + prompt).
 import { appendFileSync, writeFileSync, existsSync, unlinkSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 
 const args = process.argv.slice(2);
 const val = (f) => {
@@ -69,6 +75,15 @@ if (schema?.properties?.ideas) {
   process.exit(0);
 }
 
+// A saved session the CLI no longer has: the real one prints this to stderr and exits without a result.
+if (has('[lose-session]') && resume) {
+  process.stderr.write(`No conversation found with session ID: ${resume}\n`);
+  process.exit(1);
+}
+
+// Only the first run: after a pause the file has to come back from what Clauto kept, not from a second run.
+if (has('[edit-first]') && !resume) writeFileSync('early.txt', 'edited before the pause\n');
+
 if (has('[slow]')) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_SLOW_MS ?? 4000)));
 
 if (has('[ratelimit]') && !resume) {
@@ -95,7 +110,12 @@ else if (has('[fail-tests]')) {
     if (existsSync('FAIL')) unlinkSync('FAIL');
   } else writeFileSync('FAIL', 'x');
 }
-if (structured.status === 'done') appendFileSync(has('[own-file]') ? `${session.slice(0, 8)}.txt` : 'work.txt', `${original.split('\n')[0]}\n`);
+if (structured.status === 'done' && !has('[no-change]')) appendFileSync(has('[own-file]') ? `${session.slice(0, 8)}.txt` : 'work.txt', `${original.split('\n')[0]}\n`);
+if (has('[ai-commit]')) {
+  execFileSync('git', ['add', '-A']);
+  execFileSync('git', ['commit', '-qm', 'AI committed this itself']);
+}
+if (has('[switch-branch]')) execFileSync('git', ['checkout', '-qb', 'rogue']);
 if (has('[split]')) {
   writeFileSync('a.txt', 'a\n');
   writeFileSync('b.txt', 'b\n');

@@ -1,11 +1,12 @@
 import { test, before, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, realpathSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { newBoardText, parseBoard, findLane, cards, cardTitle, serializeBoard, insertCardTop } from '../src/kanban/parser.ts';
+import { newBoardText, parseBoard, findLane, cards, cardTitle, cardBody, serializeBoard, insertCardTop } from '../src/kanban/parser.ts';
+import { vaultDenyRules } from '../src/kanban/links.ts';
 import type { Project } from '../../shared/types.ts';
 
 const FAKE = fileURLToPath(new URL('./fake-cli/fake-claude.mjs', import.meta.url));
@@ -33,7 +34,8 @@ afterEach(() => {
   }
 });
 
-function fixture(cardsInThisWeek: string[], opts: { boardInRepo?: boolean; remote?: boolean } = {}) {
+/** `boardInRepo`: the board lives in the repo, in the given subfolder if a string. `projectSub`: the project folder is that subfolder of the repo. */
+function fixture(cardsInThisWeek: string[], opts: { boardInRepo?: boolean | string; projectSub?: string; remote?: boolean } = {}) {
   const base = join(root, `case${++n}`);
   const repo = join(base, 'repo');
   const vault = join(base, 'vault');
@@ -43,9 +45,15 @@ function fixture(cardsInThisWeek: string[], opts: { boardInRepo?: boolean; remot
   sh(repo, 'config', 'user.email', 't@t');
   sh(repo, 'config', 'user.name', 't');
   writeFileSync(join(repo, 'README.md'), '# test\n');
+  if (opts.projectSub) {
+    mkdirSync(join(repo, opts.projectSub), { recursive: true });
+    writeFileSync(join(repo, opts.projectSub, 'code.txt'), 'code\n');
+  }
   sh(repo, 'add', '-A');
   sh(repo, 'commit', '-qm', 'init');
-  const boardFile = opts.boardInRepo ? join(repo, 'Board.md') : join(vault, 'Board.md');
+  const boardDir = typeof opts.boardInRepo === 'string' ? join(repo, opts.boardInRepo) : repo;
+  mkdirSync(boardDir, { recursive: true });
+  const boardFile = opts.boardInRepo ? join(boardDir, 'Board.md') : join(vault, 'Board.md');
   const b = parseBoard(newBoardText());
   const lane = findLane(b, 'This week')!;
   for (const title of [...cardsInThisWeek].reverse()) insertCardTop(lane, { kind: 'card', lines: [`- [ ] ${title}`] });
@@ -300,7 +308,9 @@ test('failing tests get one fix attempt in the same session, then pass', async (
   const calls = fakeCalls(f.log);
   assert.equal(calls.length, 2);
   assert.equal(calls[1].resume, calls[0].session);
-  assert.match(calls[1].prompt, /test ! -f FAIL` failed/);
+  assert.match(calls[1].prompt, /`node -e [^`]*FAIL[^`]*` failed\. This is attempt 2 of 2, the last one/);
+  assert.match(calls[1].prompt, /Card: \[fail-tests\] Flaky thing/);
+  assert.match(calls[1].prompt, /never weaken, skip or delete tests/);
 });
 
 test('tests failing twice → Blocked, WIP committed on the branch, tree clean', async () => {
@@ -471,13 +481,14 @@ test('5-hour budget used → waits for the window reset', async () => {
 test('API auth: LAN needs the PIN, localhost and tailnet do not', async () => {
   const f = fixture([]);
   const req = (path: string, addr: string, init: RequestInit = {}) => f.inst.app.request(path, init, { incoming: { socket: { remoteAddress: addr } } });
+  const json = { 'content-type': 'application/json' };
   assert.equal((await req('/api/state', '127.0.0.1')).status, 200);
   assert.equal((await req('/api/state', '100.100.1.2')).status, 200);
   assert.equal((await req('/api/state', '192.168.1.50')).status, 401);
-  const setPin = await req('/api/pin', '192.168.1.50', { method: 'POST', body: JSON.stringify({ pin: '1234' }) });
+  const setPin = await req('/api/pin', '192.168.1.50', { method: 'POST', headers: json, body: JSON.stringify({ pin: '123456' }) });
   assert.equal(setPin.status, 401);
-  assert.equal((await req('/api/pin', '127.0.0.1', { method: 'POST', body: JSON.stringify({ pin: '1234' }) })).status, 200);
-  const login = await req('/api/auth/pin', '192.168.1.50', { method: 'POST', body: JSON.stringify({ pin: '1234' }) });
+  assert.equal((await req('/api/pin', '127.0.0.1', { method: 'POST', headers: json, body: JSON.stringify({ pin: '123456' }) })).status, 200);
+  const login = await req('/api/auth/pin', '192.168.1.50', { method: 'POST', headers: json, body: JSON.stringify({ pin: '123456' }) });
   assert.equal(login.status, 200);
   const cookie = login.headers.get('set-cookie')!.split(';')[0];
   assert.equal((await req('/api/state', '192.168.1.50', { headers: { cookie } })).status, 200);
@@ -672,8 +683,14 @@ test('the AI splits its work into the commits it proposes, without attribution l
   const args: string[] = fakeCalls(f.log)[0].args;
   const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
   assert.deepEqual([settings.includeCoAuthoredBy, settings.attribution], [false, { commit: '', pr: '' }]);
-  // Nor can it reach the board through its own tools: Clauto hands it the card.
-  assert.ok(settings.permissions.deny.includes(`Read(/${realpathSync(f.boardFile)})`));
+  // Nor can it reach the board through its own tools: Clauto hands it the card. (The rule's path syntax is links.ts's business, per platform.)
+  const boardRule = vaultDenyRules([f.boardFile], f.repo)[0];
+  assert.match(boardRule, /^Read\(.*Board\.md\)$/);
+  assert.ok(settings.permissions.deny.includes(boardRule));
+  // Git writes are Clauto's job, not the AI's.
+  const denied = args.slice(args.indexOf('--disallowedTools') + 1);
+  for (const verb of ['commit', 'checkout', 'switch', 'branch', 'reset', 'rebase', 'merge', 'stash', 'push', 'tag']) assert.ok(denied.includes(`Bash(git ${verb}:*)`), verb);
+  assert.equal(new Set(denied).size, denied.length);
 });
 
 test('before a card starts, the Icebox is topped up to exactly 5 of the AI\'s own ideas', async () => {
@@ -1103,4 +1120,339 @@ test('review: one commit can be dropped from a card branch, but never its only o
   assert.equal(only.status, 409);
   assert.match(((await only.json()) as { error: string }).error, /only commit/);
   assert.equal((await apiPost(f, `/projects/${p.id}/drop-commit`, { branch: b.branch, sha: 'deadbee' })).status, 409);
+});
+
+// --- correctness: loops, parking, paths, concurrency ---
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const taskRows = (f: ReturnType<typeof fixture>) =>
+  f.db.sql.prepare('SELECT id, state, branch, card_id FROM tasks ORDER BY id').all() as { id: number; state: string; branch: string | null; card_id: string }[];
+/** Everything the user would see as a toast, from now on. */
+function toasts(f: ReturnType<typeof fixture>) {
+  const list: { level: string; title: string; body: string }[] = [];
+  f.inst.hub.subscribe((e) => e.type === 'toast' && list.push(e));
+  return list;
+}
+function editBoard(f: ReturnType<typeof fixture>, fn: (b: ReturnType<typeof parseBoard>) => void) {
+  const b = parseBoard(readFileSync(f.boardFile, 'utf8'));
+  fn(b);
+  writeFileSync(f.boardFile, serializeBoard(b));
+}
+/** Wait until the AI is working on the card (it has a session) and has made its first edit. */
+const working = (f: ReturnType<typeof fixture>) => !!f.inst.autopilot.tasks.pending()?.session_id && fakeCalls(f.log).length >= 1;
+
+test('a board without the Testing lane holds the project: no task starts and nothing loops', async () => {
+  const f = fixture(['Needs a lane']);
+  editBoard(f, (b) => b.lanes.splice(b.lanes.indexOf(findLane(b, 'Testing')!), 1));
+  const list = toasts(f);
+  start(f);
+  await until(() => f.inst.autopilot.status.mode === 'waiting' && /no Testing lane/.test(f.inst.autopilot.status.reason), 8000, 'project held');
+  await sleep(2500);
+  assert.equal(taskRows(f).length, 0);
+  assert.equal(allCalls(f.log).length, 0);
+  assert.deepEqual(lanes(f.boardFile)['This week'], ['Needs a lane']);
+  assert.equal(list.filter((t) => /on hold/.test(t.title)).length, 1);
+  // With the lane back, the card goes ahead.
+  f.inst.store.addMissingLanes(f.boardFile);
+  f.inst.autopilot.wake();
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'card in Testing');
+  stop(f);
+});
+
+for (const [what, change] of [
+  ['the card is deleted', (b: ReturnType<typeof parseBoard>) => { const l = findLane(b, 'Doing')!; l.items = l.items.filter((it) => it.kind !== 'card'); }],
+  ['the Testing lane is removed', (b: ReturnType<typeof parseBoard>) => b.lanes.splice(b.lanes.indexOf(findLane(b, 'Testing')!), 1)],
+] as const) {
+  test(`${what} mid-run: the task ends once, the work is kept, and autopilot does not loop on it`, async () => {
+    const f = fixture(['[slow] Doomed card']);
+    const list = toasts(f);
+    start(f);
+    await until(() => working(f), 8000, 'AI working');
+    editBoard(f, change);
+    await until(() => taskRows(f)[0]?.state === 'testing', 15000, 'task recorded as finished');
+    await sleep(3500);
+    stop(f);
+    // One task, one CLI run, no retries every couple of seconds.
+    assert.equal(taskRows(f).length, 1);
+    assert.equal(fakeCalls(f.log).length, 1);
+    const notes = list.filter((t) => /couldn't move the card/.test(t.title));
+    assert.equal(notes.length, 1);
+    assert.match(notes[0].body, /on clauto\//);
+    // The commit is on the branch and the checkout is back on main.
+    assert.equal(sh(f.repo, 'rev-list', '--count', `main..${taskRows(f)[0].branch}`), '1');
+    assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  });
+}
+
+test('a card body with blank lines between paragraphs reaches the AI whole and moves as one card', async () => {
+  const f = fixture(['Multi paragraph']);
+  editBoard(f, (b) => {
+    const card = cards(findLane(b, 'This week')!)[0];
+    card.lines.push('\tFirst paragraph.', '\t', '\tSecond paragraph.', '', '\tThird paragraph.');
+  });
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
+  stop(f);
+  assert.match(fakeCalls(f.log)[0].prompt, /^Multi paragraph\n\nFirst paragraph\.\n\nSecond paragraph\.\n\nThird paragraph\.$/);
+  const b = parseBoard(readFileSync(f.boardFile, 'utf8'));
+  assert.match(cardBody(cards(findLane(b, 'Testing')!)[0]), /^First paragraph\.\n\nSecond paragraph\.\n\nThird paragraph\.\n/);
+  // Nothing of it was left behind in the lane the card came from.
+  assert.deepEqual(findLane(b, 'This week')!.items.filter((it) => it.kind === 'raw' && it.line.trim() !== ''), []);
+});
+
+test('a board in a subfolder of the repo, with the project in another subfolder, is never counted as dirty work', async () => {
+  const f = fixture(['Nested card'], { boardInRepo: 'docs', projectSub: 'app' });
+  addProject(f, { dir: join(f.repo, 'app'), autoDone: true });
+  start(f);
+  await until(() => lanes(f.boardFile).Done.length === 1, 20000, 'Done');
+  stop(f);
+  const branch = sh(f.repo, 'branch', '--format=%(refname:short)').split('\n').find((b) => b.startsWith('clauto/'))!;
+  assert.equal(sh(f.repo, 'diff', '--name-only', `main...${branch}`), 'app/work.txt');
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.doesNotMatch(f.inst.autopilot.status.reason, /uncommitted/);
+});
+
+test('two passes started at once start one task, and Pause still reaches its run', async () => {
+  const f = fixture(['[slow] Only once']);
+  addProject(f);
+  f.inst.boot();
+  const a = f.inst.autopilot as unknown as { tick(): Promise<void> };
+  f.inst.autopilot.start();
+  // A wake from a board change, a merge and a settings save, on top of the pass that is already looking around.
+  for (let i = 0; i < 4; i++) {
+    void a.tick();
+    f.inst.autopilot.wake();
+    f.inst.autopilot.release(0);
+    await sleep(40);
+  }
+  await until(() => working(f), 8000, 'AI working');
+  await sleep(500);
+  assert.equal(taskRows(f).length, 1);
+  assert.equal(fakeCalls(f.log).length, 1);
+  f.inst.autopilot.pause();
+  await until(() => !f.inst.autopilot.working, 8000, 'run stopped by Pause');
+  assert.equal(f.inst.autopilot.status.mode, 'paused');
+  assert.equal(taskRows(f).length, 1);
+  assert.equal(fakeCalls(f.log).length, 1);
+  stop(f);
+});
+
+test("a pass that fails unexpectedly is logged and tried again, instead of leaving autopilot dead", async () => {
+  const f = fixture(['Survivor']);
+  addProject(f);
+  const list = toasts(f);
+  f.inst.boot();
+  const tasks = f.inst.autopilot.tasks;
+  const real = tasks.pending.bind(tasks);
+  let failures = 1;
+  tasks.pending = () => {
+    if (failures-- > 0) throw new Error('database is locked');
+    return real();
+  };
+  f.inst.autopilot.start();
+  await until(() => /database is locked/.test(f.inst.autopilot.status.reason), 8000, 'error shown');
+  assert.equal(f.inst.autopilot.status.mode, 'waiting');
+  assert.equal(list.filter((t) => t.title === 'Autopilot error').length, 1);
+  // Its timer is armed again (a minute out here); waking it carries on.
+  assert.ok((f.inst.autopilot.status.nextWakeAt ?? 0) > Date.now() + 30_000);
+  f.inst.autopilot.wake();
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'card done after the error');
+  stop(f);
+});
+
+test('an error that is not tied to a card backs off instead of retrying every two seconds', async () => {
+  const f = fixture(['Never reached']);
+  addProject(f);
+  const list = toasts(f);
+  let calls = 0;
+  f.inst.autopilot.tasks.start = async () => {
+    calls++;
+    throw new Error('boom');
+  };
+  start(f);
+  await until(() => /boom/.test(f.inst.autopilot.status.reason), 10000, 'error shown');
+  await sleep(3500);
+  assert.equal(calls, 1);
+  assert.match(f.inst.autopilot.status.reason, /trying again in 1 min/);
+  stop(f);
+  assert.equal(list.filter((t) => t.title === 'Autopilot error').length, 1);
+});
+
+test('a task that throws every time it is resumed is blocked with the error after three tries', async () => {
+  const f = fixture(['[slow] Cursed card']);
+  start(f);
+  await until(() => working(f), 8000, 'AI working');
+  f.inst.autopilot.pause();
+  await until(() => !f.inst.autopilot.working, 8000, 'paused');
+  let resumes = 0;
+  f.inst.autopilot.tasks.resume = async () => {
+    resumes++;
+    throw new Error('disk on fire');
+  };
+  f.inst.autopilot.start();
+  await until(() => lanes(f.boardFile).Blocked.length === 1, 20000, 'card blocked');
+  await sleep(2500);
+  stop(f);
+  assert.equal(resumes, 3);
+  assert.equal(taskRows(f)[0].state, 'blocked');
+  assert.match(readFileSync(f.boardFile, 'utf8'), /⛔ Autopilot failed 3 times on this card: disk on fire/);
+});
+
+test("pausing parks the AI's edits on its branch and hands the checkout back; resuming restores them exactly", async () => {
+  const f = fixture(['[edit-first] [slow] Interrupted work']);
+  start(f);
+  await until(() => working(f) && existsSync(join(f.repo, 'early.txt')), 8000, 'AI edited the tree');
+  f.inst.autopilot.pause();
+  await until(() => !f.inst.autopilot.working, 8000, 'run stopped');
+  const task = f.inst.autopilot.tasks.pending()!;
+  // The checkout is the user's again: the base branch, clean, without the AI's file.
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(sh(f.repo, 'status', '--porcelain'), '');
+  assert.equal(existsSync(join(f.repo, 'early.txt')), false);
+  // The edits are kept on the task branch in one recognisable commit.
+  assert.match(sh(f.repo, 'log', '-1', '--format=%B', task.branch!), /^clauto\(wip\): .*\n\nParked: paused by the user\n\nCard: [0-9a-f]{6}$/);
+  assert.equal(sh(f.repo, 'show', '--format=', '--name-only', task.branch!), 'early.txt');
+
+  f.inst.autopilot.start();
+  await until(() => lanes(f.boardFile).Testing.length === 1, 20000, 'Testing after resume');
+  stop(f);
+  // The finished card is one commit with the work from both runs, and no park commit is left in the history.
+  assert.equal(sh(f.repo, 'rev-list', '--count', `main..${task.branch}`), '1');
+  assert.equal(sh(f.repo, 'diff', '--name-only', `main...${task.branch}`), 'early.txt\nwork.txt');
+  assert.doesNotMatch(sh(f.repo, 'log', '--format=%B', `main..${task.branch}`), /^Parked: |clauto\(wip\)/m);
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(sh(f.repo, 'status', '--porcelain'), '');
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].resume, calls[0].session);
+});
+
+test('edits the user makes while a task is parked are never swept into the card; the task waits for them', async () => {
+  const f = fixture(['[edit-first] [slow] Careful work']);
+  start(f);
+  await until(() => working(f) && existsSync(join(f.repo, 'early.txt')), 8000, 'AI edited the tree');
+  f.inst.autopilot.pause();
+  await until(() => !f.inst.autopilot.working, 8000, 'run stopped');
+  writeFileSync(join(f.repo, 'mine.txt'), 'my own work\n');
+  const list = toasts(f);
+  f.inst.autopilot.start();
+  await until(() => f.inst.autopilot.status.mode === 'waiting', 8000, 'waiting for the user');
+  assert.match(f.inst.autopilot.status.reason, /uncommitted changes in the repo \(mine\.txt\); commit or stash them so the task can continue on clauto\//);
+  // Nothing was touched: still their branch, their file, and no second run.
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(existsSync(join(f.repo, 'mine.txt')), true);
+  assert.equal(existsSync(join(f.repo, 'early.txt')), false);
+  assert.equal(fakeCalls(f.log).length, 1);
+  assert.equal(list.filter((t) => /Task waiting/.test(t.title)).length, 1);
+
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'my own work');
+  f.inst.autopilot.wake();
+  await until(() => lanes(f.boardFile).Testing.length === 1, 20000, 'Testing after the user committed');
+  stop(f);
+  const branch = taskRows(f)[0].branch!;
+  assert.equal(sh(f.repo, 'diff', '--name-only', `main...${branch}`), 'early.txt\nwork.txt');
+});
+
+test('a task that is waiting for a limit steps aside too, and a restart finds it parked', async () => {
+  const f = fixture(['[edit-first] [ratelimit] Limited work']);
+  start(f);
+  await until(() => f.inst.autopilot.status.mode === 'waiting' && /usage limit hit/.test(f.inst.autopilot.status.reason), 10000, 'waiting on the limit');
+  const task = f.inst.autopilot.tasks.pending()!;
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(sh(f.repo, 'status', '--porcelain'), '');
+  assert.match(sh(f.repo, 'log', '-1', '--format=%B', task.branch!), /Parked: waiting for the usage limit to reset/);
+  stop(f);
+});
+
+test('the AI committing on the task branch itself still counts as the card\'s work', async () => {
+  const f = fixture(['[ai-commit] Commit it myself']);
+  addProject(f, { autoDone: true });
+  start(f);
+  await until(() => lanes(f.boardFile).Done.length === 1, 15000, 'Done');
+  stop(f);
+  const text = readFileSync(f.boardFile, 'utf8');
+  assert.match(text, /clauto\/[\w-]+@[0-9a-f]+ · tests pass/);
+  assert.doesNotMatch(text, /no file changes/);
+  const branch = taskRows(f)[0].branch!;
+  assert.equal(sh(f.repo, 'log', '--format=%s', `main..${branch}`), 'AI committed this itself');
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+});
+
+test('a card that changed nothing goes to Testing, never to Done, and leaves no empty branch', async () => {
+  const f = fixture(['[no-change] Nothing to do']);
+  addProject(f, { autoDone: true });
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
+  stop(f);
+  assert.equal(lanes(f.boardFile).Done.length, 0);
+  assert.match(readFileSync(f.boardFile, 'utf8'), /no file changes · tests pass/);
+  assert.equal(sh(f.repo, 'branch', '--list', 'clauto/*'), '');
+});
+
+test('an AI that leaves the task branch is brought back before its work is committed, and the card says so', async () => {
+  const f = fixture(['[switch-branch] Wander off']);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
+  stop(f);
+  assert.match(readFileSync(f.boardFile, 'utf8'), /the AI had left clauto\/[\w-]+, now back on it/);
+  const branch = taskRows(f)[0].branch!;
+  assert.equal(sh(f.repo, 'diff', '--name-only', `main...${branch}`), 'work.txt');
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+});
+
+test('a saved session the CLI no longer has: the card starts over with a note instead of being blocked', async () => {
+  const f = fixture(['[slow] [lose-session] Lost session']);
+  start(f);
+  await until(() => working(f), 8000, 'AI working');
+  f.inst.autopilot.pause();
+  await until(() => !f.inst.autopilot.working, 8000, 'paused');
+  f.inst.autopilot.start();
+  await until(() => lanes(f.boardFile).Testing.length === 1, 25000, 'Testing');
+  stop(f);
+  assert.deepEqual(lanes(f.boardFile).Blocked, []);
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1].resume, calls[0].session);
+  assert.equal(calls[2].resume, null);
+  // The card as it stands on the board (with Clauto's own notes), then what happened to the session.
+  assert.match(calls[2].prompt, /^\[slow\] \[lose-session\] Lost session\n\n[\s\S]*Clauto note: .*could not be resumed/);
+});
+
+test('three cards in a row blocked by run errors pause autopilot instead of emptying the lane', async () => {
+  const f = fixture(['[error] One', '[error] Two', '[error] Three', 'Four']);
+  const list = toasts(f);
+  start(f);
+  await until(() => f.inst.autopilot.status.mode === 'paused', 30000, 'paused');
+  stop(f);
+  assert.equal(lanes(f.boardFile).Blocked.length, 3);
+  assert.deepEqual(lanes(f.boardFile)['This week'], ['Four']);
+  assert.equal(f.inst.autopilot.status.enabled, false);
+  assert.equal(f.db.getMeta('autopilotPaused', false), true);
+  assert.equal(list.filter((t) => /runs keep failing/.test(t.title)).length, 1);
+  assert.match(list.find((t) => /runs keep failing/.test(t.title))!.body, /simulated failure/);
+});
+
+test('cards that end for their own reasons do not count toward that breaker', async () => {
+  const f = fixture(['[error] One', '[needs-input] Ask', '[error] Two', '[error] Three', 'Four']);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 40000, 'Four reaches Testing');
+  assert.notEqual(f.inst.autopilot.status.mode, 'paused');
+  assert.equal(lanes(f.boardFile).Blocked.length, 4);
+  stop(f);
+});
+
+test('children recorded by a crashed server are stopped when the next one starts', async () => {
+  const f = fixture([]);
+  const marker = `clauto-orphan-${process.pid}`;
+  const orphan = spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)', marker], { stdio: 'ignore' });
+  const gone = new Promise((r) => orphan.once('exit', r));
+  f.db.setMeta('livePids', [{ pid: orphan.pid, at: Date.now(), what: marker }]);
+  const { Runner } = await import('../src/runner.ts');
+  const { Hub } = await import('../src/hub.ts');
+  new Runner(f.db, new Hub(), f.inst.usage, f.inst.estimator);
+  await Promise.race([gone, sleep(10000)]);
+  assert.ok(orphan.exitCode !== null || orphan.signalCode !== null, 'orphan stopped');
+  assert.deepEqual(f.db.getMeta('livePids', null), []);
+  f.inst.close();
 });

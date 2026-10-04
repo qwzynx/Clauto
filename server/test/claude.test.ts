@@ -1,10 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runClaude, parseClaudeRate } from '../src/claude/claude.ts';
+import { spawnJsonLines } from '../src/claude/spawn.ts';
+import { onLiveChildren, reapOrphans } from '../src/platform.ts';
+import { runTests } from '../src/autopilot/task.ts';
 
 const fixtures = fileURLToPath(new URL('./fixtures/', import.meta.url));
 
@@ -83,4 +87,114 @@ test('an overloaded or unreachable Claude is an outage, not a failed task', asyn
   process.env.CLAUTO_CLAUDE_BIN = fileURLToPath(new URL('./fake-cli/fake-claude.mjs', import.meta.url));
   const failed = await runClaude({ cwd: mkdtempSync(join(tmpdir(), 'clauto-cli-')), prompt: '[error] x', model: 'haiku', effort: 'low' });
   assert.deepEqual([failed.ok, failed.unavailable, failed.rateLimited], [false, false, false]);
+});
+
+// --- process control: stopping CLIs and test commands together with everything they started ---
+
+const node = (code: string) => `node -e "${code}"`;
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const waitFor = async (fn: () => boolean, ms = 8000) => {
+  const start = Date.now();
+  while (!fn() && Date.now() - start < ms) await new Promise((r) => setTimeout(r, 50));
+  return fn();
+};
+
+/** A CLI that starts a long-lived helper of its own, then does `body`. */
+function helperCli(body: string) {
+  const dir = mkdtempSync(join(tmpdir(), 'clauto-proc-'));
+  const bin = join(dir, 'cli.mjs');
+  writeFileSync(bin, `#!/usr/bin/env node\nimport { spawn } from 'node:child_process';\nimport { writeFileSync } from 'node:fs';\n${body}\n`);
+  chmodSync(bin, 0o755);
+  return { dir, bin };
+}
+
+test('stopping a CLI stops the helpers it started, and the running list follows', async () => {
+  const { dir, bin } = helperCli(`const g = spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)'], { stdio: 'ignore' });
+writeFileSync(process.argv[2], String(g.pid));
+console.log(JSON.stringify({ type: 'hello' }));
+setTimeout(() => {}, 60000);`);
+  const lists: number[][] = [];
+  onLiveChildren((l) => lists.push(l.map((c) => c.pid)));
+  const stop = new AbortController();
+  const pidFile = join(dir, 'helper.pid');
+  const seen: unknown[] = [];
+  const run = spawnJsonLines({ bin, args: [pidFile], cwd: dir, signal: stop.signal, onJson: (o) => seen.push(o) });
+  assert.ok(await waitFor(() => existsSync(pidFile) && seen.length > 0), 'CLI started its helper');
+  const helper = Number(readFileSync(pidFile, 'utf8'));
+  assert.ok(alive(helper));
+  assert.equal(lists.at(-1)!.length, 1);
+  stop.abort();
+  const result = await run;
+  assert.equal(result.killed, true);
+  assert.ok(await waitFor(() => !alive(helper)), 'helper stopped with the CLI');
+  assert.deepEqual(lists.at(-1), []);
+  onLiveChildren(() => {});
+});
+
+test('a helper left holding the output pipes does not hang a finished CLI', async () => {
+  const { dir, bin } = helperCli(`const g = spawn(process.execPath, ['-e', 'setTimeout(()=>{},9000)'], { stdio: ['ignore', 'inherit', 'inherit'] });
+g.unref();
+console.log(JSON.stringify({ type: 'result' }));`);
+  const seen: unknown[] = [];
+  const t0 = Date.now();
+  const result = await spawnJsonLines({ bin, args: [], cwd: dir, onJson: (o) => seen.push(o) });
+  assert.deepEqual(seen, [{ type: 'result' }]);
+  assert.equal(result.code, 0);
+  assert.ok(Date.now() - t0 < 7500, `took ${Date.now() - t0} ms`);
+});
+
+test('the test command settles when it exits, even if a helper keeps its output open', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clauto-tests-'));
+  const cmd = node("require('node:child_process').spawn(process.execPath,['-e','setTimeout(()=>{},9000)'],{stdio:'inherit'}).unref();console.log('suite ok')");
+  const t0 = Date.now();
+  const r = await runTests(dir, cmd);
+  assert.deepEqual([r.ok, r.skipped, /suite ok/.test(r.output)], [true, false, true]);
+  assert.ok(Date.now() - t0 < 7500, `took ${Date.now() - t0} ms`);
+  assert.equal((await runTests(dir, node('process.exit(3)'))).ok, false);
+  assert.deepEqual(await runTests(dir, '   '), { ok: true, skipped: true, output: '' });
+});
+
+test('a test command that never ends is stopped at the timeout and reported as failed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clauto-tests-'));
+  const t0 = Date.now();
+  const r = await runTests(dir, node('setTimeout(()=>{},60000)'), undefined, 700);
+  assert.equal(r.ok, false);
+  assert.match(r.output, /ran for more than 1s and was stopped/);
+  assert.ok(Date.now() - t0 < 8000);
+});
+
+test('tests are not started when the run was already stopped, and stop when it is stopped meanwhile', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clauto-tests-'));
+  const done = new AbortController();
+  done.abort('pause');
+  const r = await runTests(dir, node(`require('node:fs').writeFileSync('ran','x')`), done.signal);
+  assert.equal(r.ok, false);
+  assert.equal(existsSync(join(dir, 'ran')), false);
+
+  const later = new AbortController();
+  setTimeout(() => later.abort('pause'), 400);
+  const t0 = Date.now();
+  assert.equal((await runTests(dir, node('setTimeout(()=>{},60000)'), later.signal)).ok, false);
+  assert.ok(Date.now() - t0 < 8000);
+});
+
+test('leftovers of a crashed server are stopped when they still look like what was started', async () => {
+  const marker = `clauto-reap-${process.pid}`;
+  const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)', marker], { stdio: 'ignore' });
+  const exited = new Promise((r) => child.once('exit', r));
+  assert.ok(await waitFor(() => !!child.pid && alive(child.pid)));
+  // Too old to still be the same process, or (off Windows, where only the program name is visible) not what was recorded: left alone.
+  assert.equal(reapOrphans([{ pid: child.pid!, at: 1, what: marker }]), 0);
+  if (process.platform !== 'win32') assert.equal(reapOrphans([{ pid: child.pid!, at: Date.now(), what: 'something-else' }]), 0);
+  assert.equal(alive(child.pid!), true);
+  assert.equal(reapOrphans([{ pid: child.pid!, at: Date.now(), what: marker }, { pid: 999_999_999, at: Date.now(), what: marker }]), 1);
+  await Promise.race([exited, new Promise((r) => setTimeout(r, 8000))]);
+  assert.equal(child.exitCode !== null || child.signalCode !== null, true);
 });

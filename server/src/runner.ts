@@ -10,6 +10,7 @@ import { runCodex } from './codex/codex.ts';
 import { fetchCodexUsage } from './codex/usage.ts';
 import { UsageTracker as Tracker } from './usage/limits.ts';
 import { apiKey } from './billing.ts';
+import { killChildrenOnExit, onLiveChildren, reapOrphans, type LiveChild } from './platform.ts';
 
 export interface ExecuteParams {
   kind: 'prompt' | 'task' | 'probe' | 'ideas' | 'branch';
@@ -54,6 +55,22 @@ export class Runner {
     this.usage = usage;
     this.estimator = estimator;
     this.codexUsage = new Tracker(db, Date.now, () => null, null, 'codex');
+    // A crash or kill -9 leaves the CLI of a running task behind, still editing the repo. Stop what the last
+    // run recorded, then keep the list current and make sure children die with the server from now on.
+    const stale = db.getMeta<LiveChild[]>('livePids', []);
+    if (Array.isArray(stale) && stale.length) {
+      const n = reapOrphans(stale);
+      if (n) console.log(`[runner] stopped ${n} CLI process${n === 1 ? '' : 'es'} left over from the last run`);
+      db.setMeta('livePids', []);
+    }
+    onLiveChildren((list) => {
+      try {
+        db.setMeta('livePids', list);
+      } catch {
+        // the database is going away
+      }
+    });
+    killChildrenOnExit();
   }
 
   usageFor(provider: Provider = 'claude'): UsageTracker {
@@ -149,7 +166,7 @@ export class Runner {
         effort: p.choice.effort,
         allowedTools: p.allowedTools,
         // Pushing is Clauto's job (and only when the project allows it), never the AI's, even in auto mode.
-        disallowedTools: p.autoPermissions ? [...(p.disallowedTools ?? []), 'Bash(git push:*)'] : p.disallowedTools,
+        disallowedTools: p.autoPermissions ? [...new Set([...(p.disallowedTools ?? []), 'Bash(git push:*)'])] : p.disallowedTools,
         permissionMode: p.autoPermissions ? 'auto' : 'dontAsk',
         // Every run, whatever its folder, is kept out of the vaults: the AI only sees notes Clauto copies into the prompt.
         deny: vaultDenyRules(

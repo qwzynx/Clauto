@@ -14,8 +14,21 @@ import { WINDOW_MS } from '../usage/limits.ts';
 import { fetchClaudeUsage } from '../claude/usage-api.ts';
 import { existsSync } from 'node:fs';
 import { isRepo, hasIdentity, NO_IDENTITY, dirtyFiles, ownPaths, currentBranch } from './git.ts';
+import { missingLanes } from '../kanban/parser.ts';
 
 const IDLE_POLL_MS = 60_000;
+/** A task or card that fails this many times within FAILURE_WINDOW_MS is blocked with the error instead of retried forever. */
+const MAX_FAILURES = 3;
+const FAILURE_WINDOW_MS = 30 * 60_000;
+/** When an unexpected error isn't tied to a card, the wait before trying again grows with each one in a row. */
+const ERROR_BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000];
+/** Outcomes that leave a task waiting for something outside the card; its edits are put on the branch meanwhile. */
+const WAITING: Partial<Record<Outcome, string>> = {
+  paused: 'paused by the user',
+  'rate-limited': 'waiting for the usage limit to reset',
+  unavailable: 'waiting for the provider to come back',
+  'budget-wait': 'waiting for room in the usage budget',
+};
 /** Long waits are re-checked against the clock this often: timers stall while the computer sleeps, reset times don't. */
 const CLOCK_CHECK_MS = 60_000;
 /** After an outage the first check comes this soon, then the wait doubles up to the probe interval. */
@@ -42,7 +55,14 @@ export class Autopilot {
   private c: Ctx;
   private timer: NodeJS.Timeout | null = null;
   private wakeAt = 0;
+  /** A task, idea run or usage check is in progress. */
   private busy = false;
+  /** One pass of tick() is running (it spans several awaits), so a second one must never start beside it. */
+  private ticking = false;
+  /** The soonest wake() requested while a pass was running; the pass ends by scheduling it. */
+  private rewake: number | null = null;
+  /** Recent failures per card (or 'run' when not tied to one), to tell a hiccup from something that will never work. */
+  private failures = new Map<string, number[]>();
   private pauseAfter = false;
   /** Paused by the user: kept in meta so a restart stays paused, with any unfinished task held for later. */
   private paused: boolean;
@@ -82,7 +102,11 @@ export class Autopilot {
   /** Called once at boot: continue where we stopped (an unfinished task is resumed first). */
   boot() {
     if (this.status.enabled) this.wake(1500);
-    else this.rest();
+    else {
+      this.rest();
+      // A task a crash left on its branch steps aside, so the checkout is the user's again while autopilot is off.
+      if (this.tasks.pending()) this.wake(1500);
+    }
   }
 
   /** Start, or resume after a pause: an unfinished task continues first. */
@@ -193,7 +217,13 @@ export class Autopilot {
     return this.busy;
   }
 
+  /** Look at the board again in `delay` ms. During a pass it is remembered and applied when the pass ends, never run beside it. */
   wake(delay = 0) {
+    if (this.ticking) this.rewake = Math.min(this.rewake ?? Infinity, delay);
+    else this.schedule(delay);
+  }
+
+  private schedule(delay: number) {
     this.clearTimer();
     this.wakeAt = Date.now() + delay;
     this.arm();
@@ -215,17 +245,60 @@ export class Autopilot {
   }
 
   private sleepUntil(t: number, reason: string) {
+    // Paused or stopped while this pass was working: that status stays.
+    if (!this.status.enabled) return this.rest();
     const at = Math.max(Date.now() + 5000, t);
     this.set({ mode: 'waiting', reason, nextWakeAt: at, current: null });
-    this.wake(at - Date.now());
+    this.schedule(at - Date.now());
   }
 
+  /**
+   * One pass at a time. It never throws: whatever goes wrong is logged and tried again later,
+   * because a timer that stops re-arming leaves autopilot silently dead.
+   */
   private async tick() {
+    if (this.ticking) {
+      this.rewake = 0;
+      return;
+    }
     if (this.busy || this.draining) return;
-    if (!this.status.enabled) return this.rest();
+    this.ticking = true;
+    this.clearTimer();
+    try {
+      await this.pass();
+      for (const k of [...this.warned]) if (k.startsWith('tick:')) this.warned.delete(k);
+    } catch (e) {
+      console.error('[autopilot]', e);
+      const msg = (e as Error)?.message ?? String(e);
+      if (!this.warned.has(`tick:${msg}`)) {
+        this.warned.add(`tick:${msg}`);
+        this.c.notifier.send('errors', 'Autopilot error', `${msg}. It tries again in a minute.`);
+      }
+      if (this.status.enabled) {
+        this.set({ mode: 'waiting', reason: `error: ${msg.slice(0, 120)} · trying again soon`, nextWakeAt: Date.now() + IDLE_POLL_MS, current: null });
+        this.schedule(IDLE_POLL_MS);
+      } else this.rest();
+    } finally {
+      this.ticking = false;
+      const asked = this.rewake;
+      this.rewake = null;
+      if (asked !== null) this.schedule(Math.min(asked, this.timer ? Math.max(0, this.wakeAt - Date.now()) : Infinity));
+    }
+  }
+
+  private async pass() {
+    if (this.draining) return;
+    if (!this.status.enabled) {
+      const task = this.tasks.pending();
+      if (task) await this.park(task, this.paused ? WAITING.paused! : 'autopilot is off');
+      return this.rest();
+    }
     const settings = this.c.settings();
     if (!inActiveHours(settings.activeHours)) {
-      return this.sleepUntil(nextActiveStart(settings.activeHours), `outside active hours (${settings.activeHours.start}–${settings.activeHours.end})`);
+      const hours = `outside active hours (${settings.activeHours.start}–${settings.activeHours.end})`;
+      const task = this.tasks.pending();
+      if (task) await this.park(task, hours);
+      return this.sleepUntil(nextActiveStart(settings.activeHours), hours);
     }
 
     // 1. An unfinished task always goes first, so nothing is ever started twice.
@@ -240,14 +313,31 @@ export class Autopilot {
         if (!this.status.enabled) return this.rest();
         gate = this.gate(0, provider);
       }
-      if (gate) return this.sleepUntil(gate.until, gate.reason);
+      if (gate) {
+        // Waiting for hours: the user's checkout is theirs meanwhile.
+        await this.park(pending, gate.reason);
+        return this.sleepUntil(gate.until, gate.reason);
+      }
+      // The user's own edits in the checkout must never be swept into the card's commit.
+      const clash = await this.tasks.resumeBlocker(pending);
+      if (!this.status.enabled) return this.rest();
+      if (this.held.has(pending.project_id)) return this.sleepUntil(Date.now() + 5000, 'waiting for a merge to finish');
+      const key = `resume:${pending.id}`;
+      if (clash) {
+        if (!this.warned.has(key)) {
+          this.warned.add(key);
+          this.c.notifier.send('errors', `Task waiting: ${pending.title}`, clash);
+        }
+        return this.sleepUntil(Date.now() + 30_000, clash);
+      }
+      this.warned.delete(key);
       return this.runExclusive(() => this.tasks.resume(pending, this.abort!.signal), pending);
     }
 
     // 2. Otherwise the top card of This week, projects in priority order.
     let earliest = Date.now() + IDLE_POLL_MS;
     const reasons: string[] = [];
-    let checked = false;
+    const checked = new Set<Provider>();
     for (const p of this.c.db.listProjects()) {
       if (!p.enabled || this.held.has(p.id)) continue;
       const file = this.boardFile(p);
@@ -261,7 +351,8 @@ export class Autopilot {
       }
       // Repo problems belong to the project, not to a card: skip it instead of blocking cards one by one.
       const problem = await this.preflight(p, file);
-      // A merge may have started while the repo was being checked.
+      // Paused, or a merge started, while the repo was being checked.
+      if (!this.status.enabled) return this.rest();
       if (this.held.has(p.id)) continue;
       if (problem) {
         reasons.push(`${p.name}: ${problem}`);
@@ -298,13 +389,14 @@ export class Autopilot {
       const choice = this.choiceFor(p, prompt, tag);
       const est = provider === 'codex' ? unknownEstimate() : this.c.estimator.estimate(features(prompt, choice, 'task', p.id), choice.model);
       // About to start work: first make sure the limits are current (this also confirms a reset that just passed).
-      if (!checked || provider === 'codex' || p.provider === 'both') {
-        checked = true;
-        await this.checkUsage(provider);
-        if (p.provider === 'both') await this.checkUsage(otherProvider(provider));
-        if (!this.status.enabled) return this.rest();
-        if (this.held.has(p.id)) continue;
+      // Once per provider and pass: a Claude project after a Codex one still needs Claude's numbers.
+      for (const used of p.provider === 'both' ? [provider, otherProvider(provider)] : [provider]) {
+        if (checked.has(used)) continue;
+        checked.add(used);
+        await this.checkUsage(used);
       }
+      if (!this.status.enabled) return this.rest();
+      if (this.held.has(p.id)) continue;
       const gate = this.gate(est.window?.hi ?? 0, provider) ?? (p.provider === 'both' ? this.gate(0, otherProvider(provider)) : null);
       if (gate) {
         reasons.push(`${p.name}: ${gate.reason}`);
@@ -313,6 +405,9 @@ export class Autopilot {
       }
       // The Icebox gets its ideas first. After one attempt the card goes ahead even if it fell short,
       // so a run that returns no usable ideas can't hold up the board; a limit or outage waits and tries again.
+      // Nothing may change between the last await and launching: paused or held means no.
+      if (!this.status.enabled) return this.rest();
+      if (this.held.has(p.id)) continue;
       if (!this.ideasTried.has(p.id) && this.ideas.missing(p, file) > 0) {
         const step = `adding ideas to the ${IDEA_LANE}`;
         this.set({ mode: 'working', reason: step, current: { taskId: 0, projectId: p.id, title: `${p.name} ${IDEA_LANE}`, step, startedAt: Date.now() } });
@@ -327,6 +422,8 @@ export class Autopilot {
       return this.runExclusive(() => this.tasks.start(p, file, card, choice, est, this.abort!.signal), undefined, provider);
     }
 
+    // Paused while this pass was looking around: don't turn "paused" into "idle".
+    if (!this.status.enabled) return this.rest();
     // Held back by a limit (budget, cap, reset) rather than simply having nothing to do.
     const waiting = reasons.length > 0;
     this.set({
@@ -335,14 +432,27 @@ export class Autopilot {
       nextWakeAt: earliest,
       current: null,
     });
-    this.wake(Math.max(5000, earliest - Date.now()));
+    this.schedule(Math.max(5000, earliest - Date.now()));
+  }
+
+  /** The lanes autopilot moves cards through that this board lacks (Done only matters when cards go there by themselves). */
+  private missingLanes(p: Project, file: string): string[] {
+    const need = ['This week', 'Doing', 'Blocked', 'Testing', ...(p.autoDone ? ['Done'] : [])];
+    return missingLanes(this.c.store.read(file).board).filter((l) => need.includes(l));
   }
 
   private async preflight(p: Project, file: string): Promise<string | null> {
     try {
+      // A card can't be moved without its lanes: it would be committed and then fail to move, over and over.
+      const lanes = this.missingLanes(p, file);
+      if (lanes.length) return `the board has no ${lanes.join(', ')} lane (use "Add missing lanes" in the project settings)`;
+    } catch (e) {
+      return `board error: ${(e as Error).message}`;
+    }
+    try {
       if (!(await isRepo(p.dir))) return 'project folder is not a git repository';
       if (!(await hasIdentity(p.dir))) return NO_IDENTITY;
-      const dirty = await dirtyFiles(p.dir, ownPaths(p.dir, [file]));
+      const dirty = await dirtyFiles(p.dir, await ownPaths(p.dir, [file]));
       if (dirty.length) {
         const list = dirty.slice(0, 3).join(', ') + (dirty.length > 3 ? ` +${dirty.length - 3} more` : '');
         // A failed commit leaves a card's work unsaved on its branch: say whose work it is and how to keep it.
@@ -564,10 +674,13 @@ export class Autopilot {
     });
   }
 
+  /** Only ever called from a pass, and never while something else runs: two CLI runs must not share one working tree. */
   private async runExclusive(fn: () => Promise<Outcome>, resumed?: TaskRow, provider: Provider = 'claude') {
+    if (this.busy) throw new Error('autopilot is already running something');
     this.busy = true;
     this.abort = new AbortController();
     if (resumed) this.c.notifier.send('info', 'Resuming task', resumed.title);
+    let retryIn = 2000;
     try {
       const outcome = await fn();
       const waiting = this.tasks.pending();
@@ -577,13 +690,22 @@ export class Autopilot {
         if (!this.c.runner.usageFor(provider).state().rateLimitedUntil) this.c.db.setMeta(provider === 'claude' ? 'limitHitUnknown' : 'limitHitUnknown:codex', Date.now());
         if (waiting) this.c.notifier.send('limits', 'Usage limit hit', 'Autopilot will continue this task after the limit resets.');
       }
+      // The task waits (pause, limit, outage, budget): its edits go on the branch and the user's checkout is theirs again.
+      const why = WAITING[outcome];
+      if (waiting && why) await this.park(waiting, why);
     } catch (e) {
-      this.c.notifier.send('errors', 'Autopilot error', (e as Error).message);
-      console.error('[autopilot]', e);
+      retryIn = await this.failed(e, resumed);
     } finally {
       this.busy = false;
       this.abort = null;
       this.set({ current: null });
+    }
+    // An expired login or a flag the CLI no longer knows fails every card the same way: stop after a few
+    // instead of sending the whole lane to Blocked, one card after another.
+    const systemic = this.tasks.systemicFailure();
+    if (systemic) {
+      this.c.notifier.send('errors', 'Autopilot paused: runs keep failing', `The last cards all ended in run errors, so autopilot stopped before blocking more. Last error: ${systemic}. Fix that (for example, sign in to the CLI again), then press Start.`);
+      this.pause();
     }
     if (!this.status.enabled) {
       const finished = this.pauseAfter;
@@ -591,7 +713,42 @@ export class Autopilot {
       if (finished) this.set({ reason: 'paused after finishing the task' });
       return;
     }
-    this.wake(2000);
+    this.schedule(retryIn);
+  }
+
+  /**
+   * An unexpected error escaped a run. The same card failing again and again is blocked with the error
+   * instead of being retried forever; an error that isn't tied to a card is retried less and less often.
+   * Returns how long to wait before the next pass.
+   */
+  private async failed(e: unknown, resumed?: TaskRow): Promise<number> {
+    const msg = (e as Error)?.message ?? String(e);
+    console.error('[autopilot]', e);
+    const task = resumed ?? this.tasks.pending();
+    const key = task ? `${task.project_id}:${task.card_id}` : 'run';
+    const now = Date.now();
+    const times = [...(this.failures.get(key) ?? []).filter((t) => now - t < FAILURE_WINDOW_MS), now];
+    this.failures.set(key, times);
+    if (task && times.length >= MAX_FAILURES) {
+      this.failures.delete(key);
+      await this.tasks.giveUp(task, `Autopilot failed ${times.length} times on this card: ${msg}`);
+      return 2000;
+    }
+    if (times.length === 1) this.c.notifier.send('errors', 'Autopilot error', msg);
+    if (task) return 2000;
+    const wait = ERROR_BACKOFF_MS[Math.min(times.length - 1, ERROR_BACKOFF_MS.length - 1)];
+    this.set({ mode: 'waiting', reason: `error: ${msg.slice(0, 120)} · trying again in ${wait / 60_000} min`, nextWakeAt: now + wait });
+    return wait;
+  }
+
+  /** Step a waiting task aside (see TaskRunner.park); a failure is told once, not on every pass. */
+  private async park(task: TaskRow, why: string) {
+    const err = await this.tasks.park(task, why);
+    const key = `park:${task.id}`;
+    if (!err) return void this.warned.delete(key);
+    if (this.warned.has(key)) return;
+    this.warned.add(key);
+    this.c.notifier.send('errors', `Could not step aside: ${task.title}`, `${err}. Its changes stay in your checkout on ${task.branch} until it continues.`);
   }
 
   private boardFile(p: Project): string | null {

@@ -122,7 +122,7 @@ export class Shipper {
     const prompt = this.c.db.sql.prepare("SELECT 1 FROM runs WHERE kind = 'prompt' AND project_id = ? AND status = 'running'").get(p.id);
     if (prompt && this.c.runner.activeCount > 0) return 'A prompt is running in this project.';
     const file = this.boardFile(p);
-    const dirty = await g.dirtyFiles(p.dir, g.ownPaths(p.dir, [file]));
+    const dirty = await g.dirtyFiles(p.dir, await g.ownPaths(p.dir, [file]));
     if (dirty.length) {
       const list = dirty.slice(0, 3).join(', ') + (dirty.length > 3 ? ` +${dirty.length - 3} more` : '');
       return `Uncommitted changes in the repo (${list}). Commit or stash them first.`;
