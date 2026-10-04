@@ -5,11 +5,13 @@
   import { app } from '../lib/store.svelte.ts';
   import { persisted, PREF } from '../lib/prefs.svelte.ts';
   import { plural } from '../lib/format.ts';
-  import { motion } from '../lib/motion.svelte.ts';
+  import { fade } from 'svelte/transition';
+  import { fadeDur, motion } from '../lib/motion.svelte.ts';
   import PageHeader from '../ui/PageHeader.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
   import ErrorState from '../ui/ErrorState.svelte';
   import RouteSkeleton from '../ui/RouteSkeleton.svelte';
+  import Spinner from '../ui/Spinner.svelte';
   import Icon from '../components/Icon.svelte';
   import FilterBar, { type HistoryFilters } from '../components/history/FilterBar.svelte';
   import DayGroup from '../components/history/DayGroup.svelte';
@@ -30,10 +32,19 @@
   const setFilters = (next: HistoryFilters) => (saved.value = next);
   const clearFilters = () => (saved.value = { ...DEFAULTS });
 
+  // The server only takes a `limit` (newest first, at most 2000), no cursor: "Load more" asks for a longer list.
+  const PAGE = 100;
+  const MAX = 2000;
+  let limit = $state(PAGE);
+  /** How many moves the last request returned: all of `limit` means there may be older ones. */
+  let fetched = $state(0);
+
   let events = $state<BoardEvent[]>([]);
   let loading = $state(true);
   let loaded = $state(false);
+  let more = $state(false); // a "Load more" request is in flight
   let error = $state('');
+  let loadMoreError = $state('');
   let seq = 0;
 
   const withProject = (e: BoardEvent): BoardEvent => {
@@ -48,23 +59,48 @@
     error = '';
     try {
       const pid = filters.projectId;
-      const list = await api.get<BoardEvent[]>(`/history?limit=1000${pid ? `&projectId=${pid}` : ''}`);
+      const list = await api.get<BoardEvent[]>(`/history?limit=${limit}${pid ? `&projectId=${pid}` : ''}`);
       if (my !== seq) return;
       events = list.map(withProject);
+      fetched = list.length;
       loaded = true;
     } catch (e) {
       if (my !== seq) return;
       error = e instanceof Error ? e.message : 'Request failed';
     } finally {
-      if (my === seq) loading = false;
+      if (my === seq) {
+        loading = false;
+        more = false;
+      }
     }
   }
 
-  // Reload when the project filter changes (the server filters by project; actor and lane are instant).
+  // Reload when the project filter changes (the server filters by project; actor and lane are instant), from the newest page.
   $effect(() => {
     void filters.projectId;
-    untrack(load);
+    untrack(() => {
+      limit = PAGE;
+      loadMoreError = '';
+      void load();
+    });
   });
+
+  async function loadMore() {
+    const prev = limit;
+    limit = Math.min(MAX, limit + PAGE);
+    more = true;
+    loadMoreError = '';
+    const before = fetched;
+    await load();
+    if (error) {
+      limit = prev; // the list on screen is still the old one: keep "Load more" for a retry
+      loadMoreError = error;
+      error = '';
+      announce = `Could not load more moves: ${loadMoreError}`;
+    } else announce = `Showing ${plural(fetched, 'move')}${fetched > before ? '' : '. No older moves.'}`;
+  }
+  const hasMore = $derived(fetched >= limit && limit < MAX);
+  const capped = $derived(fetched >= MAX && limit >= MAX);
   // The stream came back after a gap: catch up on what we missed without flashing a skeleton.
   let wasLive = true;
   $effect(() => {
@@ -170,13 +206,14 @@
     </button>
   {/if}
 
-  <div class="content" class:refetch={loading && loaded} aria-busy={loading}>
+  <!-- The skeleton and the list share one grid cell: it fades out as they fade in. -->
+  <div class="content" class:refetch={loading && loaded && !more} aria-busy={loading}>
     {#if !showList}
-      <ErrorState title="Couldn't load the board history" description={error} onretry={load} retrying={loading} />
+      <div class="cell"><ErrorState title="Couldn't load the board history" description={error} onretry={() => load()} retrying={loading} /></div>
     {:else if loading && !loaded}
-      <RouteSkeleton route="history" />
-    {:else if !groups.length}
-      <div class="panel panel-flush">
+      <div class="cell" out:fade={{ duration: fadeDur(140) }}><RouteSkeleton route="history" /></div>
+    {:else if !groups.length && !hasMore}
+      <div class="cell panel panel-flush" in:fade={{ duration: fadeDur(200) }}>
         {#if events.length === 0 && !active}
           <EmptyState icon="brand" title="Nothing yet" description="Card moves by you or Clauto show up here." />
         {:else}
@@ -188,9 +225,26 @@
         {/if}
       </div>
     {:else}
-      {#each groups as g (g.day)}
-        <DayGroup day={g.day} items={g.items} {fresh} />
-      {/each}
+      <div class="cell" in:fade={{ duration: fadeDur(200) }}>
+        {#if !groups.length}
+          <!-- The filters match nothing among the moves loaded so far, but older ones may. -->
+          <div class="panel panel-flush">
+            <EmptyState icon="search" title="No card moves match in the newest {plural(fetched, 'move')}." description="Load older moves, or try a different project, person or lane." />
+          </div>
+        {/if}
+        {#each groups as g (g.day)}
+          <DayGroup day={g.day} items={g.items} {fresh} />
+        {/each}
+        <div class="more">
+          <p class="more-note tabular">Showing the newest {plural(fetched, 'move')}{capped ? ` · ${MAX} is as far back as the list goes` : ''}</p>
+          {#if loadMoreError}<p class="more-err" role="alert">Couldn't load more: {loadMoreError}</p>{/if}
+          {#if hasMore}
+            <button type="button" class="btn btn-secondary" onclick={loadMore} disabled={more} aria-busy={more || undefined}>
+              {#if more}<Spinner size={16} />{/if}Load more
+            </button>
+          {/if}
+        </div>
+      </div>
     {/if}
   </div>
 </div>
@@ -209,7 +263,29 @@
   }
   .content {
     --topbar-h: calc(var(--fb-top) + var(--fb-h));
+    display: grid;
     transition: opacity var(--dur-2);
+  }
+  .cell {
+    grid-area: 1 / 1;
+    min-width: 0;
+  }
+  .more {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    margin-top: 16px;
+  }
+  .more-note {
+    font-size: calc(13px * var(--fs, 1));
+    color: var(--ink-3);
+  }
+  .more-err {
+    flex: 1 1 100%;
+    font-size: calc(13px * var(--fs, 1));
+    color: var(--critical-ink);
   }
   .content.refetch {
     opacity: 0.72;

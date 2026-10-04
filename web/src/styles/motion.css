@@ -179,10 +179,15 @@
   .page-enter {
     animation: page-enter var(--dur-3) var(--ease-out) backwards;
   }
-  /* First paint of the session only; stagger with --i (max 4). */
+  /* First paint of the session only; stagger with --i (max 4). Only apply it while a component is created for the
+     first time (lib/motion.svelte.ts firstPaint): it must not replay when content appears later. */
   .rise {
     animation: rise var(--dur-4) var(--ease-out) backwards;
     animation-delay: calc(min(var(--i, 0), 4) * 40ms);
+  }
+  /* Content that shows up in answer to something you did (a run's output, a result): a plain fade, no travel. */
+  .appear {
+    animation: fade-in var(--dur-3) var(--ease-out) backwards;
   }
   /* A row that just arrived: slides in from above with a blue wash that fades. */
   .arrive {
@@ -205,10 +210,27 @@
   .shake {
     animation: shake 300ms var(--ease-out);
   }
-  /* Press feedback for buttons and chips. */
-  .press:active {
-    transform: scale(0.97);
+}
+
+/* ---- Changing page ----
+   lib/router.svelte.ts swaps the page inside document.startViewTransition. The new view fades in over the old one
+   (a plain cross-fade), while the new page's own entrance (.page-enter above) rises it a few pixels, live, inside
+   that view. The sidebar, top bar and tab bar look the same in both views, so they don't visibly move. Naming the
+   page content as its own transition group would also slide it by the scroll distance when the old page was
+   scrolled, so the whole view is cross-faded instead. Without the API, or with reduced motion, the router swaps
+   at once and only .page-enter's entrance plays. */
+@keyframes vt-in {
+  from {
+    opacity: 0;
   }
+}
+::view-transition-old(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+::view-transition-new(root) {
+  animation: vt-in var(--dur-2) var(--ease-out) both;
+  mix-blend-mode: normal;
 }
 
 /* Reduced motion: transforms, draws and loops off. Loops end on their resting frame

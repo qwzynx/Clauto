@@ -1,7 +1,12 @@
 <script lang="ts">
+  import { tick } from 'svelte';
+  import { fly } from 'svelte/transition';
+  import { flip } from 'svelte/animate';
+  import { cubicOut } from 'svelte/easing';
   import type { Effort, Rung } from '../../../../shared/types.ts';
   import Icon from '../Icon.svelte';
   import { tooltip } from '../../lib/tooltip.ts';
+  import { dur, fadeDur } from '../../lib/motion.svelte.ts';
 
   // The models the dial chooses from, cheapest first. Rows: model (with suggestions), effort, move, remove.
   let { ladder = $bindable(), models = [] }: { ladder: Rung[]; models?: string[] } = $props();
@@ -9,17 +14,28 @@
   const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
   const suggestions = $derived([...new Set([...ladder.map((r) => r.model), ...models])]);
 
+  // Rungs slide into their new places when moved and grow in or out when added or removed. When the whole list is
+  // swapped at once (Discard puts back the saved one), nothing should animate: `still` holds the transitions at 0.
+  let still = $state(true);
+  async function act(fn: () => void) {
+    still = false;
+    fn();
+    await tick();
+    still = true;
+  }
+  const fx = () => ({ duration: still ? 0 : fadeDur(180) });
+
   function move(i: number, d: number) {
     const j = i + d;
     if (j < 0 || j >= ladder.length) return;
-    [ladder[i], ladder[j]] = [ladder[j], ladder[i]];
+    void act(() => ([ladder[i], ladder[j]] = [ladder[j], ladder[i]]));
   }
 </script>
 
 <div class="ladder">
   <ol>
-    {#each ladder as r, i}
-      <li class="rung">
+    {#each ladder as r, i (r)}
+      <li class="rung" animate:flip={{ duration: dur(220) }} in:fly={{ y: -8, duration: still ? 0 : dur(200), easing: cubicOut, opacity: 0 }} out:fly={{ y: -8, ...fx(), opacity: 0 }}>
         <span class="n tabular" aria-hidden="true">{i + 1}</span>
         <input class="input input-mono model" list="ladder-models" bind:value={r.model} aria-label="Model for step {i + 1}" spellcheck="false" />
         <select class="input effort" bind:value={r.effort} aria-label="Effort for step {i + 1}">
@@ -28,13 +44,13 @@
         <span class="acts">
           <button type="button" class="btn btn-ghost btn-icon btn-sm" onclick={() => move(i, -1)} disabled={i === 0} aria-label="Move step {i + 1} up" use:tooltip={'Move up'}><Icon name="arrow-up" size={16} /></button>
           <button type="button" class="btn btn-ghost btn-icon btn-sm" onclick={() => move(i, 1)} disabled={i === ladder.length - 1} aria-label="Move step {i + 1} down" use:tooltip={'Move down'}><Icon name="arrow-down" size={16} /></button>
-          <button type="button" class="btn btn-ghost btn-icon btn-sm" onclick={() => ladder.splice(i, 1)} disabled={ladder.length <= 1} aria-label="Remove step {i + 1}" use:tooltip={'Remove'}><Icon name="close" size={16} /></button>
+          <button type="button" class="btn btn-ghost btn-icon btn-sm" onclick={() => void act(() => ladder.splice(i, 1))} disabled={ladder.length <= 1} aria-label="Remove step {i + 1}" use:tooltip={'Remove'}><Icon name="close" size={16} /></button>
         </span>
       </li>
     {/each}
   </ol>
   <datalist id="ladder-models">{#each suggestions as m}<option value={m}></option>{/each}</datalist>
-  <button type="button" class="btn btn-ghost btn-sm add" onclick={() => ladder.push({ ...(ladder.at(-1) as Rung) })}><Icon name="plus" size={16} />Add step</button>
+  <button type="button" class="btn btn-ghost btn-sm add" onclick={() => void act(() => ladder.push({ ...(ladder.at(-1) as Rung) }))}><Icon name="plus" size={16} />Add step</button>
 </div>
 
 <style>

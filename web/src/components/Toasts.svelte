@@ -1,5 +1,6 @@
 <script lang="ts">
   import { fly, scale } from 'svelte/transition';
+  import { flip } from 'svelte/animate';
   import { cubicOut } from 'svelte/easing';
   import { app, dismiss, pauseToast, resumeToast, type Toast } from '../lib/store.svelte.ts';
   import { dur, motion } from '../lib/motion.svelte.ts';
@@ -7,9 +8,9 @@
   import Icon from './Icon.svelte';
 
   // Newest on top, at most 3. Bottom-right on desktop, full width above the tab bar on phones.
-  // Lifetime 5s (errors 9s; Settings › Accessibility can stretch it or keep toasts until closed), held while hovered or
-  // focused; toasts never take focus. Each toast is its own live region (status = polite, alert = assertive) and the
-  // stack around them is not one, so nothing is announced twice.
+  // Lifetime 5s (errors 9s, toasts with a button 8s; Settings › Accessibility can stretch it or keep toasts until closed),
+  // held while hovered or focused; toasts never take focus on their own. Each toast is its own live region
+  // (status = polite, alert = assertive) and the stack around them is not one, so nothing is announced twice.
   const icon = { info: 'circle-check', warn: 'alert', error: 'circle-x' } as const;
   const shown = $derived(app.toasts.slice(-3).reverse());
   let copied = $state<number | null>(null);
@@ -24,15 +25,15 @@
     }
   }
 
-  // Other fixed bars (the Projects undo bar) sit above the stack: publish its height.
-  let stackH = $state(0);
-  $effect(() => {
-    document.documentElement.style.setProperty('--toasts-h', stackH ? `${stackH + 8}px` : '0px');
-    return () => document.documentElement.style.removeProperty('--toasts-h');
-  });
+  // The toast's own button ("Undo"): it closes the toast first, so a second press can't run it twice.
+  function act(t: Toast) {
+    const run = t.action?.run;
+    dismiss(t.id);
+    void run?.();
+  }
 </script>
 
-<div class="toasts" bind:offsetHeight={stackH}>
+<div class="toasts">
   {#each shown as t (t.id)}
     <div
       class="toast toast-{t.level}"
@@ -42,6 +43,7 @@
       onpointerleave={() => resumeToast(t.id)}
       onfocusin={() => pauseToast(t.id)}
       onfocusout={() => resumeToast(t.id)}
+      animate:flip={{ duration: dur(220) }}
       in:fly={{ y: 12, duration: dur(220), easing: cubicOut }}
       out:scale={{ start: 0.98, duration: dur(160), opacity: 0 }}
     >
@@ -49,9 +51,10 @@
       <div class="tbody">
         <div class="ttitle">{t.title}</div>
         {#if t.body}<div class="ttext">{t.body}</div>{/if}
-        {#if t.level === 'error'}
+        {#if t.action || t.level === 'error'}
           <div class="tactions">
-            <button type="button" class="tact" onclick={() => copy(t)}>{copied === t.id ? 'Copied' : 'Copy'}</button>
+            {#if t.action}<button type="button" class="btn btn-secondary btn-sm" onclick={() => act(t)}>{t.action.label}</button>{/if}
+            {#if t.level === 'error'}<button type="button" class="tact" onclick={() => copy(t)}>{copied === t.id ? 'Copied' : 'Copy'}</button>{/if}
           </div>
         {/if}
       </div>
@@ -126,8 +129,10 @@
   }
   .tactions {
     display: flex;
-    gap: 12px;
-    margin-top: 6px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    margin-top: 8px;
   }
   .tact {
     font-size: calc(13px * var(--fs, 1));

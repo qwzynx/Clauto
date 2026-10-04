@@ -15,9 +15,9 @@
   import Panel from '../ui/Panel.svelte';
   import StatusSurface from './StatusSurface.svelte';
   import { app, ui, toggleSidebar } from '../lib/store.svelte.ts';
-  import { route, go } from '../lib/router.svelte.ts';
+  import { route, routeKey, go } from '../lib/router.svelte.ts';
   import { media } from '../lib/media.svelte.ts';
-  import { dur } from '../lib/motion.svelte.ts';
+  import { dur, fadeDur } from '../lib/motion.svelte.ts';
   import { shortcut } from '../lib/shortcuts.svelte.ts';
   import { pct } from '../lib/format.ts';
   import { newPrompt, shell } from '../lib/commands.svelte.ts';
@@ -35,7 +35,7 @@
   const page = $derived(route.parts[0] ?? '');
   const wide = $derived(page === '' || page === '_kit');
   // Remount (and replay the page entrance) when the page changes; Settings keeps its state across sections.
-  const routeKey = $derived(page === 'settings' ? 'settings' : `${page}/${route.parts[1] ?? ''}`);
+  const pageKey = $derived(routeKey(route.parts));
   const skeleton = $derived(
     page === '' ? 'dashboard' : page === 'runs' && route.parts[1] ? 'run' : page === 'projects' && route.parts[1] ? 'project' : page,
   );
@@ -45,7 +45,7 @@
   let firstRoute = true;
   let announce = $state('');
   $effect(() => {
-    void routeKey;
+    void pageKey;
     if (firstRoute) {
       firstRoute = false;
       return;
@@ -150,24 +150,29 @@
     <TopBar bind:statusEl />
     <OfflineBanner />
     <main id="main-content" bind:this={main} tabindex="-1" class="main" aria-label="Page content">
-      {#if !app.state}
-        <div class="page-wide"><RouteSkeleton route={skeleton} /></div>
-      {:else}
-        {#key routeKey}
-          <div class="page-enter {wide ? 'page-wide' : 'page'}">
-            <svelte:boundary onerror={(e) => console.error(e)}>
-              {@render children()}
-              {#snippet failed(error, reset)}
-                <Panel>
-                  <ErrorState title="This page hit a problem" description={error instanceof Error ? error.message : String(error)} onretry={reset}>
-                    {#snippet action()}<button type="button" class="btn btn-sm" onclick={() => location.reload()}>Reload the page</button>{/snippet}
-                  </ErrorState>
-                </Panel>
-              {/snippet}
-            </svelte:boundary>
+      <!-- The loading skeleton and the first real page share one grid cell, so the skeleton fades out as the page fades in. -->
+      <div class="swap">
+        {#if !app.state}
+          <div class="swap-item" out:fade={{ duration: fadeDur(140) }}><div class="page-wide"><RouteSkeleton route={skeleton} /></div></div>
+        {:else}
+          <div class="swap-item" in:fade={{ duration: fadeDur(200) }}>
+            {#key pageKey}
+              <div class="page-enter {wide ? 'page-wide' : 'page'}">
+                <svelte:boundary onerror={(e) => console.error(e)}>
+                  {@render children()}
+                  {#snippet failed(error, reset)}
+                    <Panel>
+                      <ErrorState title="This page hit a problem" description={error instanceof Error ? error.message : String(error)} onretry={reset}>
+                        {#snippet action()}<button type="button" class="btn btn-sm" onclick={() => location.reload()}>Reload the page</button>{/snippet}
+                      </ErrorState>
+                    </Panel>
+                  {/snippet}
+                </svelte:boundary>
+              </div>
+            {/key}
           </div>
-        {/key}
-      {/if}
+        {/if}
+      </div>
     </main>
   </div>
 
@@ -239,6 +244,13 @@
   .main {
     padding: 20px var(--gutter) 64px;
     outline: none;
+  }
+  .swap {
+    display: grid;
+  }
+  .swap-item {
+    grid-area: 1 / 1;
+    min-width: 0;
   }
   .phone .main {
     padding-top: 12px;

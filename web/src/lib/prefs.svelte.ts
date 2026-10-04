@@ -14,6 +14,8 @@ export const PREF = {
   usageKind: 'clauto.ui.usageKind',
   chartTables: 'clauto.ui.chartTables',
   manual: 'clauto.ui.manual',
+  /** The dashboard's "Getting started" checklist: { dismissed?, started? } (started: autopilot has been on at least once). */
+  gettingStarted: 'clauto.ui.gettingStarted',
   seenEvent: 'clauto.ui.seenEvent',
   provider: 'clauto.provider',
   chartProvider: 'clauto.chart-provider',

@@ -23,5 +23,14 @@ export function fadeDur(ms: number): number {
   return motion.reduced ? Math.min(ms, 150) : ms;
 }
 
+const introduced = new Set<string>();
+/** True the first time `key` is asked for in this session, false after: the `.rise` entrance is for a page's first
+ *  paint, so call this once while the component is created, not from anything that re-runs on updates. */
+export function firstPaint(key: string): boolean {
+  if (introduced.has(key)) return false;
+  introduced.add(key);
+  return true;
+}
+
 /** Motion tokens in ms, for JS (mirror of styles/motion.css). */
 export const DUR = { d1: 80, d2: 140, d3: 220, d4: 320, data: 700, draw: 900, wash: 1600 } as const;

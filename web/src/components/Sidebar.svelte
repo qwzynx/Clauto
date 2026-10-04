@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { fade } from 'svelte/transition';
+  import { flip } from 'svelte/animate';
   import Icon from './Icon.svelte';
   import Segmented from './Segmented.svelte';
   import BrandMark from '../ui/BrandMark.svelte';
@@ -10,6 +12,7 @@
   import { hasUnseenEvents } from '../shell/seen.svelte.ts';
   import { app, ui } from '../lib/store.svelte.ts';
   import { route } from '../lib/router.svelte.ts';
+  import { dur, fadeDur } from '../lib/motion.svelte.ts';
   import { tooltip } from '../lib/tooltip.ts';
   import { newPrompt } from '../lib/commands.svelte.ts';
   import { setTheme, theme as themeStore } from '../lib/prefs.svelte.ts';
@@ -93,6 +96,9 @@
       <button class="railbtn" type="button" onclick={() => (ui.shortcutsOpen = true)} aria-label="Keyboard shortcuts" use:tooltip={{ text: 'Keyboard shortcuts', placement: 'right' }}>
         <Icon name="keyboard" size={18} />
       </button>
+      <a class="railbtn" href="#/privacy" aria-label="Privacy policy. Data stays on this machine" aria-current={route.parts[0] === 'privacy' ? 'page' : undefined} use:tooltip={{ text: 'Privacy · data stays on this machine', placement: 'right' }}>
+        <Icon name="shield" size={18} />
+      </a>
     </div>
   </nav>
 {:else}
@@ -138,7 +144,7 @@
       {#each app.state?.projects ?? [] as p, i (p.id)}
         {@const blocked = blockedFor(p.id)}
         {@const rdy = readyFor(p.id)}
-        <li>
+        <li animate:flip={{ duration: dur(240) }} in:fade={{ duration: fadeDur(180) }} out:fade={{ duration: fadeDur(120) }}>
           <a href="#/projects/{p.id}" class="prow" class:current={projectId === p.id} class:off={!p.enabled} aria-current={projectId === p.id ? 'page' : undefined}>
             <span class="pn tabular">{i + 1}</span>
             <span class="pname">{p.name}</span>
@@ -164,7 +170,7 @@
           <Icon name="keyboard" size={16} />
         </button>
       </div>
-      <p class="ver">v{app.state?.version ?? ''} · Data stays on this machine</p>
+      <p class="ver">v{app.state?.version ?? ''} · <a href="#/privacy" aria-current={route.parts[0] === 'privacy' ? 'page' : undefined}>Data stays on this machine</a></p>
       <div class="foot-ctl">
         <Segmented options={THEMES} value={theme} label="Theme" size="sm" onchange={setTheme} />
       </div>
@@ -421,6 +427,17 @@
     line-height: calc(16px * var(--fs, 1));
     color: var(--ink-3);
   }
+  /* A link inside a line of small text: underlined, so it is not told apart by color alone. */
+  .ver a {
+    border-radius: 3px;
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 2px;
+  }
+  .ver a:hover,
+  .ver a[aria-current='page'] {
+    color: var(--ink-1);
+  }
   .foot-ctl :global(.seg) {
     width: 100%;
   }
@@ -529,6 +546,12 @@
     .railbtn {
       width: 44px;
       min-height: 44px;
+    }
+    /* A bigger hit area for the inline link, without moving the line. */
+    .ver a {
+      display: inline-block;
+      padding-block: 14px;
+      margin-block: -14px;
     }
   }
 </style>

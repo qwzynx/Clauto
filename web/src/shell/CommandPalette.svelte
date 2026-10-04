@@ -3,6 +3,7 @@
   import Icon from '../components/Icon.svelte';
   import Keys from './Keys.svelte';
   import { ui } from '../lib/store.svelte.ts';
+  import { DUR, dur } from '../lib/motion.svelte.ts';
   import { buildCommands, filterCommands, type Command } from '../lib/commands.svelte.ts';
 
   // ⌘K: a native <dialog> (focus trap, Esc, focus restore) with a combobox input and a listbox of commands.
@@ -23,6 +24,10 @@
     active = 0;
   });
 
+  // Closing plays its exit (the `closing` class) and only then closes the <dialog>, so every way out (Esc, the scrim, ⌘K
+  // again, picking a command) fades the same way. With reduced motion dur() is 0 and it closes at once.
+  let closeTimer: ReturnType<typeof setTimeout> | undefined;
+  let chosen: Command | null = null;
   $effect(() => {
     if (!dlg) return;
     if (ui.paletteOpen && !dlg.open) {
@@ -32,24 +37,39 @@
       rendered = true;
       dlg.showModal();
       tick().then(() => input?.focus());
+    } else if (ui.paletteOpen && closing) {
+      // Asked to open again while it was still leaving: stay.
+      clearTimeout(closeTimer);
+      closing = false;
     } else if (!ui.paletteOpen && dlg.open && !closing) {
-      dlg.close();
+      closing = true;
+      closeTimer = setTimeout(() => dlg?.open && dlg.close(), dur(DUR.d2));
     }
   });
+  $effect(() => () => clearTimeout(closeTimer));
 
   function onNativeClose() {
+    clearTimeout(closeTimer);
+    closing = false;
     ui.paletteOpen = false;
     rendered = false;
     if (returnTo?.isConnected && (document.activeElement === document.body || !document.activeElement)) returnTo.focus({ preventScroll: true });
     returnTo = null;
+    // The chosen command runs once the dialog has handed focus back (it may move focus itself).
+    const run = chosen;
+    chosen = null;
+    if (run) setTimeout(() => run.run(), 0);
   }
 
   function choose(c: Command | undefined) {
     if (!c) return;
+    chosen = c;
     ui.paletteOpen = false;
-    dlg?.close();
-    // Let the dialog hand focus back first; the command may move focus itself.
-    setTimeout(() => c.run(), 0);
+  }
+  // Esc would close the dialog on the spot; route it through the exit instead.
+  function onCancel(e: Event) {
+    e.preventDefault();
+    ui.paletteOpen = false;
   }
 
   function key(e: KeyboardEvent) {
@@ -74,11 +94,11 @@
   });
 
   function onClick(e: MouseEvent) {
-    if (e.target === dlg) dlg?.close();
+    if (e.target === dlg) ui.paletteOpen = false;
   }
 </script>
 
-<dialog bind:this={dlg} class="pal" aria-label="Command palette" onclose={onNativeClose} onclick={onClick}>
+<dialog bind:this={dlg} class="pal" class:closing aria-label="Command palette" onclose={onNativeClose} oncancel={onCancel} onclick={onClick}>
   {#if rendered}
     <div class="box">
       <div class="search">
@@ -151,9 +171,15 @@
   .pal[open] {
     animation: dialog-in var(--dur-3) var(--ease-out);
   }
+  .pal.closing {
+    animation: dialog-out var(--dur-2) var(--ease-in) forwards;
+  }
   .pal::backdrop {
     background: var(--scrim, rgb(20 20 18 / 0.4));
     animation: fade-in var(--dur-3) var(--ease-out);
+  }
+  .pal.closing::backdrop {
+    animation: fade-out var(--dur-2) var(--ease-in) forwards;
   }
   @media (min-width: 768px) {
     .pal::backdrop {

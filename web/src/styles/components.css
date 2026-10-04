@@ -170,12 +170,59 @@
     --tone: var(--critical);
     --tone-wash: var(--critical-wash);
   }
-  /* Legacy: clickable cards no longer lift; they only firm up the border. */
+  /* Legacy name for a clickable card; same recipe as .panel-link below. */
   .card-hover {
     transition: border-color var(--dur-2);
   }
   .card-hover:hover {
     border-color: var(--line-strong);
+  }
+
+  /* ---- Press and hover feedback: one recipe for everything that can be pressed ----
+     Pressed: the control dips a little (transform only, so nothing reflows). Small controls go to 97%; a big card to
+     98.5%, which moves its edges about as far. A clickable card also lifts on hover, with a pointer that can hover. */
+  .press {
+    transition: transform var(--dur-1) var(--ease-out);
+  }
+  .btn:active:not(:disabled):not([aria-disabled='true']),
+  button.chip:active:not(:disabled),
+  a.chip:active,
+  .press:active {
+    transform: scale(0.97);
+  }
+  a.panel,
+  button.panel,
+  .panel-link {
+    transition:
+      border-color var(--dur-2),
+      box-shadow var(--dur-2),
+      transform var(--dur-2) var(--ease-out);
+  }
+  a.panel,
+  button.panel {
+    display: block;
+    width: 100%;
+    color: inherit;
+    text-align: left;
+  }
+  a.panel:active,
+  button.panel:active,
+  .panel-link:active {
+    transform: scale(0.985);
+  }
+  @media (hover: hover) {
+    a.panel:hover,
+    button.panel:hover,
+    .panel-link:hover {
+      border-color: var(--line-strong);
+      box-shadow: var(--e2);
+      transform: translateY(-1px);
+    }
+    a.panel:active,
+    button.panel:active,
+    .panel-link:active {
+      transform: scale(0.985);
+    }
   }
   /* Legacy tinted icon tile (removed by the redesign; kept so old pages compile). */
   .badge-icon {
@@ -218,9 +265,6 @@
   }
   .btn:hover {
     background-color: color-mix(in srgb, var(--surface-1), var(--ink-1) 4%);
-  }
-  .btn:active:not(:disabled) {
-    transform: scale(0.97);
   }
   .btn:disabled,
   .btn[aria-disabled='true'] {
@@ -431,9 +475,6 @@
   a.chip:hover {
     border-color: var(--line-strong);
     color: var(--ink-1);
-  }
-  button.chip:active {
-    transform: scale(0.97);
   }
   .chip[aria-pressed='true'],
   .chip[aria-selected='true'],

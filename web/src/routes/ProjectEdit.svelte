@@ -3,6 +3,7 @@
   import type { BoardView, Effort, Project, ProjectConfig } from '../../../shared/types.ts';
   import { api } from '../lib/api.ts';
   import { app, toast } from '../lib/store.svelte.ts';
+  import { plural } from '../lib/format.ts';
   import { go, guardNavigation, route } from '../lib/router.svelte.ts';
   import Icon from '../components/Icon.svelte';
   import Toggle from '../components/Toggle.svelte';
@@ -55,6 +56,9 @@
   let branches = $state<string[]>([]);
   let confirmDelete = $state(false);
   let removing = $state(false);
+  // "Also delete its runs, tasks and history": off unless chosen.
+  let purge = $state(false);
+  let removeError = $state('');
   let reviewing = $state(false);
   let browsing = $state<'dir' | 'kanbanPath' | null>(null);
   let touched = $state<Record<string, boolean>>({});
@@ -224,13 +228,17 @@
 
   async function remove() {
     removing = true;
+    removeError = '';
     try {
-      await api.del(`/projects/${id}`);
-      toast('info', 'Project removed', form.name);
+      const r = await api.del<{ ok: boolean; purged: { runs: number; tasks: number; boardEvents: number } | null }>(`/projects/${id}${purge ? '?purge=1' : ''}`);
+      const p = r.purged;
+      // A purge can't be undone, and neither can a plain removal (the project is only a list entry here, its history stays), so there is no Undo.
+      toast('info', 'Project removed', p ? `${form.name}: ${plural(p.runs, 'run')}, ${plural(p.tasks, 'task')} and ${plural(p.boardEvents, 'card move')} deleted too.` : form.name);
       leaving = true;
       go('/projects');
     } catch (e) {
-      toast('error', 'Could not remove the project', (e as Error).message);
+      // 409: autopilot, a push or a prompt is working in this project right now. The server's text says what to do.
+      removeError = (e as Error).message;
       removing = false;
     }
   }
@@ -479,9 +487,18 @@
           <PanelHeader title="Danger zone" id="s-danger" eyebrow />
           {#if confirmDelete}
             <p class="confirm">Remove {form.name || 'this project'} from Clauto? Your repo and board aren't touched.</p>
+            <div class="purge">
+              <Toggle
+                bind:checked={purge}
+                label="Also delete this project's runs, tasks and history"
+                hint={purge ? "Its runs, autopilot tasks and board history are erased from Clauto. This can't be undone." : 'Off: they stay in your Runs and Board history.'}
+                disabled={removing}
+              />
+            </div>
+            {#if removeError}<p class="remove-err" role="alert"><Icon name="circle-x" size={16} /><span>{removeError}</span></p>{/if}
             <div class="confirm-acts">
-              <button type="button" class="btn btn-danger-solid" onclick={remove} disabled={removing} aria-busy={removing || undefined}>{#if removing}<Spinner size={16} />{/if}Remove</button>
-              <button type="button" class="btn btn-ghost" onclick={() => (confirmDelete = false)} disabled={removing}>Cancel</button>
+              <button type="button" class="btn btn-danger-solid" onclick={remove} disabled={removing} aria-busy={removing || undefined}>{#if removing}<Spinner size={16} />{/if}{purge ? 'Remove and delete data' : 'Remove'}</button>
+              <button type="button" class="btn btn-ghost" onclick={() => ((confirmDelete = false), (purge = false), (removeError = ''))} disabled={removing}>Cancel</button>
             </div>
           {:else}
             <button type="button" class="btn btn-danger" onclick={() => (confirmDelete = true)}><Icon name="trash" size={16} />Remove project</button>
@@ -778,7 +795,30 @@
   }
   .confirm-acts {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     margin-top: 12px;
+  }
+  .purge {
+    margin-top: 8px;
+    padding-top: 4px;
+    border-top: 1px solid var(--line-subtle);
+  }
+  .remove-err {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 10px 12px;
+    border-radius: var(--r-md);
+    background: var(--critical-wash);
+    color: var(--critical-ink);
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
+    overflow-wrap: anywhere;
+  }
+  .remove-err :global(svg) {
+    flex-shrink: 0;
+    margin-top: 2px;
   }
 </style>

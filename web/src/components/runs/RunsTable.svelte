@@ -1,6 +1,9 @@
 <script lang="ts">
+  import { fade } from 'svelte/transition';
+  import { flip } from 'svelte/animate';
   import type { RunSummary } from '../../../../shared/types.ts';
   import { app } from '../../lib/store.svelte.ts';
+  import { dur, fadeDur } from '../../lib/motion.svelte.ts';
   import { ago, dateTime, duration, pct, range } from '../../lib/format.ts';
   import { go } from '../../lib/router.svelte.ts';
   import RunStatus from './RunStatus.svelte';
@@ -8,7 +11,8 @@
   import { liveLine } from './liveLine.ts';
 
   // Desktop (≥1024): one table. The whole row opens the run; the prompt cell holds the real link.
-  let { runs }: { runs: RunSummary[] } = $props();
+  // `still`: the whole list is being swapped (a filter, a longer page): its rows don't animate one by one.
+  let { runs, still = false }: { runs: RunSummary[]; still?: boolean } = $props();
 </script>
 
 <table class="table runs">
@@ -29,7 +33,12 @@
       {@const fit = fitOf(r)}
       {@const running = r.status === 'running'}
       {@const tail = running ? liveLine(r.id) : ''}
-      <tr onclick={(e) => !(e.target as HTMLElement).closest('a') && go(`/runs/${r.id}`)}>
+      <tr
+        onclick={(e) => !(e.target as HTMLElement).closest('a') && go(`/runs/${r.id}`)}
+        animate:flip={{ duration: still ? 0 : dur(240) }}
+        in:fade={{ duration: still ? 0 : fadeDur(200) }}
+        out:fade={{ duration: still ? 0 : fadeDur(140) }}
+      >
         <td class="c-status"><RunStatus status={r.status} /></td>
         <td class="c-prompt">
           <a class="link-row" href="#/runs/{r.id}" title={firstLine(r.prompt)}>{firstLine(r.prompt)}</a>

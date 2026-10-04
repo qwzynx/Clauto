@@ -44,6 +44,8 @@ export const SETTINGS_SECTIONS: [string, string][] = [
   ['service', 'Running 24/7'],
   ['appearance', 'Appearance'],
   ['accessibility', 'Accessibility'],
+  ['privacy', 'Privacy & data'],
+  ['about', 'About'],
 ];
 
 /** Go to the dashboard and focus the composer (the `/` key, the New prompt buttons). */
@@ -140,6 +142,7 @@ export function buildCommands(query: string): Command[] {
 
   // Help
   add({ id: 'help:keys', title: 'Keyboard shortcuts', group: 'Help', icon: 'keyboard', keys: '?', keywords: 'help hotkeys', run: () => (ui.shortcutsOpen = true) });
+  add({ id: 'help:privacy', title: 'Privacy policy', group: 'Help', icon: 'shield', keywords: 'data policy telemetry gdpr legal', run: () => go('/privacy') });
   return out;
 }
 

@@ -1,4 +1,8 @@
 <script lang="ts">
+  import { scale } from 'svelte/transition';
+  import { flip } from 'svelte/animate';
+  import { cubicOut } from 'svelte/easing';
+  import { dur } from '../lib/motion.svelte.ts';
   import Icon from './Icon.svelte';
 
   // Rule list editor: locked defaults (always on), removable custom rules, a text box that adds on
@@ -40,7 +44,7 @@
   {/if}
   <ul class="pills" aria-label="Custom rules">
     {#each value as v (v)}
-      <li class="pill">
+      <li class="pill" animate:flip={{ duration: dur(200) }} in:scale={{ start: 0.85, duration: dur(160), easing: cubicOut }} out:scale={{ start: 0.85, duration: dur(120) }}>
         <span class="txt">{v}</span>
         <button type="button" class="x" onclick={() => (value = value.filter((x) => x !== v))} aria-label="Remove {v}"><Icon name="close" size={12} /></button>
       </li>

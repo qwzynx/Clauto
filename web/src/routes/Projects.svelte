@@ -1,14 +1,16 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import { fade } from 'svelte/transition';
+  import { flip } from 'svelte/animate';
   import type { Project } from '../../../shared/types.ts';
   import { api } from '../lib/api.ts';
   import { app, toast } from '../lib/store.svelte.ts';
   import { setProjectEnabled } from '../lib/actions.ts';
   import { media } from '../lib/media.svelte.ts';
+  import { dur, fadeDur, firstPaint } from '../lib/motion.svelte.ts';
   import Icon from '../components/Icon.svelte';
   import ShipDialog from '../components/ShipDialog.svelte';
   import ProjectRow from '../components/projects/ProjectRow.svelte';
-  import UndoBar from '../components/projects/UndoBar.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
   import Panel from '../ui/Panel.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
@@ -50,8 +52,9 @@
 
   let reviewing = $state<Project | null>(null);
   let announce = $state('');
-  let undo = $state<{ p: Project; on: boolean } | null>(null);
   let rev = $state<Record<number, number>>({});
+  // The entrance belongs to the first visit; later list changes (a project added or removed) just flip into place.
+  const rise = firstPaint('projects') ? 'rise' : '';
 
   const board = (id: number) => app.state?.boards.find((b) => b.projectId === id);
 
@@ -105,18 +108,20 @@
     return dragIndex > i ? 'above' : 'below';
   };
 
+  // Each switch is remounted (via rev) when its state has to be put back to what the server has.
+  const resync = (id: number) => (rev[id] = (rev[id] ?? 0) + 1);
   async function toggle(p: Project, on: boolean) {
     const ok = await setProjectEnabled(p, on);
-    if (ok) undo = { p, on };
-    else rev[p.id] = (rev[p.id] ?? 0) + 1; // snap the switch back
-  }
-  async function undoToggle() {
-    if (!undo) return;
-    const { p, on } = undo;
-    undo = null;
-    const ok = await setProjectEnabled(p, !on);
-    rev[p.id] = (rev[p.id] ?? 0) + 1;
-    if (!ok) return;
+    if (!ok) return resync(p.id); // snap the switch back
+    toast('info', `${p.name} ${on ? 'enabled' : 'paused'}`, '', {
+      action: {
+        label: 'Undo',
+        run: async () => {
+          await setProjectEnabled(p, !on);
+          resync(p.id);
+        },
+      },
+    });
   }
 </script>
 
@@ -135,16 +140,18 @@
     </EmptyState>
   </Panel>
 {:else}
-  <Panel padding="none" label="Projects" class="rise">
+  <Panel padding="none" label="Projects" class={rise}>
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <ol class="plist" aria-label="Projects in priority order" ondragover={(e) => e.preventDefault()}>
       {#each list as p, i (p.id)}
-        {#key rev[p.id] ?? 0}
+        <!-- The <li> is what moves (flip) and what the drag handlers listen on; the row inside is the content. -->
+        <li class="pitem" animate:flip={{ duration: dur(240) }} in:fade={{ duration: fadeDur(180) }} out:fade={{ duration: fadeDur(120) }}>
           <ProjectRow
             {p}
             index={i}
             count={list.length}
             board={board(p.id)}
+            sync={rev[p.id] ?? 0}
             drag={dropMark(i)}
             draggable={armed === i}
             onmove={(d) => moveBy(i, d)}
@@ -159,7 +166,7 @@
             ondragenter={() => dragIndex !== null && (overIndex = i)}
             ondragend={drop}
           />
-        {/key}
+        </li>
       {/each}
     </ol>
   </Panel>
@@ -167,14 +174,16 @@
 
 <p class="sr-only" role="status" aria-live="polite">{announce}</p>
 
-{#if undo}
-  <UndoBar message="{undo.p.name} {undo.on ? 'enabled' : 'paused'}" onundo={undoToggle} onclose={() => (undo = null)} />
-{/if}
-
 {#if reviewing}<ShipDialog project={reviewing} onclose={() => (reviewing = null)} />{/if}
 
 <style>
   .plist {
+    display: block;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .pitem {
     display: block;
   }
 </style>

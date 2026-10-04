@@ -3,10 +3,13 @@
   import { cubicOut } from 'svelte/easing';
   import { dur } from '../lib/motion.svelte.ts';
   import { shortcut } from '../lib/shortcuts.svelte.ts';
+  import Icon from '../components/Icon.svelte';
   import Spinner from './Spinner.svelte';
   import Kbd from './Kbd.svelte';
 
   // Sticky "Unsaved changes" bar for forms. ⌘/Ctrl+S saves while it is visible.
+  //   blocked: why the form can't be saved yet (a field is invalid). Save is off; `onfix` offers to jump to the field.
+  //   error:   why the last save failed (the server said no). Save stays on, to try again.
   let {
     visible,
     count = undefined,
@@ -15,6 +18,9 @@
     ondiscard,
     saveLabel = 'Save',
     message = 'Unsaved changes',
+    blocked = '',
+    error = '',
+    onfix = undefined,
   }: {
     visible: boolean;
     count?: number;
@@ -23,11 +29,14 @@
     ondiscard: () => void;
     saveLabel?: string;
     message?: string;
+    blocked?: string;
+    error?: string;
+    onfix?: () => void;
   } = $props();
 
   $effect(() => {
     if (!visible) return;
-    return shortcut({ keys: 'mod+s', allowInInput: true, label: 'Save changes', group: 'Forms', run: () => !saving && onsave() });
+    return shortcut({ keys: 'mod+s', allowInInput: true, label: 'Save changes', group: 'Forms', run: () => !saving && !blocked && onsave() });
   });
 </script>
 
@@ -39,11 +48,18 @@
       </span>
       <div class="sb-actions">
         <button type="button" class="btn btn-ghost" onclick={ondiscard} disabled={saving}>Discard</button>
-        <button type="button" class="btn btn-primary" onclick={onsave} disabled={saving} aria-busy={saving || undefined}>
+        <button type="button" class="btn btn-primary" onclick={onsave} disabled={saving || !!blocked} aria-busy={saving || undefined}>
           {#if saving}<Spinner size={16} />{/if}{saveLabel}
           <Kbd keys={['mod', 's']} />
         </button>
       </div>
+      {#if blocked || error}
+        <p class="sb-note" role={error ? 'alert' : 'status'}>
+          <Icon name="alert" size={15} />
+          <span>{error ? `Could not save: ${error}` : blocked}</span>
+          {#if !error && onfix}<button type="button" class="btn btn-ghost btn-sm" onclick={onfix}>Show me</button>{/if}
+        </p>
+      {/if}
     </div>
   </div>
 {/if}
@@ -85,5 +101,26 @@
     display: flex;
     gap: 8px;
     margin-left: auto;
+  }
+  .sb-note {
+    display: flex;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    margin: 0;
+    padding-top: 8px;
+    border-top: 1px solid var(--line-subtle);
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
+    color: var(--critical-ink);
+    overflow-wrap: anywhere;
+  }
+  .sb-note > span {
+    flex: 1 1 12rem;
+    min-width: 0;
+  }
+  .sb-note :global(svg) {
+    flex-shrink: 0;
   }
 </style>

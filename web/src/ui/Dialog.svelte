@@ -62,6 +62,7 @@
   // aria-labelledby needs its heading to exist.
   async function show() {
     returnTo = document.activeElement as HTMLElement | null;
+    dragY = 0;
     rendered = true;
     await tick();
     if (!open || dlg.open) {
@@ -120,6 +121,41 @@
   $effect(() => () => {
     if (timer) clearTimeout(timer);
   });
+
+  // ---- bottom sheet: drag the handle or the header down to dismiss -----------------------------
+  // Past a distance (or a quick flick) the sheet closes from where it is; short of that it springs back.
+  // Direct manipulation, so it follows the finger even with reduced motion; only the spring-back is animated.
+  const DISMISS_PX = 96;
+  let dragY = $state(0);
+  let dragging = $state(false);
+  let dragH = $state(1);
+  let dragFrom: { id: number; y: number; t: number } | null = null;
+
+  function dragStart(e: PointerEvent) {
+    if (!asSheet || !dismissible || closing || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    const t = e.target as HTMLElement;
+    // Only the handle and the header's empty space grab the sheet; its buttons keep being buttons.
+    if (!t.closest('.grab, .dlg-head') || t.closest('button, a, input, select, textarea, summary, [role="button"]')) return;
+    dragFrom = { id: e.pointerId, y: e.clientY, t: e.timeStamp };
+    dragH = dlg.offsetHeight || 1;
+    dragging = true;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+  function dragMove(e: PointerEvent) {
+    if (!dragFrom || e.pointerId !== dragFrom.id) return;
+    // Down only; pulling up meets a little resistance instead of lifting the sheet off the bottom edge.
+    const dy = e.clientY - dragFrom.y;
+    dragY = dy > 0 ? dy : dy / 6;
+  }
+  function dragEnd(e: PointerEvent) {
+    if (!dragFrom || e.pointerId !== dragFrom.id) return;
+    const dy = dragY;
+    const speed = dy / Math.max(1, e.timeStamp - dragFrom.t); // px per ms
+    dragFrom = null;
+    dragging = false;
+    if (e.type !== 'pointercancel' && (dy > DISMISS_PX || (dy > 36 && speed > 0.6))) open = false;
+    else dragY = 0;
+  }
 </script>
 
 <dialog
@@ -128,6 +164,8 @@
   class:sheet={asSheet}
   class:full={asSheet && full}
   class:closing
+  class:dragging
+  style={dragY ? `transform: translateY(${dragY}px); --drag-p: ${Math.min(1, Math.max(0, dragY) / dragH)}` : undefined}
   aria-labelledby="{uid}-title"
   aria-describedby={description ? `${uid}-desc` : undefined}
   onclose={onNativeClose}
@@ -137,8 +175,9 @@
   onclick={onClick}
 >
   {#if rendered}
-    <div class="dlg-box" tabindex="-1">
-      {#if asSheet}<span class="handle" aria-hidden="true"></span>{/if}
+    <!-- The pointer handlers are an extra way to dismiss a sheet (drag it down); ✕ and Esc are the accessible ones. -->
+    <div class="dlg-box" tabindex="-1" role="presentation" onpointerdown={dragStart} onpointermove={dragMove} onpointerup={dragEnd} onpointercancel={dragEnd}>
+      {#if asSheet}<div class="grab" aria-hidden="true"><span class="handle"></span></div>{/if}
       <header class="dlg-head">
         <div class="dlg-titles">
           <h2 id="{uid}-title" class="dlg-title">{title}</h2>
@@ -272,17 +311,50 @@
     max-height: 100dvh;
     border-radius: 0;
   }
+  /* The grab zone around the handle: a roomier target than the 4px bar itself. touch-action keeps the finger from scrolling the page. */
+  .grab {
+    display: flex;
+    justify-content: center;
+    padding: 8px 0 2px;
+    flex-shrink: 0;
+    cursor: grab;
+    touch-action: none;
+  }
   .handle {
-    align-self: center;
     width: 36px;
     height: 4px;
-    margin-top: 8px;
     border-radius: 999px;
     background: var(--line-strong);
-    flex-shrink: 0;
+    transition: background-color var(--dur-2);
+  }
+  .grab:hover .handle,
+  .dlg.dragging .handle {
+    background: var(--ink-3);
+  }
+  .dlg.dragging,
+  .dlg.dragging .grab {
+    cursor: grabbing;
+  }
+  /* Letting go short of the threshold: the sheet springs back. While the finger is down it follows it with no easing. */
+  .dlg.sheet {
+    transition: transform var(--dur-4) var(--ease-spring);
+  }
+  .dlg.sheet.dragging {
+    transition: none;
+  }
+  /* The scrim thins out as the sheet is pulled away. */
+  .dlg.sheet::backdrop {
+    opacity: calc(1 - var(--drag-p, 0) * 0.8);
   }
   .sheet .dlg-head {
-    padding: 10px 12px 10px 16px;
+    padding: 4px 12px 10px 16px;
+    touch-action: none;
+  }
+  @media (pointer: coarse) {
+    .grab {
+      padding-top: 12px;
+      padding-bottom: 6px;
+    }
   }
   .sheet .dlg-body {
     padding: 0 16px 16px;

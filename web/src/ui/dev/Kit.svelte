@@ -474,6 +474,7 @@
         <button class="btn btn-ghost" onclick={() => toast('info', 'Autopilot started', 'Taking the top card of This week when the budget allows.')}>Info toast</button>
         <button class="btn btn-ghost" onclick={() => toast('warn', 'Weekly cap reached', 'Autopilot waits for the reset.')}>Warn toast</button>
         <button class="btn btn-ghost" onclick={() => toast('error', 'Could not push', 'remote: Permission to repo denied to clauto-bot.')}>Error toast</button>
+        <button class="btn btn-ghost" onclick={() => toast('info', 'Demo app paused', '', { action: { label: 'Undo', run: () => void toast('info', 'Undone') } })}>Toast with action</button>
         <button class="btn btn-ghost" onclick={() => (dirty = true)}>Show SaveBar</button>
       </div>
       <SaveBar visible={dirty} count={2} {saving} onsave={save} ondiscard={() => (dirty = false)} />

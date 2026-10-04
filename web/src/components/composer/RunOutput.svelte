@@ -26,7 +26,7 @@
   const result = $derived(done?.resultText && !logs.some((l) => l.kind === 'text') ? done.resultText : null);
 </script>
 
-<section class="ro rise" aria-label="Run #{runId} output">
+<section class="ro appear" aria-label="Run #{runId} output">
   <header class="rh">
     <StatusDot {tone} size="md" />
     <span class="rid">Run #{runId}</span>

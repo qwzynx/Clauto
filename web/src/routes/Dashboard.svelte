@@ -22,9 +22,8 @@
 </script>
 
 <div class="dash">
-  {#if s.projects.length === 0}
-    <OnboardingCallout class="full {rise}" style={i(0)} />
-  {/if}
+  <!-- The first-run checklist: it decides for itself whether to show (until dismissed or every step is done). -->
+  <OnboardingCallout {s} class="full {rise}" style={i(0)} />
   <NowPanel {s} class="full {rise}" style={i(1)} />
   <Composer {s} class="prompt {rise}" style={i(2)} />
   <ActivityPanel {s} class="activity {rise}" style={i(3)} />

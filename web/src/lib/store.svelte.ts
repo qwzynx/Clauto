@@ -2,11 +2,18 @@ import type { AppState, BoardEvent, Preview, PushEvent, RunSummary, ShipJob } fr
 import { PREF, onClearPrefs, readPref, writePref } from './prefs.svelte.ts';
 import { a11y } from './a11y.svelte.ts';
 
+/** One button on a toast ("Undo"). The toast closes once it has run. */
+export interface ToastAction {
+  label: string;
+  run: () => void | Promise<void>;
+}
+
 export interface Toast {
   id: number;
   level: 'info' | 'warn' | 'error';
   title: string;
   body: string;
+  action?: ToastAction;
   /** Total lifetime in ms (5s, errors 9s; longer or 0 = until closed, per Settings › Accessibility). */
   ttl: number;
   /** True while the pointer or focus is on it: the lifetime is on hold. */
@@ -93,12 +100,13 @@ onClearPrefs(() => (ui.sidebar = true));
 let toastId = 0;
 const timers = new Map<number, { timer: ReturnType<typeof setTimeout> | null; remaining: number; startedAt: number }>();
 
-export function toast(level: Toast['level'], title: string, body = '') {
+export function toast(level: Toast['level'], title: string, body = '', opts: { action?: ToastAction } = {}) {
   const id = ++toastId;
   // Settings › Accessibility › Notifications: normal, 2.5x longer, or until closed (ttl 0: no timer at all).
-  const base = level === 'error' ? 9000 : 5000;
+  // A toast with a button stays a little longer: there is something to reach and decide.
+  const base = level === 'error' ? 9000 : opts.action ? 8000 : 5000;
   const ttl = a11y.notifyTime === 'sticky' ? 0 : a11y.notifyTime === 'long' ? base * 2.5 : base;
-  app.toasts.push({ id, level, title, body, ttl, paused: false });
+  app.toasts.push({ id, level, title, body, action: opts.action, ttl, paused: false });
   if (ttl) timers.set(id, { timer: setTimeout(() => dismiss(id), ttl), remaining: ttl, startedAt: Date.now() });
   return id;
 }

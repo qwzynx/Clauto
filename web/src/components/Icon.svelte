@@ -59,6 +59,14 @@
     pencil: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4',
     external: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
     minus: 'M5 12h14',
+    // privacy and about
+    shield: 'M12 3l7 3v5c0 4.6-2.9 8.4-7 10-4.1-1.6-7-5.4-7-10V6z',
+    'shield-check': 'M12 3l7 3v5c0 4.6-2.9 8.4-7 10-4.1-1.6-7-5.4-7-10V6zM9 12l2 2 4-4',
+    download: 'M12 3v12M7 10l5 5 5-5M5 21h14',
+    'file-text': 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h6',
+    mail: 'M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM3 7l9 6.5L21 7',
+    code: 'M16 18l6-6-6-6M8 6l-6 6 6 6',
+    circle: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z',
     // universal access: a figure with arms out inside a ring
     accessibility: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7.5h.01M7.5 10.2l4.5 1 4.5-1M12 11.2v3M12 14.2l-1.8 3.3M12 14.2l1.8 3.3',
   };

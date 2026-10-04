@@ -3,6 +3,7 @@
 </script>
 
 <script lang="ts">
+  import { untrack } from 'svelte';
   import Spinner from './Spinner.svelte';
 
   // One status vocabulary (B §2.3). `ping`: pass a value whose change fires one ring (e.g. app.lastMessageAt).
@@ -39,7 +40,8 @@
       first = false;
       return;
     }
-    pings++;
+    // Untracked: reading `pings` here would make this effect depend on what it writes and loop (effect_update_depth_exceeded).
+    untrack(() => pings++);
   });
 </script>
 

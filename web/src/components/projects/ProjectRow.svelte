@@ -20,11 +20,14 @@
     ondragstart,
     ondragenter,
     ondragend,
+    sync = 0,
   }: {
     p: Project;
     index: number;
     count: number;
     board: BoardSummary | undefined;
+    /** Bumped when the switch must be redrawn from the server's state (a failed change, an Undo). */
+    sync?: number;
     /** Drop indicator while a drag is over this row. */
     drag?: 'above' | 'below' | 'self' | null;
     onmove: (delta: number) => void;
@@ -61,8 +64,8 @@
   }
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<li class="prow" class:paused={!p.enabled} class:drag-above={drag === 'above'} class:drag-below={drag === 'below'} class:dragging={drag === 'self'} onkeydown={key} {draggable} {ondragstart} {ondragenter} {ondragend}>
+<!-- The row's keyboard and drag handlers are extras on top of real controls (the grip, the arrows): the row itself has no role. -->
+<div class="prow" role="presentation" class:paused={!p.enabled} class:drag-above={drag === 'above'} class:drag-below={drag === 'below'} class:dragging={drag === 'self'} onkeydown={key} {draggable} {ondragstart} {ondragenter} {ondragend}>
   <div class="prio-wrap" class:touch={media.coarse}>
     {#if media.coarse}
       <button type="button" class="btn btn-ghost btn-icon" aria-label="Move {p.name} up" disabled={index === 0} onclick={() => onmove(-1)}><Icon name="chevron-up" size={18} /></button>
@@ -124,10 +127,10 @@
   </div>
 
   <div class="side">
-    <Toggle bare checked={p.enabled} label={p.name} onchange={ontoggle} />
+    {#key sync}<Toggle bare checked={p.enabled} label={p.name} onchange={ontoggle} />{/key}
     <a href="#/projects/{p.id}" class="btn btn-ghost btn-icon btn-sm" aria-label="Edit {p.name}"><Icon name="chevron" size={18} /></a>
   </div>
-</li>
+</div>
 
 <style>
   .prow {
@@ -144,7 +147,8 @@
     border-top: 1px solid var(--line-subtle);
     transition: background var(--dur-2);
   }
-  .prow:first-child {
+  /* The hairline sits between rows, not above the first: each row now lives in its own <li> (the list animates them). */
+  :global(.pitem:first-child) > .prow {
     border-top: 0;
   }
   .prow:hover {

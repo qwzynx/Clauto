@@ -14,5 +14,6 @@ export default defineConfig({
     // xfwd adds the real client to X-Forwarded-For, which is how the API tells this computer from a LAN device behind the proxy.
     proxy: { '/api': { target: `http://localhost:${process.env.CLAUTO_API_PORT ?? 4711}`, changeOrigin: false, xfwd: true } },
   },
-  build: { target: 'es2022', chunkSizeWarningLimit: 400 },
+  // One bundle on purpose: the service worker caches it on first load, so every page (the privacy policy included) opens offline.
+  build: { target: 'es2022', chunkSizeWarningLimit: 450 },
 });

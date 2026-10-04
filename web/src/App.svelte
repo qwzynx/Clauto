@@ -15,6 +15,7 @@
   import Projects from './routes/Projects.svelte';
   import ProjectEdit from './routes/ProjectEdit.svelte';
   import Settings from './routes/Settings.svelte';
+  import Privacy from './routes/Privacy.svelte';
 
   onMount(connect);
 
@@ -35,7 +36,12 @@
 {/if}
 
 {#if app.auth.needed}
-  <Login />
+  <!-- The policy is static text: it can be read before signing in (the login page links to it). -->
+  {#if page === 'privacy'}
+    <Privacy standalone />
+  {:else}
+    <Login />
+  {/if}
   <Toasts />
 {:else}
   <AppShell>
@@ -53,6 +59,8 @@
       <ProjectEdit id={arg === 'new' ? null : Number(arg)} />
     {:else if page === 'settings'}
       <Settings />
+    {:else if page === 'privacy' && arg === undefined}
+      <Privacy />
     {:else if import.meta.env.DEV && page === '_kit' && Kit}
       <Kit />
     {:else}

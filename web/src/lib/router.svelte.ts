@@ -1,3 +1,6 @@
+import { flushSync } from 'svelte';
+import { motion } from './motion.svelte.ts';
+
 /** Tiny hash router: #/, #/history, #/runs/12, #/projects/3, #/settings/limits … (+ optional ?a=b). */
 export const route = $state({
   path: '/',
@@ -9,6 +12,11 @@ export const route = $state({
 });
 
 type Parsed = { path: string; parts: string[]; query: Record<string, string> };
+
+/** What makes two addresses the same page: the sections of Settings (and its query) stay on one page, any other path is its own. */
+export function routeKey(parts: string[]): string {
+  return parts[0] === 'settings' ? 'settings' : `${parts[0] ?? ''}/${parts[1] ?? ''}`;
+}
 
 function parse(hash = location.hash): Parsed {
   const raw = hash.replace(/^#/, '') || '/';
@@ -72,9 +80,30 @@ window.addEventListener('hashchange', () => {
       return;
     }
   }
-  const prevPage = sync();
-  // Moving between Settings sections (#/settings/<id>) keeps the scroll; the page scrolls to the section itself.
-  if (!(prevPage === 'settings' && route.parts[0] === 'settings')) window.scrollTo({ top: 0 });
+  const leaving = routeKey(route.parts);
+  const arriving = routeKey(parse().parts);
+  const swap = () => {
+    const prevPage = sync();
+    // Moving between Settings sections (#/settings/<id>) keeps the scroll; the page scrolls to the section itself.
+    if (!(prevPage === 'settings' && route.parts[0] === 'settings')) window.scrollTo({ top: 0 });
+    // Apply the page change to the DOM now, inside a view transition's update callback, not on the next microtask.
+    try {
+      flushSync();
+    } catch {
+      // Navigated from inside an effect (flushSync can't nest): Svelte applies the change right after, just without the transition.
+    }
+  };
+  // A different page: the old and new views cross-fade (styles/motion.css) while the new page's own entrance rises a few
+  // pixels. The sidebar and top bar look the same in both views, so the cross-fade leaves them as they are.
+  // Same page (a Settings section, a filter in the address): nothing to animate. Reduced motion, and browsers without
+  // the API, swap at once.
+  if (leaving !== arriving && !motion.reduced && typeof document.startViewTransition === 'function' && document.visibilityState === 'visible') {
+    const t = document.startViewTransition(swap);
+    // A skipped transition (a hidden tab, another one started) rejects these; the page has changed either way.
+    t.ready.catch(() => {});
+    t.updateCallbackDone.catch(() => {});
+    t.finished.catch(() => {});
+  } else swap();
 });
 
 /** Navigate. `replace` swaps the history entry instead of adding one; `silent` also leaves the page alone

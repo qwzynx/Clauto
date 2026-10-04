@@ -3,8 +3,8 @@
   import { slide } from 'svelte/transition';
   import type { Effort, Settings } from '../../../shared/types.ts';
   import { weekCapToday, weekdayIndex } from '../../../shared/limits.ts';
-  import { api } from '../lib/api.ts';
-  import { ago } from '../lib/format.ts';
+  import { api, ApiError } from '../lib/api.ts';
+  import { ago, plural } from '../lib/format.ts';
   import { app, pending, toast } from '../lib/store.svelte.ts';
   import { refreshUsage } from '../lib/actions.ts';
   import { route, go, guardNavigation } from '../lib/router.svelte.ts';
@@ -15,6 +15,7 @@
   import Segmented from '../components/Segmented.svelte';
   import HoursClock from '../components/HoursClock.svelte';
   import Icon from '../components/Icon.svelte';
+  import BrandMark from '../ui/BrandMark.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
   import ErrorState from '../ui/ErrorState.svelte';
   import Field from '../ui/Field.svelte';
@@ -40,7 +41,52 @@
     { id: 'service', label: 'Running 24/7' },
     { id: 'appearance', label: 'Appearance' },
     { id: 'accessibility', label: 'Accessibility' },
+    { id: 'privacy', label: 'Privacy & data' },
+    { id: 'about', label: 'About' },
   ] as const;
+  // retentionDays, as the server allows it (0 keeps everything).
+  const RETENTION = [[0, 'Forever'], [7, '7 days'], [30, '30 days'], [90, '90 days'], [180, '6 months'], [365, '1 year']] as const;
+
+  // What each "Clear" button deletes, said exactly: the confirm dialog shows it, then the toast reports the counts.
+  type Scope = 'runs' | 'history' | 'usage' | 'all';
+  type Counts = { runsBlanked: number; runsDeleted: number; tasksDeleted: number; boardEventsDeleted: number; usageSnapshotsDeleted: number };
+  const CLEAR: Record<Scope, { name: string; blurb: string; title: string; confirm: string; deletes: string[]; keeps: string[]; after?: string }> = {
+    runs: {
+      name: 'Run contents',
+      confirm: 'Erase contents',
+      blurb: 'Erase the prompt, reply and log of every finished run. The runs stay in the list with their numbers.',
+      title: 'Clear the contents of finished runs?',
+      deletes: ['The prompt, the reply, the log and any error text of every finished run.'],
+      keeps: ['The runs themselves, with their model, cost, usage and estimates.', 'Anything still running.'],
+      after: 'Cost estimates keep what they learned.',
+    },
+    history: {
+      name: 'History',
+      confirm: 'Delete history',
+      blurb: 'Delete finished runs, finished autopilot tasks and the history of card moves.',
+      title: 'Delete runs, tasks and board history?',
+      deletes: ['Every finished run, with its prompt, reply, log and numbers.', 'Every finished autopilot task.', 'The whole history of card moves on your boards.'],
+      keeps: ['Anything still running or waiting.', 'Your boards, projects and settings.'],
+      after: 'The charts and cost estimates that learn from these runs start over.',
+    },
+    usage: {
+      name: 'Usage data',
+      confirm: 'Delete usage data',
+      blurb: 'Delete the saved readings of your Claude and Codex usage that the charts draw.',
+      title: 'Delete saved usage readings?',
+      deletes: ['Every saved reading of your Claude and Codex usage percentages.'],
+      keeps: ['Live usage: Clauto reads it again within minutes.', 'Runs, tasks and history.'],
+    },
+    all: {
+      name: 'Everything',
+      confirm: 'Delete everything',
+      blurb: 'All three of the above.',
+      title: 'Delete everything Clauto recorded?',
+      deletes: ['Every finished run, with its prompt, reply, log and numbers.', 'Every finished autopilot task and the history of card moves.', 'Every saved usage reading.'],
+      keeps: ['Anything still running or waiting.', 'Your projects, settings, PIN and API key.'],
+      after: 'The charts and cost estimates start over.',
+    },
+  };
   const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
   const SIZES = [['90', '90%'], ['100', '100%'], ['112.5', '112.5%'], ['125', '125%'], ['150', '150%']] as const;
   type SizeKey = (typeof SIZES)[number][0];
@@ -64,6 +110,15 @@
   let calib = $state<{ window: number | string | null; week: number | string | null }>({ window: '', week: '' });
   let saving = $state(false);
   let notifPerm = $state<string>(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported');
+  // Confirm dialogs for the things that can't be taken back.
+  let removeKeyOpen = $state(false);
+  let prefsOpen = $state(false);
+  let clearOpen = $state(false);
+  let clearScope = $state<Scope>('runs'); // kept while the dialog animates away, so its text doesn't change under the exit
+  let clearing = $state(false);
+  let clearError = $state('');
+  // Why the server refused the last save (400): shown in the SaveBar until the form changes.
+  let saveError = $state('');
 
   // What /system and /models answered; a failure is shown (with Retry) where the missing data would leave a blank.
   let systemError = $state('');
@@ -136,26 +191,80 @@
     });
   });
 
-  async function save() {
-    if (!(s.apiWindowUsd >= 0.1) || !(s.apiWeekUsd >= 0.1)) {
-      toast('error', 'Could not save', 'The dollar budgets must be at least $0.10.');
-      return;
+  // ---- validation: shown on the field itself, and it keeps Save off until fixed ------
+  const timeOk = (v: string) => /^\d{2}:\d{2}$/.test(v);
+  // What a time field holds while it isn't a time (cleared, half typed). The settings keep the last good time and the
+  // field keeps showing what the person typed, so a half-typed time isn't wiped; the draft only drives the error.
+  let timeDraft = $state<{ start: string | null; end: string | null }>({ start: null, end: null });
+  function editTime(which: 'start' | 'end', v: string) {
+    if (timeOk(v)) {
+      s.activeHours[which] = v;
+      timeDraft[which] = null;
+    } else timeDraft[which] = v;
+  }
+  // The clock dial sets a good time too: whatever it replaces is no longer a pending mistake.
+  $effect(() => {
+    void s.activeHours.start;
+    untrack(() => (timeDraft.start = null));
+  });
+  $effect(() => {
+    void s.activeHours.end;
+    untrack(() => (timeDraft.end = null));
+  });
+
+  const problems = $derived.by(() => {
+    const out: { id: string; label: string; msg: string }[] = [];
+    if (s.billing === 'api') {
+      if (!(Number(s.apiWindowUsd) >= 0.1)) out.push({ id: 'usd-window', label: 'Per 5-hour window', msg: 'Enter at least $0.10.' });
+      if (!(Number(s.apiWeekUsd) >= 0.1)) out.push({ id: 'usd-week', label: 'Per week', msg: 'Enter at least $0.10.' });
     }
+    if (s.activeHours.enabled) {
+      if (timeDraft.start !== null) out.push({ id: 'hours-start', label: 'Start', msg: 'Enter a time, like 23:00.' });
+      if (timeDraft.end !== null) out.push({ id: 'hours-end', label: 'End', msg: 'Enter a time, like 23:00.' });
+    }
+    return out;
+  });
+  const problemFor = (id: string) => problems.find((p) => p.id === id)?.msg ?? '';
+  const blocked = $derived(problems.length === 0 ? '' : problems.length === 1 ? `${problems[0].label}: ${problems[0].msg}` : `${problems.length} fields need attention.`);
+  const showProblem = () => document.getElementById(problems[0]?.id ?? '')?.focus();
+
+  // The server's refusal of the last save stays in the bar until the form is edited again.
+  const formKey = $derived(JSON.stringify($state.snapshot(s)));
+  $effect(() => {
+    void formKey;
+    untrack(() => (saveError = ''));
+  });
+
+  async function save() {
+    if (problems.length) return showProblem();
     saving = true;
+    saveError = '';
     try {
-      const r = await api.put<{ settings: Settings; message: string | null }>('/settings', s);
-      const next = r.settings ?? clone(s);
+      const body = clone(s);
+      // Budgets only matter with API billing; a half-typed one that is out of sight keeps the saved value.
+      if (body.billing !== 'api') {
+        if (!(Number(body.apiWindowUsd) >= 0.1)) body.apiWindowUsd = saved.apiWindowUsd;
+        if (!(Number(body.apiWeekUsd) >= 0.1)) body.apiWeekUsd = saved.apiWeekUsd;
+      }
+      const r = await api.put<{ settings: Settings; message: string | null }>('/settings', body);
+      const next = r.settings ?? body;
       if (app.state) app.state.settings = next; // don't wait for the next state push
       s = clone(next);
       base = JSON.stringify(next);
       toast('info', 'Settings saved', r.message ?? '');
     } catch (e) {
-      toast('error', 'Could not save', (e as Error).message);
+      // 400: the server read the form and found something wrong; say what, where the person is looking.
+      if (e instanceof ApiError && e.status === 400) saveError = e.message;
+      else toast('error', 'Could not save', (e as Error).message);
     } finally {
       saving = false;
     }
   }
-  const discard = () => (s = clone(saved));
+  function discard() {
+    s = clone(saved);
+    timeDraft = { start: null, end: null };
+    saveError = '';
+  }
 
   // ---- immediate actions (not part of the form) -----------------------------------
   const pinOk = $derived(/^\d{6,12}$/.test(pin));
@@ -201,8 +310,51 @@
     notifPerm = await Notification.requestPermission();
   }
   function clearPrefs() {
+    prefsOpen = false;
     clearUiPrefs();
     toast('info', 'Cleared', 'Saved drafts and view preferences on this device were removed.');
+  }
+  async function removeKey() {
+    removeKeyOpen = false;
+    await saveKey(null);
+  }
+
+  // ---- clear data (Privacy & data) ----------------------------------------------------
+  function askClear(scope: Scope) {
+    clearScope = scope;
+    clearError = '';
+    clearOpen = true;
+  }
+  const list = (parts: string[]) => (parts.length < 2 ? (parts[0] ?? '') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`);
+  /** What the server says it removed, in words: "12 runs, 4 tasks and 30 card moves". */
+  function summary(scope: Scope, c: Counts): string {
+    if (scope === 'runs') return c.runsBlanked ? `The text of ${plural(c.runsBlanked, 'run')} was erased.` : 'Nothing to clear.';
+    const parts = [
+      c.runsDeleted && plural(c.runsDeleted, 'run'),
+      c.tasksDeleted && plural(c.tasksDeleted, 'task'),
+      c.boardEventsDeleted && plural(c.boardEventsDeleted, 'card move'),
+      c.usageSnapshotsDeleted && plural(c.usageSnapshotsDeleted, 'usage reading'),
+    ].filter((p): p is string => !!p);
+    return parts.length ? `Deleted ${list(parts)}.` : 'Nothing to clear.';
+  }
+  async function clearData() {
+    clearing = true;
+    clearError = '';
+    try {
+      const r = await api.post<{ ok: boolean; scope: Scope; counts: Counts }>('/data/clear', { scope: clearScope });
+      clearOpen = false;
+      toast('info', `${CLEAR[clearScope].name} cleared`, summary(clearScope, r.counts));
+    } catch (e) {
+      const status = e instanceof ApiError ? e.status : 0;
+      clearError =
+        status === 403
+          ? 'Only from this computer or your tailnet. Open Clauto there to clear data.'
+          : status === 409
+            ? 'Autopilot or a prompt is working. Wait until they are idle, then try again.'
+            : (e as Error).message;
+    } finally {
+      clearing = false;
+    }
   }
   function resetAccessibility() {
     resetA11y();
@@ -226,7 +378,7 @@
         : 'No data yet',
   );
   const keyHint = $derived(app.state!.apiKeyHint);
-  const timeOk = (v: string) => /^\d{2}:\d{2}$/.test(v);
+  const trusted = $derived(system?.trusted ?? true); // until /system answers, assume yes; the server has the last word (403)
 
   // ---- section nav: scrollspy + deep links ----------------------------------------
   let active = $state<string>(SECTIONS.some((x) => x.id === route.parts[1]) ? route.parts[1] : SECTIONS[0].id);
@@ -338,7 +490,7 @@
                   <form class="inline" onsubmit={(e) => { e.preventDefault(); if (key.trim()) void saveKey(key); }}>
                     <input id="api-key" class="input input-mono grow" type="password" autocomplete="off" placeholder="sk-ant-…" bind:value={key} />
                     <button class="btn btn-secondary" type="submit" disabled={!key.trim() || savingKey}>Save key</button>
-                    {#if keyHint && keyHint !== 'env'}<button class="btn btn-danger" type="button" onclick={() => saveKey(null)} disabled={savingKey}>Remove</button>{/if}
+                    {#if keyHint && keyHint !== 'env'}<button class="btn btn-danger" type="button" onclick={() => (removeKeyOpen = true)} disabled={savingKey}>Remove</button>{/if}
                   </form>
                 </Field>
               {:else}
@@ -348,13 +500,13 @@
             </div>
             <div class="zone">
               <div class="pair">
-                <Field label="Per 5-hour window" for="usd-window">
+                <Field label="Per 5-hour window" for="usd-window" error={problemFor('usd-window')}>
                   <div class="input-group">
                     <span class="input-adorn" aria-hidden="true">$</span>
                     <input id="usd-window" class="input tabular" type="number" inputmode="decimal" min="0.1" step="0.5" bind:value={s.apiWindowUsd} />
                   </div>
                 </Field>
-                <Field label="Per week" for="usd-week">
+                <Field label="Per week" for="usd-week" error={problemFor('usd-week')}>
                   <div class="input-group">
                     <span class="input-adorn" aria-hidden="true">$</span>
                     <input id="usd-week" class="input tabular" type="number" inputmode="decimal" min="0.1" step="1" bind:value={s.apiWeekUsd} />
@@ -411,14 +563,17 @@
             <p class="note center">Drag the handles or use the arrow keys · 15-minute steps</p>
           </div>
           <div class="times">
-            <Field label="Start" for="hours-start">
-              <input id="hours-start" class="input tabular" type="time" step="900" value={s.activeHours.start} disabled={!s.activeHours.enabled} oninput={(e) => timeOk(e.currentTarget.value) && (s.activeHours.start = e.currentTarget.value)} />
+            <Field label="Start" for="hours-start" error={problemFor('hours-start')}>
+              <input id="hours-start" class="input tabular" type="time" step="900" value={s.activeHours.start} disabled={!s.activeHours.enabled} oninput={(e) => editTime('start', e.currentTarget.value)} />
             </Field>
-            <Field label="End" for="hours-end">
-              <input id="hours-end" class="input tabular" type="time" step="900" value={s.activeHours.end} disabled={!s.activeHours.enabled} oninput={(e) => timeOk(e.currentTarget.value) && (s.activeHours.end = e.currentTarget.value)} />
+            <Field label="End" for="hours-end" error={problemFor('hours-end')}>
+              <input id="hours-end" class="input tabular" type="time" step="900" value={s.activeHours.end} disabled={!s.activeHours.enabled} oninput={(e) => editTime('end', e.currentTarget.value)} />
             </Field>
           </div>
         </div>
+        {#if s.activeHours.enabled && s.activeHours.start === s.activeHours.end}
+          <p class="note mt">The same start and end means autopilot may run at any hour.</p>
+        {/if}
       </Section>
 
       <!-- 4 · Models -->
@@ -565,7 +720,7 @@
         </div>
         <div class="zone row-between">
           <p class="note">Drafts, the dial, the last project and list filters are remembered in this browser.</p>
-          <button class="btn btn-secondary btn-sm" onclick={clearPrefs}>Clear saved drafts &amp; UI preferences</button>
+          <button class="btn btn-secondary btn-sm" onclick={() => (prefsOpen = true)}>Clear saved drafts &amp; UI preferences</button>
         </div>
       </Section>
 
@@ -618,10 +773,105 @@
           <button type="button" class="btn btn-secondary btn-sm" onclick={resetAccessibility} disabled={!a11yChanged()}>Reset accessibility settings</button>
         </div>
       </Section>
+
+      <!-- 11 · Privacy & data -->
+      <Section
+        id="privacy"
+        icon="shield"
+        title="Privacy & data"
+        intro="Everything Clauto stores stays on this computer. Nothing is sent to us. Only your prompts and cards leave it, for the AI tools you chose."
+      >
+        <div class="mt">
+          <Field
+            label="Keep run contents and board history for"
+            for="retention"
+            hint="Once a day, Clauto clears the prompt, reply and log of runs older than this, and deletes older card moves. It keeps the numbers its estimates learn from. Saved with the other settings."
+          >
+            <select id="retention" class="input retention" bind:value={s.retentionDays}>
+              {#each RETENTION as [days, label] (days)}<option value={days}>{label}</option>{/each}
+            </select>
+          </Field>
+        </div>
+
+        <div class="zone">
+          <h3 class="sub">Export</h3>
+          <p class="note">A JSON file with your settings, projects, runs, tasks and board history. Secrets (your PIN, API key and login tokens) are never in it. Run logs can be large and list the files and commands the AI used.</p>
+          <div class="btnrow">
+            <a class="btn btn-secondary" href="/api/export" download><Icon name="download" size={16} />Export data</a>
+            <a class="btn btn-secondary" href="/api/export?logs=1" download><Icon name="download" size={16} />Export with run logs</a>
+          </div>
+        </div>
+
+        <div class="zone">
+          <h3 class="sub" id="clear-h">Clear data</h3>
+          {#if trusted}
+            <p class="note">Deletes from this computer, and can't be undone. Each button shows what it will delete before it does anything.</p>
+          {:else}
+            <p class="note warnline"><Icon name="lock" size={14} />Clearing data works only from this computer or your tailnet.</p>
+          {/if}
+          <ul class="crows" aria-labelledby="clear-h">
+            {#each Object.entries(CLEAR) as [scope, c] (scope)}
+              <li class="crow">
+                <div class="atext">
+                  <span class="b-title">{c.name}</span>
+                  <p class="hint">{c.blurb}</p>
+                </div>
+                <button type="button" class="btn btn-danger btn-sm" disabled={!trusted} onclick={() => askClear(scope as Scope)} aria-label="Clear {c.name.toLowerCase()}…">Clear…</button>
+              </li>
+            {/each}
+          </ul>
+          <p class="note mt">Deleting here does not delete what Anthropic or OpenAI already received. Use their own controls for that.</p>
+        </div>
+
+        <div class="zone row-between">
+          <p class="note">What leaves this computer, what is stored here, and how to delete it: the full policy.</p>
+          <a class="btn btn-secondary btn-sm" href="#/privacy"><Icon name="shield" size={16} />Privacy policy</a>
+        </div>
+      </Section>
+
+      <!-- 12 · About -->
+      <Section id="about" icon="info" title="About">
+        <div class="about-head">
+          <BrandMark size={40} />
+          <div>
+            <p class="b-title">Clauto</p>
+            <p class="note">Version {app.state!.version}</p>
+          </div>
+        </div>
+        <ul class="alinks">
+          <li>
+            <a href="https://github.com/qwzynx/Clauto/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">
+              <Icon name="file-text" size={16} /><span class="al-t"><span class="al-n">License</span><span class="al-d">All rights reserved · free for personal use</span></span><Icon name="external" size={14} /><span class="sr-only">(opens in a new tab)</span>
+            </a>
+          </li>
+          <li>
+            <a href="#/privacy"><Icon name="shield" size={16} /><span class="al-t"><span class="al-n">Privacy policy</span><span class="al-d">What is stored, what leaves, how to delete it</span></span><Icon name="chevron" size={14} /></a>
+          </li>
+          <li>
+            <a href="https://github.com/qwzynx/Clauto/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">
+              <Icon name="lock" size={16} /><span class="al-t"><span class="al-n">Security</span><span class="al-d">How to report a vulnerability</span></span><Icon name="external" size={14} /><span class="sr-only">(opens in a new tab)</span>
+            </a>
+          </li>
+          <li>
+            <a href="https://github.com/qwzynx/Clauto/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer">
+              <Icon name="file-text" size={16} /><span class="al-t"><span class="al-n">Third-party notices</span><span class="al-d">Licenses of the software Clauto includes</span></span><Icon name="external" size={14} /><span class="sr-only">(opens in a new tab)</span>
+            </a>
+          </li>
+          <li>
+            <a href="https://github.com/qwzynx/Clauto" target="_blank" rel="noopener noreferrer">
+              <Icon name="code" size={16} /><span class="al-t"><span class="al-n">Source on GitHub</span><span class="al-d">github.com/qwzynx/Clauto</span></span><Icon name="external" size={14} /><span class="sr-only">(opens in a new tab)</span>
+            </a>
+          </li>
+          <li>
+            <a href="mailto:mahan207gh@gmail.com"><Icon name="mail" size={16} /><span class="al-t"><span class="al-n">Contact</span><span class="al-d">mahan207gh@gmail.com</span></span></a>
+          </li>
+        </ul>
+        <p class="note mt">Clauto is not affiliated with or endorsed by Anthropic or OpenAI. Claude and Claude Code are trademarks of Anthropic; Codex and ChatGPT are trademarks of OpenAI.</p>
+      </Section>
     </div>
   </div>
 
-  <SaveBar visible={dirty} {count} {saving} onsave={save} ondiscard={discard} />
+  <SaveBar visible={dirty} {count} {saving} {blocked} error={saveError} onfix={showProblem} onsave={save} ondiscard={discard} />
 </div>
 
 <Dialog bind:open={pinDialog} title="Change the PIN?" description="Every device on your LAN is signed out and needs the new PIN." size="sm" sheet="never">
@@ -629,6 +879,40 @@
   {#snippet footer()}
     <button class="btn btn-ghost" onclick={() => (pinDialog = false)}>Cancel</button>
     <button class="btn btn-primary" onclick={setPin}>Change PIN</button>
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={removeKeyOpen} title="Remove the saved API key?" description="Clauto deletes the key it stored in clauto.db on this computer." size="sm">
+  <p class="note">Runs can't bill this key any more, and you'll need to enter a key again to use API billing. The key itself stays valid in the Anthropic Console.</p>
+  {#snippet footer()}
+    <button class="btn btn-ghost" onclick={() => (removeKeyOpen = false)}>Cancel</button>
+    <button class="btn btn-danger-solid" onclick={removeKey}>Remove key</button>
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={prefsOpen} title="Clear saved drafts and UI preferences?" description="This device only." size="sm">
+  <p class="note">Removes your unsent prompt drafts, the dial position, the last project you used and your list filters from this browser. Your theme and accessibility settings stay.</p>
+  {#snippet footer()}
+    <button class="btn btn-ghost" onclick={() => (prefsOpen = false)}>Cancel</button>
+    <button class="btn btn-danger-solid" onclick={clearPrefs}>Clear</button>
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={clearOpen} title={CLEAR[clearScope].title} size="sm" dismissible={!clearing}>
+  <div class="cd">
+    <p class="cd-h">This will delete</p>
+    <ul>{#each CLEAR[clearScope].deletes as d (d)}<li>{d}</li>{/each}</ul>
+    <p class="cd-h">This stays</p>
+    <ul>{#each CLEAR[clearScope].keeps as k (k)}<li>{k}</li>{/each}</ul>
+    {#if CLEAR[clearScope].after}<p class="note">{CLEAR[clearScope].after}</p>{/if}
+    <p class="cd-warn"><Icon name="alert" size={16} /><span>This can't be undone. What Anthropic or OpenAI already received is not deleted.</span></p>
+    {#if clearError}<p class="cd-err" role="alert"><Icon name="circle-x" size={16} /><span>{clearError}</span></p>{/if}
+  </div>
+  {#snippet footer()}
+    <button class="btn btn-ghost" onclick={() => (clearOpen = false)} disabled={clearing}>Cancel</button>
+    <button class="btn btn-danger-solid" onclick={clearData} disabled={clearing} aria-busy={clearing || undefined}>
+      {#if clearing}<Spinner size={16} />{/if}{CLEAR[clearScope].confirm}
+    </button>
   {/snippet}
 </Dialog>
 
@@ -868,6 +1152,133 @@
     font-size: calc(14px * var(--fs, 1));
     line-height: calc(20px * var(--fs, 1));
     font-weight: 500;
+  }
+  /* ---- Privacy & data ---- */
+  .retention {
+    max-width: 260px;
+  }
+  .btnrow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .crows {
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .crow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    padding: 12px 0;
+  }
+  .crow:first-child {
+    padding-top: 4px;
+  }
+  .crow + .crow {
+    border-top: 1px solid var(--line-subtle);
+  }
+  /* the confirm dialog: what goes, what stays, and that it can't be taken back */
+  .cd {
+    display: grid;
+    gap: 4px;
+  }
+  .cd-h {
+    margin-top: 8px;
+    font-size: calc(11px * var(--fs, 1));
+    line-height: calc(14px * var(--fs, 1));
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+  .cd-h:first-child {
+    margin-top: 0;
+  }
+  .cd ul {
+    margin: 0;
+    padding-left: 1.2em;
+    list-style: disc;
+    font-size: calc(13.5px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
+  }
+  .cd li + li {
+    margin-top: 2px;
+  }
+  .cd-warn,
+  .cd-err {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: var(--r-md);
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
+    overflow-wrap: anywhere;
+  }
+  .cd-warn {
+    background: var(--warning-wash);
+    color: var(--warning-ink);
+  }
+  .cd-err {
+    background: var(--critical-wash);
+    color: var(--critical-ink);
+  }
+  .cd-warn :global(svg),
+  .cd-err :global(svg) {
+    flex-shrink: 0;
+    margin-top: 2px;
+  }
+  /* ---- About ---- */
+  .about-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .alinks {
+    margin: 16px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .alinks li + li {
+    border-top: 1px solid var(--line-subtle);
+  }
+  .alinks a {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 52px;
+    padding: 8px 6px;
+    border-radius: var(--r-sm);
+    color: var(--ink-1);
+  }
+  .alinks a:hover {
+    background: var(--hover);
+  }
+  .alinks a > :global(svg) {
+    flex: none;
+    color: var(--ink-3);
+  }
+  .al-t {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+  }
+  .al-n {
+    font-size: calc(14px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
+    font-weight: 550;
+  }
+  .al-d {
+    font-size: calc(12.5px * var(--fs, 1));
+    line-height: calc(18px * var(--fs, 1));
+    color: var(--ink-3);
+    overflow-wrap: anywhere;
   }
   .addrs {
     display: grid;

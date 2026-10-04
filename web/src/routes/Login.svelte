@@ -79,6 +79,7 @@
         <CopyButton text="clauto set-pin" label="Copy command" />
       </div>
     {/if}
+    <p class="legal"><a href="#/privacy">Privacy policy</a> · Your data stays on the computer running Clauto</p>
   </div>
 </main>
 
@@ -126,6 +127,31 @@
     margin-top: 14px;
     color: var(--ink-3);
     font-size: calc(12.5px * var(--fs, 1));
+  }
+  .legal {
+    margin-top: 18px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line-subtle);
+    color: var(--ink-3);
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(18px * var(--fs, 1));
+  }
+  .legal a {
+    display: inline-block;
+    border-radius: 3px;
+    color: var(--ink-2);
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 2px;
+  }
+  .legal a:hover {
+    color: var(--ink-1);
+  }
+  @media (pointer: coarse) {
+    .legal a {
+      padding-block: 12px;
+      margin-block: -12px;
+    }
   }
   .cmd {
     display: flex;
