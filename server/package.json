@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "CLAUTO_DATA_DIR=../.clauto-dev node --watch src/cli.ts serve --port 4711",
+    "dev": "node --watch src/cli.ts serve --port 4711 --data-dir ../.clauto-dev",
     "test": "node --test --test-concurrency=1 \"test/**/*.test.ts\"",
     "check": "tsc -p ."
   },

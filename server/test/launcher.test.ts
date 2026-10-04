@@ -1,24 +1,39 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dirname } from 'node:path';
-import { desktopEntry, resolvePort, pngToIco, pngToIcns } from '../src/launcher.ts';
-import { unitText, plistText, hiddenLauncher, portIn, repoRoot, cliPath, logFile } from '../src/service.ts';
+import { dirname, join } from 'node:path';
+import { PassThrough, Writable } from 'node:stream';
+import { desktopEntry, resolvePort, pngToIco, pngToIcns, askHidden } from '../src/launcher.ts';
+import { unitText, plistText, hiddenLauncher, portIn, repoRoot, cliPath, logFile, systemdQuote, looksLikeClauto, isClautoPid } from '../src/service.ts';
 import { which } from '../src/platform.ts';
 
 test('launcher entry opens Clauto through the repo wrapper', () => {
   const d = desktopEntry();
   assert.match(d, /^\[Desktop Entry\]/);
-  assert.ok(d.includes(`Exec=${repoRoot()}/bin/clauto open`));
-  assert.ok(d.includes(`Icon=${repoRoot()}/web/public/icon-512.png`));
+  // built with join(), so the expected paths use this OS's separators
+  assert.ok(d.includes(`Exec=${join(repoRoot(), 'bin/clauto')} open`));
+  assert.ok(d.includes(`Icon=${join(repoRoot(), 'web/public/icon-512.png')}`));
 });
 
 test('systemd unit restarts on crash, runs the chosen port and kills children with the service', () => {
   const u = unitText(4801);
-  assert.match(u, /ExecStart=.*server\/src\/cli\.ts serve --port 4801 --restart-on-change/);
+  assert.ok(u.includes(`ExecStart=${systemdQuote(process.execPath, true)} ${systemdQuote(cliPath(), true)} serve --port 4801 --restart-on-change\n`));
   assert.match(u, /Restart=always/);
   assert.match(u, /KillMode=control-group/);
-  assert.match(u, /DBUS_SESSION_BUS_ADDRESS=unix:path=\/run\/user\/\d+\/bus/);
+  assert.match(u, /DBUS_SESSION_BUS_ADDRESS=unix:path=\/run\/user\/-?\d+\/bus/); // the uid is -1 on Windows
   assert.match(u, /WantedBy=default\.target/);
+});
+
+test('systemd unit quotes paths and values, so spaces, quotes, % and $ cannot split or expand them', () => {
+  assert.equal(systemdQuote('/usr/bin/node'), '"/usr/bin/node"');
+  assert.equal(systemdQuote('/home/my user/Clauto "x"/cli.ts'), '"/home/my user/Clauto \\"x\\"/cli.ts"');
+  assert.equal(systemdQuote('C:\\tools\\node.exe'), '"C:\\\\tools\\\\node.exe"');
+  assert.equal(systemdQuote('/opt/100%/bin'), '"/opt/100%%/bin"');
+  assert.equal(systemdQuote('/opt/$HOME/x', true), '"/opt/$$HOME/x"');
+  assert.equal(systemdQuote('/opt/$HOME/x'), '"/opt/$HOME/x"');
+  const u = unitText(4801);
+  assert.match(u, /^Environment="PATH=.*"$/m);
+  assert.match(u, /^Environment="NODE_ENV=production"$/m);
+  assert.match(u, /^Environment="DBUS_SESSION_BUS_ADDRESS=unix:path=\/run\/user\/-?\d+\/bus"$/m);
 });
 
 test('port comes from the flag, then CLAUTO_PORT, then the installed service, then the default', () => {
@@ -67,6 +82,53 @@ test('icon files wrap the PNG with valid headers', () => {
 });
 
 test('which finds commands on PATH and returns null for missing ones', () => {
-  assert.equal(which('node', dirname(process.execPath)), process.execPath);
+  const found = which('node', dirname(process.execPath));
+  // Windows finds node.EXE through PATHEXT and its file names don't care about case
+  if (process.platform === 'win32') assert.equal(found?.toLowerCase(), process.execPath.toLowerCase());
+  else assert.equal(found, process.execPath);
   assert.equal(which('definitely-not-a-command-xyz'), null);
+});
+
+test('only a Clauto process is ever killed through the pid file', () => {
+  // Windows: tasklist /FO CSV /NH
+  assert.equal(looksLikeClauto('"node.exe","1234","Console","1","50,000 K"', true), true);
+  assert.equal(looksLikeClauto('"NODE.EXE","1234","Console","1","50,000 K"\r\n', true), true);
+  assert.equal(looksLikeClauto('"chrome.exe","1234","Console","1","50,000 K"', true), false);
+  assert.equal(looksLikeClauto('INFO: No tasks are running which match the specified criteria.', true), false);
+  assert.equal(looksLikeClauto('', true), false);
+  // elsewhere: ps -o command=
+  assert.equal(looksLikeClauto('/usr/bin/node /home/me/Clauto/server/src/cli.ts serve --port 4711', false), true);
+  assert.equal(looksLikeClauto('/usr/bin/python3 server.py', false), false);
+  assert.equal(looksLikeClauto('', false), false);
+  const node = (pid: number) => (pid === 42 ? (process.platform === 'win32' ? '"node.exe","42"' : 'node /x/server/src/cli.ts supervise') : '');
+  assert.equal(isClautoPid(42, node), true);
+  assert.equal(isClautoPid(43, node), false, 'no such process');
+  for (const bad of [0, -1, NaN, 1.5]) assert.equal(isClautoPid(bad, node), false);
+});
+
+test('a secret typed at a terminal is never echoed', async () => {
+  const input = new PassThrough();
+  let shown = '';
+  const output = new Writable({
+    write(chunk, _enc, done) {
+      shown += chunk.toString();
+      done();
+    },
+  });
+  const pending = askHidden(['New PIN: ', 'Repeat: '], { input, output, terminal: true });
+  input.write('482915\r');
+  input.write('482915\r');
+  assert.deepEqual(await pending, ['482915', '482915']);
+  assert.match(shown, /New PIN: /);
+  assert.match(shown, /Repeat: /);
+  assert.ok(!shown.includes('482915'), 'the digits must not reach the screen');
+});
+
+test('piped input is read line by line without a terminal', async () => {
+  const input = new PassThrough();
+  input.end('111222\n111222\nextra\n');
+  assert.deepEqual(await askHidden(['a', 'b'], { input, output: new PassThrough() }), ['111222', '111222']);
+  const short = new PassThrough();
+  short.end('only\n');
+  assert.deepEqual(await askHidden(['a', 'b'], { input: short, output: new PassThrough() }), ['only', '']);
 });

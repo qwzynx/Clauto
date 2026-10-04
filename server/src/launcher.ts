@@ -8,11 +8,12 @@ import {
 import { homedir } from 'node:os';
 import { join, dirname, delimiter } from 'node:path';
 import { createInterface } from 'node:readline/promises';
+import { Writable } from 'node:stream';
 import { Db, dataDir } from './db.ts';
 import { Auth } from './auth.ts';
 import {
   installService, uninstallService, serviceInstalled, serviceSupported, serviceKind, installedPort, repoRoot, cliPath, setStartOnBoot,
-  startService, stopService, restartService, killPidFile, writeHiddenLauncher, pidFile, logFile, UNIT,
+  startService, stopService, restartService, killPidFile, clearPidFile, writeHiddenLauncher, pidFile, logFile, UNIT,
 } from './service.ts';
 import { isMac, isWin, which } from './platform.ts';
 
@@ -171,6 +172,9 @@ function tail(file: string, lines: number, follow: boolean) {
 export async function supervise(port: number): Promise<void> {
   if (await isRunning(port)) return; // already up (another supervisor, or a foreground serve)
   writeFileSync(pidFile(), String(process.pid));
+  // A clean exit takes the pid file with it, so a later `clauto stop` never aims at a reused number.
+  process.on('exit', () => clearPidFile());
+  for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => process.exit(0));
   for (;;) {
     try {
       // keep the log from growing forever
@@ -355,6 +359,43 @@ async function ask(question: string): Promise<string> {
   return a;
 }
 
+/**
+ * Ask for secrets without echoing them: readline echoes through its output stream, so give it one that
+ * swallows what's typed. All questions share one readline, so lines typed ahead aren't lost.
+ * Piped input has nothing to echo and is read line by line.
+ */
+export async function askHidden(
+  questions: string[],
+  io: { input: NodeJS.ReadableStream; output: NodeJS.WritableStream; terminal?: boolean } = { input: process.stdin, output: process.stdout },
+): Promise<string[]> {
+  const terminal = io.terminal ?? (io.input as { isTTY?: boolean }).isTTY === true;
+  let muted = false;
+  const out = new Writable({
+    write(chunk, enc, done) {
+      if (!muted) io.output.write(chunk, enc);
+      done();
+    },
+  });
+  const rl = createInterface({ input: io.input, output: terminal ? out : undefined, terminal });
+  rl.once('SIGINT', () => {
+    rl.close();
+    process.exit(130);
+  });
+  // Lines come from an iterator that buffers them, so a pasted "pin⏎pin⏎" isn't lost between questions.
+  const lines = rl[Symbol.asyncIterator]();
+  const answers: string[] = [];
+  for (const q of questions) {
+    io.output.write(q);
+    muted = terminal;
+    const line = await lines.next();
+    muted = false;
+    if (terminal) io.output.write('\n');
+    answers.push(line.done ? '' : line.value.trim());
+  }
+  rl.close();
+  return answers;
+}
+
 export interface InstallOptions {
   port: number;
   boot: boolean | null;
@@ -416,7 +457,7 @@ export async function install(o: InstallOptions): Promise<void> {
 
   const auth = new Auth(new Db());
   if (!auth.pinSet()) {
-    const pin = await ask('  ? PIN for phones on your LAN (4–12 digits, Enter to skip): ');
+    const pin = process.stdin.isTTY ? (await askHidden(['  ? PIN for phones on your LAN (6–12 digits, Enter to skip): ']))[0] : '';
     if (pin) {
       try {
         auth.setPin(pin);

@@ -7,7 +7,7 @@ import { homedir, networkInterfaces } from 'node:os';
 import { join, resolve, dirname, isAbsolute, parse } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Db, DEFAULT_PROJECT, dataDir } from './db.ts';
-import { Auth, COOKIE, isTrustedAddress } from './auth.ts';
+import { Auth, COOKIE, HostAllowlist, csrfProblem, forwardedClient, isLoopback, isTrustedAddress } from './auth.ts';
 import { pickPath } from './pick.ts';
 import { PathGuard, resolveBoardFile, isDir } from './paths.ts';
 import { BoardStore } from './kanban/board.ts';
@@ -23,7 +23,7 @@ import { Notifier } from './notify.ts';
 import { Autopilot } from './autopilot/loop.ts';
 import { Shipper } from './autopilot/ship.ts';
 import { Previewer } from './autopilot/preview.ts';
-import { allowedToolsFor, DEFAULT_CLAUDE_TOOLS } from './autopilot/task.ts';
+import { ACTIVE_STATES, allowedToolsFor, DEFAULT_CLAUDE_TOOLS } from './autopilot/task.ts';
 import { branchNameProblem, branchNames, isRepo } from './autopilot/git.ts';
 import { MODELS } from './claude/claude.ts';
 import { computeStats } from './stats.ts';
@@ -34,11 +34,14 @@ import type {
   AutopilotEffort,
   BoardEvent,
   CardFate,
+  Effort,
   ManualOverride,
   ModelShare,
   Project,
   ProjectConfig,
   Provider,
+  ProviderMode,
+  Rung,
   Settings,
 } from '../../shared/types.ts';
 import { AUTOPILOT_EFFORTS, EFFORTS } from '../../shared/types.ts';
@@ -161,8 +164,54 @@ export function createApp(opts: { db?: Db } = {}) {
   // --- HTTP ---
   const app = new Hono();
 
-  const remoteAddr = (c: Context) => (c.env as any)?.incoming?.socket?.remoteAddress as string | undefined;
-  const isAuthed = (c: Context) => isTrustedAddress(remoteAddr(c)) || auth.verifyCookie(getCookie(c, COOKIE));
+  const socketOf = (c: Context) => (c.env as any)?.incoming?.socket as { remoteAddress?: string; localAddress?: string } | undefined;
+  /**
+   * Who is really asking. Behind a proxy on this computer (tailscale serve, the Vite dev server, a tunnel agent)
+   * the socket peer is always loopback, so go by the client the proxy says it forwarded for.
+   */
+  const clientAddr = (c: Context): string | undefined => {
+    const peer = socketOf(c)?.remoteAddress;
+    return (isLoopback(peer) && forwardedClient((n) => c.req.header(n))) || peer;
+  };
+  const trusted = (c: Context) => {
+    const peer = socketOf(c)?.remoteAddress;
+    const forwarded = isLoopback(peer) && forwardedClient((n) => c.req.header(n));
+    // A forwarded client can't be checked against the connection's own local address, the proxy owns that.
+    return forwarded ? isTrustedAddress(forwarded) : isTrustedAddress(peer, socketOf(c)?.localAddress);
+  };
+  const isAuthed = (c: Context) => trusted(c) || auth.verifyCookie(getCookie(c, COOKIE));
+  auth.onLockout = () =>
+    notifier.send('errors', 'PIN sign-in locked', 'Too many wrong PINs from the network in 15 minutes. PIN sign-in is paused for 15 minutes; this computer and your tailnet are not affected.');
+
+  const hosts = new HostAllowlist();
+
+  // Before auth: refuse names that aren't ours (DNS rebinding) and requests a page on another site could have sent (CSRF).
+  app.use('/api/*', async (c, next) => {
+    const host = c.req.header('host') ?? new URL(c.req.url).host;
+    if (!hosts.allows(host)) {
+      return c.json({ error: `Host not allowed (${host}). To reach Clauto by this name or address, add it to the CLAUTO_ALLOWED_HOSTS environment variable (comma-separated) and restart.` }, 403);
+    }
+    const len = c.req.header('content-length');
+    const problem = csrfProblem({
+      method: c.req.method,
+      host,
+      contentType: c.req.header('content-type'),
+      hasBody: (len !== undefined && len !== '0') || c.req.header('transfer-encoding') !== undefined,
+      origin: c.req.header('origin'),
+      fetchSite: c.req.header('sec-fetch-site'),
+    });
+    if (problem) return c.json({ error: problem.error }, problem.status);
+    // Every route reads its body as an object; refuse anything else here instead of failing inside the route.
+    if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
+      if (Number(len) > MAX_BODY_BYTES) return c.json({ error: 'Request too large' }, 413);
+      const text = await c.req.text();
+      if (text.trim()) {
+        const body: unknown = JSON.parse(text); // a SyntaxError becomes "Invalid JSON" below
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'Expected a JSON object' }, 400);
+      }
+    }
+    return next();
+  });
 
   app.use('/api/*', async (c, next) => {
     if (c.req.path.startsWith('/api/auth/')) return next();
@@ -171,17 +220,24 @@ export function createApp(opts: { db?: Db } = {}) {
   });
 
   app.onError((err, c) => {
+    if (err instanceof BadRequest) return c.json({ error: err.message }, 400);
+    if (err instanceof SyntaxError) return c.json({ error: 'Invalid JSON' }, 400);
     console.error('[api]', err);
-    return c.json({ error: err.message }, 400);
+    // A bug is ours to fix, not something to explain to the client. Routes that throw a plain Error mean the message.
+    if (err instanceof TypeError || err instanceof ReferenceError || err instanceof RangeError) return c.json({ error: 'Internal error — see the server log' }, 500);
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
   });
 
   // auth
   app.get('/api/auth/status', (c) =>
-    c.json({ authed: isAuthed(c), trusted: isTrustedAddress(remoteAddr(c)), pinSet: auth.pinSet() }),
+    c.json({ authed: isAuthed(c), trusted: trusted(c), pinSet: auth.pinSet() }),
   );
   app.post('/api/auth/pin', async (c) => {
-    const addr = remoteAddr(c) ?? 'unknown';
-    if (!auth.allowAttempt(addr)) return c.json({ error: 'Too many attempts. Wait a minute.' }, 429);
+    const addr = clientAddr(c) ?? 'unknown';
+    if (!auth.allowAttempt(addr)) {
+      const locked = auth.lockedFor();
+      return c.json({ error: locked ? `PIN sign-in is locked for ${Math.ceil(locked / 60_000)} more minutes after too many wrong PINs.` : 'Too many attempts. Wait a minute.' }, 429);
+    }
     const { pin } = await c.req.json<{ pin: string }>();
     if (!auth.checkPin(addr, String(pin ?? ''))) return c.json({ error: 'Wrong PIN' }, 401);
     const cookie = auth.issueCookie();
@@ -190,7 +246,7 @@ export function createApp(opts: { db?: Db } = {}) {
   });
   app.post('/api/pin', async (c) => {
     // Only from a trusted address, so a LAN device can't change the PIN it just used.
-    if (!isTrustedAddress(remoteAddr(c))) return c.json({ error: 'Set the PIN from this computer or your tailnet.' }, 403);
+    if (!trusted(c)) return c.json({ error: 'Set the PIN from this computer or your tailnet.' }, 403);
     const { pin } = await c.req.json<{ pin: string }>();
     auth.setPin(String(pin));
     pushState();
@@ -198,7 +254,7 @@ export function createApp(opts: { db?: Db } = {}) {
   });
   app.put('/api/api-key', async (c) => {
     // Same rule as the PIN: a LAN device can't swap which account gets billed.
-    if (!isTrustedAddress(remoteAddr(c))) return c.json({ error: 'Set the API key from this computer or your tailnet.' }, 403);
+    if (!trusted(c)) return c.json({ error: 'Set the API key from this computer or your tailnet.' }, 403);
     const { key } = await c.req.json<{ key: string | null }>();
     if (key && !/^sk-ant-[\w-]{10,}$/.test(key.trim())) return c.json({ error: 'That doesn\'t look like an Anthropic API key (sk-ant-…).' }, 400);
     setApiKey(db, key);
@@ -231,8 +287,8 @@ export function createApp(opts: { db?: Db } = {}) {
       service: serviceInfo(),
       dataDir: dataDir(),
       addresses,
-      port: Number(new URL(c.req.url).port || 80),
-      trusted: isTrustedAddress(remoteAddr(c)),
+      port: publicPort(c),
+      trusted: trusted(c),
       defaultTools: DEFAULT_CLAUDE_TOOLS,
     });
   });
@@ -241,20 +297,7 @@ export function createApp(opts: { db?: Db } = {}) {
   app.get('/api/settings', (c) => c.json(settings()));
   app.put('/api/settings', async (c) => {
     const prev = settings();
-    const next = { ...prev, ...(await c.req.json<Partial<Settings>>()) } as Settings;
-    next.windowBudgetPct = clamp(next.windowBudgetPct, 1, 100);
-    next.weeklyCapPct = clamp(next.weeklyCapPct, 1, 100);
-    next.weeklyRamp = !!next.weeklyRamp;
-    next.weeklyDays = Array.isArray(next.weeklyDays) && next.weeklyDays.length === 7 ? next.weeklyDays.map((d) => clamp(Math.round(Number(d)), 0, 100)) : prev.weeklyDays;
-    next.probeIntervalMin = clamp(next.probeIntervalMin, 10, 15);
-    next.billing = next.billing === 'api' ? 'api' : 'subscription';
-    next.defaultProvider = next.defaultProvider === 'codex' ? 'codex' : 'claude';
-    next.codexModel = typeof next.codexModel === 'string' && next.codexModel.trim() ? next.codexModel.trim() : 'default';
-    next.apiWindowUsd = clamp(Number(next.apiWindowUsd) || prev.apiWindowUsd, 0.1, 100_000);
-    next.apiWeekUsd = clamp(Number(next.apiWeekUsd) || prev.apiWeekUsd, 0.1, 100_000);
-    if (!Array.isArray(next.ladder) || !next.ladder.length) next.ladder = prev.ladder;
-    const ideaModel = typeof next.ideas?.model === 'string' ? next.ideas.model.trim() : '';
-    next.ideas = ideaModel && EFFORTS.includes(next.ideas.effort) ? { model: ideaModel, effort: next.ideas.effort } : prev.ideas;
+    const next = parseSettings(await c.req.json(), prev);
     let bootMsg: string | null = null;
     if (next.startOnBoot !== prev.startOnBoot) {
       try {
@@ -377,7 +420,8 @@ export function createApp(opts: { db?: Db } = {}) {
     const limit = clamp(Number(c.req.query('limit') ?? 50), 1, 500);
     const kind = c.req.query('kind');
     const provider = c.req.query('provider');
-    const rows = db.sql.prepare(`SELECT * FROM runs WHERE ${kind ? 'kind = ?' : "kind != 'probe'"}${provider ? ' AND provider = ?' : ''} ORDER BY id DESC LIMIT ?`)
+    // Not SELECT *: a run's log can be megabytes and the list doesn't show it.
+    const rows = db.sql.prepare(`SELECT ${SUMMARY_COLUMNS} FROM runs WHERE ${kind ? 'kind = ?' : "kind != 'probe'"}${provider ? ' AND provider = ?' : ''} ORDER BY id DESC LIMIT ?`)
       .all(...(kind ? [kind] : []), ...(provider ? [provider] : []), limit) as Record<string, any>[];
     return c.json(rows.map(toSummary));
   });
@@ -401,8 +445,7 @@ export function createApp(opts: { db?: Db } = {}) {
 
   // the OS's own file/folder dialog, shown on the machine running Clauto (so only for requests from it)
   app.post('/api/pick-path', async (c) => {
-    const addr = (remoteAddr(c) ?? '').replace(/^::ffff:/, '');
-    if (addr !== '::1' && !addr.startsWith('127.')) return c.json({ unsupported: true });
+    if (!isLoopback(clientAddr(c))) return c.json({ unsupported: true });
     const body = (await c.req.json().catch(() => ({}))) as { kind?: string; start?: string; title?: string };
     const start = (body.start ?? '').trim().replace(/^~(?=[\\/]|$)/, homedir());
     return c.json(await pickPath(body.kind === 'file' ? 'file' : 'dir', body.title || 'Choose a folder', isAbsolute(start) ? start : '', homedir()));
@@ -459,10 +502,20 @@ export function createApp(opts: { db?: Db } = {}) {
     refreshProjects();
     return c.json(db.getProject(id));
   });
+  // ?purge=1 also erases everything Clauto recorded for the project; without it only the project goes and its history stays.
   app.delete('/api/projects/:id', (c) => {
-    db.deleteProject(Number(c.req.param('id')));
+    const id = Number(c.req.param('id'));
+    const purge = c.req.query('purge') === '1';
+    const running = db.sql.prepare("SELECT 1 FROM runs WHERE project_id = ? AND status = 'running'").get(id);
+    if (purge && (autopilot.busyIn(id) || shipper.job(id)?.state === 'running' || running)) {
+      return c.json({ error: 'Something is running in this project right now. Pause autopilot or wait for it to finish, then try again.' }, 409);
+    }
+    previews.stop(id);
+    const counts = purge ? db.tx(() => purgeProject(id)) : null;
+    db.deleteProject(id);
+    if (purge) estimator.invalidate();
     refreshProjects();
-    return c.json({ ok: true });
+    return c.json({ ok: true, purged: counts });
   });
   app.post('/api/projects/reorder', async (c) => {
     const { ids } = await c.req.json<{ ids: number[] }>();
@@ -491,7 +544,7 @@ export function createApp(opts: { db?: Db } = {}) {
     const p = db.getProject(Number(c.req.param('id')));
     if (!p) return c.json({ error: 'not found' }, 404);
     let file = resolveBoardFile(p.kanbanPath, guard);
-    if (!file && isDir(p.kanbanPath)) file = join(p.kanbanPath, `${p.name || 'Board'}.md`);
+    if (!file && isDir(p.kanbanPath)) file = join(p.kanbanPath, `${safeFileName(p.name)}.md`);
     if (!file) return c.json({ error: 'kanban path must be a .md file or a folder' }, 400);
     if (existsSync(file)) store.addMissingLanes(file);
     else store.create(file);
@@ -602,6 +655,79 @@ export function createApp(opts: { db?: Db } = {}) {
     return c.json(autopilot.status);
   });
 
+  // --- your data: export it, clear it, or let it expire ---
+
+  /** The whole database as a download, streamed table by table so a big history isn't built in memory. */
+  app.get('/api/export', (c) => {
+    const withLogs = c.req.query('logs') === '1';
+    const stamp = new Date();
+    const day = `${stamp.getFullYear()}-${String(stamp.getMonth() + 1).padStart(2, '0')}-${String(stamp.getDate()).padStart(2, '0')}`;
+    const runColumns = (db.sql.prepare('PRAGMA table_info(runs)').all() as { name: string }[]).map((r) => r.name).filter((n) => withLogs || n !== 'log');
+    const body = ReadableStream.from(exportChunks(db, { version: VERSION, exportedAt: stamp.toISOString(), settings: settings(), projects: db.listProjects() }, runColumns));
+    return new Response(body, {
+      headers: { 'content-type': 'application/json; charset=utf-8', 'content-disposition': `attachment; filename="clauto-export-${day}.json"`, 'cache-control': 'no-store' },
+    });
+  });
+
+  /** What 'runs', 'history' and 'usage' erase; 'all' is all three. Only from this computer or your tailnet. */
+  app.post('/api/data/clear', async (c) => {
+    if (!trusted(c)) return c.json({ error: 'Clear data from this computer or your tailnet.' }, 403);
+    const { scope } = await c.req.json<{ scope: string }>();
+    if (!['runs', 'history', 'usage', 'all'].includes(scope)) return c.json({ error: 'scope must be runs, history, usage or all' }, 400);
+    if (autopilot.working || runner.activeCount > 0) return c.json({ error: 'Autopilot or a prompt is running. Stop it first, then clear.' }, 409);
+    const counts = db.tx(() => ({
+      runsBlanked: scope === 'runs' ? blankRuns(Date.now()) : 0,
+      runsDeleted: scope === 'history' || scope === 'all' ? affected("DELETE FROM runs WHERE status != 'running'") : 0,
+      tasksDeleted: scope === 'history' || scope === 'all' ? affected(`DELETE FROM tasks WHERE state NOT IN (${ACTIVE_STATES.map((s) => `'${s}'`).join(',')})`) : 0,
+      boardEventsDeleted: scope === 'history' || scope === 'all' ? affected('DELETE FROM board_events') : 0,
+      usageSnapshotsDeleted: scope === 'usage' || scope === 'all' ? affected('DELETE FROM usage_snapshots') : 0,
+    }));
+    estimator.invalidate();
+    pushState();
+    return c.json({ ok: true, scope, counts });
+  });
+
+  const affected = (sql: string, ...params: (string | number)[]) => Number(db.sql.prepare(sql).run(...params).changes);
+
+  /** Blank the text of finished runs started before `before`. The numbers the estimator learns from stay. */
+  function blankRuns(before: number): number {
+    return affected(
+      `UPDATE runs SET prompt = '', appended = '', log = '', result_text = NULL, structured = NULL, error = NULL, denials = NULL
+       WHERE started_at <= ? AND status != 'running'
+         AND (prompt != '' OR appended != '' OR log != '' OR result_text IS NOT NULL OR structured IS NOT NULL OR error IS NOT NULL OR denials IS NOT NULL)`,
+      before,
+    );
+  }
+
+  function purgeProject(id: number) {
+    return {
+      runs: affected('DELETE FROM runs WHERE project_id = ?', id),
+      tasks: affected('DELETE FROM tasks WHERE project_id = ?', id),
+      boardEvents: affected('DELETE FROM board_events WHERE project_id = ?', id),
+      // As text: a number would be bound as a real and read "snap:1.0:…".
+      meta: affected("DELETE FROM meta WHERE key LIKE 'snap:' || ? || ':%' OR key = 'ideas:' || ?", String(id), String(id)),
+    };
+  }
+
+  /** The daily clean-up. With a retention period set, old run text and board history go; old usage readings always do. */
+  function prune() {
+    const days = settings().retentionDays;
+    const out = { runsBlanked: 0, boardEventsDeleted: 0, usageSnapshotsDeleted: 0 };
+    db.tx(() => {
+      if (days > 0) {
+        const cutoff = Date.now() - days * 86_400_000;
+        out.runsBlanked = blankRuns(cutoff);
+        out.boardEventsDeleted = affected('DELETE FROM board_events WHERE ts < ?', cutoff);
+      }
+      out.usageSnapshotsDeleted = affected('DELETE FROM usage_snapshots WHERE ts < ?', Date.now() - USAGE_KEEP_DAYS * 86_400_000);
+    });
+    if (out.runsBlanked) estimator.invalidate();
+    return out;
+  }
+
+  // Unknown API paths are an error, not the web page.
+  app.all('/api/*', (c) => c.json({ error: 'not found' }, 404));
+
   // static web UI (built by `npm run build`)
   const dist = join(ROOT, 'web/dist');
   if (existsSync(dist)) {
@@ -629,6 +755,8 @@ export function createApp(opts: { db?: Db } = {}) {
   }
 
   let usageTimer: NodeJS.Timeout | null = null;
+  let pruneTimer: NodeJS.Timeout | null = null;
+  let pruneSoon: NodeJS.Timeout | null = null;
   function boot() {
     refreshProjects();
     autopilot.boot();
@@ -636,43 +764,221 @@ export function createApp(opts: { db?: Db } = {}) {
     void syncUsage();
     usageTimer = setInterval(() => void syncUsage(), USAGE_POLL_MS);
     usageTimer.unref();
+    // Once shortly after start (a server that restarts often would never reach a daily timer), then daily.
+    const safePrune = () => {
+      try {
+        prune();
+      } catch (e) {
+        console.error('[prune]', e);
+      }
+    };
+    pruneSoon = setTimeout(safePrune, 60_000);
+    pruneSoon.unref();
+    pruneTimer = setInterval(safePrune, 24 * 3600_000);
+    pruneTimer.unref();
   }
 
   function close() {
     watcher.close();
     previews.stopAll();
     if (usageTimer) clearInterval(usageTimer);
+    if (pruneTimer) clearInterval(pruneTimer);
+    if (pruneSoon) clearTimeout(pruneSoon);
   }
 
   // For a restart on code changes: let running work finish and start nothing new.
   const drain = () => autopilot.drain();
   const idle = () => !autopilot.working && !shipper.running && runner.activeCount === 0;
 
-  return { app, boot, close, drain, idle, db, autopilot, shipper, hub, usage, runner, store, estimator };
+  return { app, boot, close, drain, idle, prune, db, autopilot, shipper, hub, usage, runner, store, estimator, auth };
 }
 
+/** A request the client got wrong: the message is shown to them as is. */
+class BadRequest extends Error {}
+
+const textField = (v: unknown, key: string, fallback = ''): string => {
+  if (v === undefined || v === null) return fallback;
+  if (typeof v === 'string') return v.trim();
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  throw new BadRequest(`${key} must be text`);
+};
+
+/** A flag from JSON, or from a form that sent "true" / "false". Missing means `fallback`. */
+const boolField = (v: unknown, fallback: boolean): boolean => (v === undefined || v === null ? fallback : typeof v === 'string' ? !/^(false|0|no|off|)$/i.test(v.trim()) : !!v);
+
 function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {
-  const cfg: ProjectConfig = { ...DEFAULT_PROJECT, ...pick(input) };
-  if (!['claude', 'codex', 'both'].includes(cfg.provider)) throw new Error('Choose Claude, Codex or both');
-  if (!['claude', 'codex'].includes(cfg.leadProvider)) throw new Error('Choose a lead provider');
-  cfg.name = String(cfg.name || '').trim() || 'Untitled project';
+  const raw = { ...DEFAULT_PROJECT, ...pick(input) } as Record<string, unknown>;
+  const provider = textField(raw.provider, 'provider');
+  if (!['claude', 'codex', 'both'].includes(provider)) throw new BadRequest('Choose Claude, Codex or both');
+  const leadProvider = textField(raw.leadProvider, 'leadProvider');
+  if (!['claude', 'codex'].includes(leadProvider)) throw new BadRequest('Choose a lead provider');
+  const effort = textField(raw.effort, 'effort');
+  if (effort && !EFFORTS.includes(effort as Effort)) throw new BadRequest(`effort must be one of ${EFFORTS.join(', ')}`);
+  if (raw.allowedTools !== undefined && raw.allowedTools !== null && !Array.isArray(raw.allowedTools)) throw new BadRequest('allowedTools must be a list');
+  const cfg: ProjectConfig = {
+    provider: provider as ProviderMode,
+    leadProvider: leadProvider as Provider,
+    name: textField(raw.name, 'name') || 'Untitled project',
+    dir: '',
+    kanbanPath: '',
+    testCommand: textField(raw.testCommand, 'testCommand'),
+    runCommand: textField(raw.runCommand, 'runCommand'),
+    runUrl: textField(raw.runUrl, 'runUrl'),
+    dial: Number.isFinite(Number(raw.dial)) && raw.dial !== null && raw.dial !== '' ? clamp(Number(raw.dial), 0, 1) : DEFAULT_PROJECT.dial,
+    allowedTools: ((raw.allowedTools as unknown[] | null | undefined) ?? []).map((t) => (typeof t === 'string' ? t.trim() : '')).filter(Boolean),
+    autoPermissions: boolField(raw.autoPermissions, true),
+    extraInstructions: textField(raw.extraInstructions, 'extraInstructions'),
+    baseBranch: textField(raw.baseBranch, 'baseBranch'),
+    pushBranch: textField(raw.pushBranch, 'pushBranch'),
+    allowPush: boolField(raw.allowPush, false),
+    autoDone: boolField(raw.autoDone, false),
+    enabled: boolField(raw.enabled, true),
+  };
   for (const k of ['dir', 'kanbanPath'] as const) {
-    const v = String(cfg[k] || '').trim().replace(/^~(?=[\\/]|$)/, homedir());
-    if (v && !isAbsolute(v)) throw new Error(`${k === 'dir' ? 'Project folder' : 'Kanban path'} must be an absolute path`);
+    const v = textField(raw[k], k).replace(/^~(?=[\\/]|$)/, homedir());
+    if (v && !isAbsolute(v)) throw new BadRequest(`${k === 'dir' ? 'Project folder' : 'Kanban path'} must be an absolute path`);
     cfg[k] = v ? resolve(v) : '';
   }
-  cfg.pushBranch = String(cfg.pushBranch ?? '').trim();
-  cfg.runCommand = String(cfg.runCommand ?? '').trim();
-  cfg.runUrl = String(cfg.runUrl ?? '').trim();
-  if (cfg.runUrl && !/^https?:\/\/\S+$/i.test(cfg.runUrl)) throw new Error('App address must start with http:// or https://');
+  if (cfg.runUrl && !/^https?:\/\/\S+$/i.test(cfg.runUrl)) throw new BadRequest('App address must start with http:// or https://');
   const problem = branchNameProblem(cfg.pushBranch);
-  if (problem) throw new Error(`Push branch "${cfg.pushBranch}": ${problem}`);
-  cfg.dial = clamp(Number(cfg.dial), 0, 1);
-  cfg.allowedTools = (cfg.allowedTools ?? []).map((t) => String(t).trim()).filter(Boolean);
-  cfg.autoPermissions = cfg.autoPermissions !== false;
-  if (!cfg.model) delete cfg.model;
-  if (!cfg.effort) delete cfg.effort;
+  if (problem) throw new BadRequest(`Push branch "${cfg.pushBranch}": ${problem}`);
+  const model = textField(raw.model, 'model');
+  if (model) cfg.model = model;
+  if (effort) cfg.effort = effort as Effort;
   return cfg;
+}
+
+const RETENTION_DAYS = [0, 7, 30, 90, 180, 365];
+const HH_MM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * The settings a PUT would produce: the stored ones with each given field checked and, for numbers, clamped.
+ * Anything wrong rejects the whole request, so nothing is half-saved. Unknown fields are ignored.
+ */
+function parseSettings(body: unknown, prev: Settings): Settings {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BadRequest('Settings must be a JSON object');
+  const b = body as Record<string, unknown>;
+  const next: Settings = structuredClone(prev);
+  const has = (o: Record<string, unknown>, k: string) => o[k] !== undefined;
+  const number = (v: unknown, key: string): number => {
+    const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN;
+    if (!Number.isFinite(n)) throw new BadRequest(`${key} must be a number`);
+    return n;
+  };
+  const string = (v: unknown, key: string, max: number): string => {
+    if (typeof v !== 'string') throw new BadRequest(`${key} must be text`);
+    return v.trim().slice(0, max);
+  };
+  const oneOf = <T extends string>(v: unknown, key: string, allowed: readonly T[]): T => {
+    if (!allowed.includes(v as T)) throw new BadRequest(`${key} must be ${allowed.join(' or ')}`);
+    return v as T;
+  };
+  const rung = (v: unknown, key: string): Rung | null => {
+    const r = v as Partial<Rung> | null;
+    const model = typeof r?.model === 'string' ? r.model.trim().slice(0, 100) : '';
+    return model && EFFORTS.includes(r?.effort as Effort) ? { model, effort: r!.effort as Effort } : null;
+  };
+
+  if (has(b, 'windowBudgetPct')) next.windowBudgetPct = clamp(number(b.windowBudgetPct, 'windowBudgetPct'), 1, 100);
+  if (has(b, 'weeklyCapPct')) next.weeklyCapPct = clamp(number(b.weeklyCapPct, 'weeklyCapPct'), 1, 100);
+  if (has(b, 'apiWindowUsd')) next.apiWindowUsd = clamp(number(b.apiWindowUsd, 'apiWindowUsd'), 0.1, 100_000);
+  if (has(b, 'apiWeekUsd')) next.apiWeekUsd = clamp(number(b.apiWeekUsd, 'apiWeekUsd'), 0.1, 100_000);
+  if (has(b, 'probeIntervalMin')) next.probeIntervalMin = clamp(Math.round(number(b.probeIntervalMin, 'probeIntervalMin')), 1, 120);
+  if (has(b, 'retentionDays')) {
+    const days = number(b.retentionDays, 'retentionDays');
+    if (!RETENTION_DAYS.includes(days)) throw new BadRequest(`retentionDays must be one of ${RETENTION_DAYS.join(', ')}`);
+    next.retentionDays = days;
+  }
+  if (has(b, 'weeklyDays')) {
+    const days = b.weeklyDays;
+    if (!Array.isArray(days) || days.length !== 7) throw new BadRequest('weeklyDays must be 7 numbers, Monday to Sunday');
+    next.weeklyDays = days.map((d) => {
+      const n = number(d, 'weeklyDays');
+      if (n < 0) throw new BadRequest('weeklyDays must not be negative');
+      return clamp(Math.round(n), 0, 100);
+    });
+  }
+  for (const k of ['weeklyRamp', 'resumeOnWeeklyReset', 'startOnBoot'] as const) if (has(b, k)) next[k] = boolField(b[k], prev[k]);
+
+  if (has(b, 'defaultProvider')) next.defaultProvider = oneOf(b.defaultProvider, 'defaultProvider', ['claude', 'codex']);
+  if (has(b, 'billing')) next.billing = oneOf(b.billing, 'billing', ['subscription', 'api']);
+  if (has(b, 'codexModel')) next.codexModel = string(b.codexModel, 'codexModel', 100) || 'default';
+  if (has(b, 'economyNote')) next.economyNote = string(b.economyNote, 'economyNote', 2000);
+
+  if (has(b, 'activeHours')) {
+    const h = b.activeHours as Record<string, unknown> | null;
+    if (!h || typeof h !== 'object' || Array.isArray(h)) throw new BadRequest('activeHours must be an object');
+    if (has(h, 'enabled')) next.activeHours.enabled = boolField(h.enabled, prev.activeHours.enabled);
+    for (const k of ['start', 'end'] as const) {
+      if (!has(h, k)) continue;
+      if (typeof h[k] !== 'string' || !HH_MM.test(h[k] as string)) throw new BadRequest(`activeHours.${k} must be a time like 23:00`);
+      next.activeHours[k] = h[k] as string;
+    }
+  }
+  if (has(b, 'notifications')) {
+    const n = b.notifications as Record<string, unknown> | null;
+    if (!n || typeof n !== 'object' || Array.isArray(n)) throw new BadRequest('notifications must be an object');
+    for (const k of Object.keys(prev.notifications) as (keyof Settings['notifications'])[]) if (has(n, k)) next.notifications[k] = boolField(n[k], prev.notifications[k]);
+  }
+  if (has(b, 'ladder')) {
+    if (!Array.isArray(b.ladder)) throw new BadRequest('ladder must be a list of model and effort steps');
+    const steps = b.ladder.map((r, i) => rung(r, `ladder[${i}]`)).filter((r): r is Rung => !!r).slice(0, 50);
+    if (!steps.length) throw new BadRequest(`ladder needs at least one step with a model and an effort (${EFFORTS.join(', ')})`);
+    next.ladder = steps;
+  }
+  if (has(b, 'ideas')) {
+    const ideas = rung({ ...prev.ideas, ...(b.ideas as object) }, 'ideas');
+    if (!ideas) throw new BadRequest(`ideas needs a model and an effort (${EFFORTS.join(', ')})`);
+    next.ideas = ideas;
+  }
+  return next;
+}
+
+const MAX_BODY_BYTES = 10 * 1024 * 1024;
+const USAGE_KEEP_DAYS = 90;
+/** What toSummary reads, so a run list never loads each run's log. */
+const SUMMARY_COLUMNS = 'id, kind, project_id, task_id, provider, model, effort, preset, prompt, status, started_at, ended_at, result_text, cost_units, estimate, actual_window, actual_week, error';
+
+/** The port the browser used: what a proxy says it forwarded, else the Host header, else the scheme's default. */
+function publicPort(c: Context): number {
+  const forwarded = Number(c.req.header('x-forwarded-port')?.split(',')[0]);
+  if (Number.isInteger(forwarded) && forwarded > 0) return forwarded;
+  const inHost = /:(\d+)$/.exec(c.req.header('host') ?? '');
+  if (inHost) return Number(inHost[1]);
+  const proto = c.req.header('x-forwarded-proto')?.split(',')[0].trim() ?? new URL(c.req.url).protocol.replace(':', '');
+  return proto === 'https' ? 443 : 80;
+}
+
+/** A project name as a file name: nothing a file system or a path would take for something else. */
+function safeFileName(name: string): string {
+  const clean = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').replace(/^[. ]+|[. ]+$/g, '').slice(0, 100).replace(/[. ]+$/, '');
+  return /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(clean) || !clean ? (clean ? `${clean} Board` : 'Project Board') : clean;
+}
+
+/** The export file: small tables whole, big ones a page at a time. Rows keep the database's column names. */
+function* exportChunks(db: Db, head: Record<string, unknown>, runColumns: string[]): Generator<Uint8Array> {
+  const bytes = (s: string) => Buffer.from(s);
+  yield bytes(`{${Object.entries(head).map(([k, v]) => `${JSON.stringify(k)}:${JSON.stringify(v)}`).join(',')}`);
+  const tables: [string, string][] = [['runs', runColumns.join(', ')], ['tasks', '*'], ['board_events', '*'], ['usage_snapshots', '*']];
+  for (const [table, columns] of tables) {
+    yield bytes(`,\n${JSON.stringify(table)}:[`);
+    const page = db.sql.prepare(`SELECT ${columns} FROM ${table} WHERE id > ? ORDER BY id LIMIT 200`);
+    let last = 0;
+    let first = true;
+    for (;;) {
+      const rows = page.all(last) as { id: number }[];
+      if (!rows.length) break;
+      let chunk = '';
+      for (const r of rows) {
+        chunk += `${first ? '' : ','}\n${JSON.stringify(r)}`;
+        first = false;
+      }
+      yield bytes(chunk);
+      last = rows[rows.length - 1].id;
+    }
+    yield bytes('\n]');
+  }
+  yield bytes('}\n');
 }
 
 function pick(input: Partial<ProjectConfig>): Partial<ProjectConfig> {

@@ -64,8 +64,18 @@ export function servicePath(): string {
 
 // --- Linux: systemd --------------------------------------------------------
 
+/**
+ * A value in a unit file: double-quoted so spaces survive, with \ and " escaped.
+ * Systemd also expands %specifiers everywhere and $VARS in ExecStart, so those are doubled.
+ */
+export function systemdQuote(s: string, exec = false): string {
+  const v = s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%');
+  return `"${exec ? v.replace(/\$/g, '$$$$') : v}"`;
+}
+
 export function unitText(port: number): string {
   const uid = userInfo().uid;
+  const env = (name: string, value: string) => `Environment=${systemdQuote(`${name}=${value}`)}`;
   return `[Unit]
 Description=Clauto: usage-aware AI prompting and kanban autopilot
 After=network-online.target
@@ -73,13 +83,13 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=${repoRoot()}
-ExecStart=${process.execPath} ${cliPath()} serve --port ${port} --restart-on-change
+WorkingDirectory=${repoRoot().replace(/%/g, '%%')}
+ExecStart=${systemdQuote(process.execPath, true)} ${systemdQuote(cliPath(), true)} serve --port ${port} --restart-on-change
 Restart=always
 RestartSec=5
-Environment=PATH=${servicePath()}
-Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${uid}/bus
-Environment=NODE_ENV=production
+${env('PATH', servicePath())}
+${env('DBUS_SESSION_BUS_ADDRESS', `unix:path=/run/user/${uid}/bus`)}
+${env('NODE_ENV', 'production')}
 # Stopping the service also stops any running claude child; the task resumes on next start.
 KillMode=control-group
 TimeoutStopSec=20
@@ -177,11 +187,48 @@ function runHidden(vbs: string) {
   spawn('wscript.exe', ['//B', '//Nologo', vbs], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
 }
 
+/** Does `ps` / `tasklist` output describe a Clauto process? A node image on Windows, a command line running cli.ts elsewhere. */
+export function looksLikeClauto(output: string, win = isWin): boolean {
+  if (win) return /^"?node(\.exe)?"?(,|$)/i.test(output.trim().split(/\r?\n/)[0] ?? '');
+  return output.includes('cli.ts');
+}
+
+function describeProcess(pid: number): string {
+  try {
+    return isWin ? sh('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH']) : sh('ps', ['-o', 'command=', '-p', String(pid)]);
+  } catch {
+    return ''; // no such process
+  }
+}
+
+/** The pid file outlives crashes, and the OS reuses pids: never kill by a number that may now be someone else's program. */
+export function isClautoPid(pid: number, describe: (pid: number) => string = describeProcess): boolean {
+  return Number.isInteger(pid) && pid > 0 && looksLikeClauto(describe(pid));
+}
+
+/** Remove the pid file when it still names this process (a clean exit). */
+export function clearPidFile(pid = process.pid) {
+  try {
+    if (Number(readFileSync(pidFile(), 'utf8')) === pid) unlinkSync(pidFile());
+  } catch {
+    // no file, or already gone
+  }
+}
+
 /** Stop the process in the pid file and everything under it (the supervisor, server and any claude run). */
 export function killPidFile(): boolean {
   if (!existsSync(pidFile())) return false;
   const pid = Number(readFileSync(pidFile(), 'utf8'));
   let killed = false;
+  if (!isClautoPid(pid)) {
+    // A stale file: that process is gone, or the number now belongs to something else.
+    try {
+      unlinkSync(pidFile());
+    } catch {
+      // already gone
+    }
+    return false;
+  }
   if (isWin) {
     killed = spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).status === 0;
   } else {

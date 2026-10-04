@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Project, ProjectConfig, Settings } from '../../shared/types.ts';
@@ -12,9 +12,10 @@ export function defaultDataDir(): string {
   return join(process.env.XDG_DATA_HOME ?? join(homedir(), '.local/share'), 'clauto');
 }
 
+/** Holds prompts, logs and the PIN hash, so only the owner gets in (Windows ignores the mode). */
 export function dataDir(): string {
   const dir = process.env.CLAUTO_DATA_DIR ?? defaultDataDir();
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;
 }
 
@@ -111,6 +112,8 @@ export const DEFAULT_SETTINGS: Settings = {
     'Work economically: read only the files you need, avoid re-reading files, skip optional exploration, and keep your final reply short.',
   probeIntervalMin: 12,
   startOnBoot: false,
+  // Off until the user chooses: an upgrade must never delete existing history.
+  retentionDays: 0,
 };
 
 export const DEFAULT_PROJECT: ProjectConfig = {
@@ -138,19 +141,38 @@ export class Db {
 
   constructor(file = join(dataDir(), 'clauto.db')) {
     this.sql = new DatabaseSync(file);
-    this.sql.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+    // The timeout first, so a second process opening the file at the same time waits instead of failing.
+    this.sql.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;');
     this.migrate();
+    if (process.platform !== 'win32' && file !== ':memory:') {
+      // Best effort: the data folder is already owner-only, this covers a folder that existed before.
+      for (const f of [file, `${file}-wal`, `${file}-shm`]) {
+        try {
+          chmodSync(f, 0o600);
+        } catch {
+          // not there (yet) or not ours
+        }
+      }
+    }
   }
 
+  /** One step per transaction, reading the version inside it so two processes starting together never run a step twice. */
   private migrate() {
-    this.sql.exec('CREATE TABLE IF NOT EXISTS schema_version (v INTEGER NOT NULL)');
-    const row = this.sql.prepare('SELECT v FROM schema_version').get() as { v: number } | undefined;
-    let v = row?.v ?? 0;
-    if (!row) this.sql.prepare('INSERT INTO schema_version (v) VALUES (0)').run();
-    for (; v < MIGRATIONS.length; v++) {
-      this.tx(() => {
+    for (let done = false; !done; ) {
+      done = this.tx(() => {
+        this.sql.exec('CREATE TABLE IF NOT EXISTS schema_version (v INTEGER NOT NULL)');
+        const row = this.sql.prepare('SELECT v FROM schema_version').get() as { v: number } | undefined;
+        const v = row?.v ?? 0;
+        if (!row) this.sql.prepare('INSERT INTO schema_version (v) VALUES (0)').run();
+        if (v > MIGRATIONS.length) {
+          throw new Error(
+            `This database was created by a newer version of Clauto (schema ${v}, this one knows ${MIGRATIONS.length}). Update Clauto, or point CLAUTO_DATA_DIR at a different folder.`,
+          );
+        }
+        if (v === MIGRATIONS.length) return true;
         this.sql.exec(MIGRATIONS[v]);
         this.sql.prepare('UPDATE schema_version SET v = ?').run(v + 1);
+        return false;
       });
     }
   }

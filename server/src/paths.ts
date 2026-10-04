@@ -1,4 +1,4 @@
-import { realpathSync, statSync, readdirSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readSync, realpathSync, statSync, readdirSync } from 'node:fs';
 import { resolve, sep, join, dirname } from 'node:path';
 import type { Project } from '../../shared/types.ts';
 
@@ -59,17 +59,39 @@ export function isDir(p: string): boolean {
   }
 }
 
+/** The first bytes of a file: enough for front matter, without loading a vault's big notes. */
+function head(file: string, bytes = 400): string {
+  const fd = openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(bytes);
+    return buf.toString('utf8', 0, readSync(fd, buf, 0, bytes, 0));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The board found in each folder: the app state asks for it on every push, and a rescan reads every note's head. */
+const found = new Map<string, string>();
+
 /** A kanban path may be the board file itself or a folder holding it. */
 export function resolveBoardFile(kanbanPath: string, guard: PathGuard): string | null {
   guard.assert(kanbanPath);
   if (!isDir(kanbanPath)) return kanbanPath.endsWith('.md') ? kanbanPath : null;
+  const cached = found.get(kanbanPath);
+  if (cached && existsSync(cached)) return cached;
+  found.delete(kanbanPath);
   const files = readdirSync(kanbanPath)
     .filter((f) => f.endsWith('.md'))
     .sort();
   for (const f of files) {
     const full = join(kanbanPath, f);
-    const head = readFileSync(full, 'utf8').slice(0, 400);
-    if (/^---[\s\S]*?kanban-plugin:\s*\w+[\s\S]*?---/m.test(head)) return full;
+    try {
+      if (!/^---[\s\S]*?kanban-plugin:\s*\w+[\s\S]*?---/m.test(head(full))) continue;
+    } catch {
+      continue; // unreadable or removed since the listing
+    }
+    found.set(kanbanPath, full);
+    return full;
   }
   return null;
 }

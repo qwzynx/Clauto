@@ -1,10 +1,10 @@
 import { serve } from '@hono/node-server';
-import { createInterface } from 'node:readline/promises';
 import { networkInterfaces } from 'node:os';
+import { resolve } from 'node:path';
 import { createApp } from './app.ts';
 import { Db } from './db.ts';
 import { Auth } from './auth.ts';
-import { installService, uninstallService } from './service.ts';
+import { installService, uninstallService, clearPidFile } from './service.ts';
 import * as launcher from './launcher.ts';
 import { exitOnCodeChange } from './reload.ts';
 import type { AppState } from '../../shared/types.ts';
@@ -44,18 +44,29 @@ Setup
   uninstall [--purge]   remove the service, command and launcher entry (--purge: also your data)
 
 Advanced
-  serve [--port 4711] [--host ::] [--restart-on-change]
+  serve [--port 4711] [--host ::] [--data-dir <folder>] [--restart-on-change]
                                     run the server in the foreground
-                                    (--restart-on-change: exit when server code changes, for a supervisor to restart)
+                                    (--data-dir: keep the database and logs in another folder, e.g. for development;
+                                     --restart-on-change: exit when server code changes, for a supervisor to restart)
   install-service [--boot] | uninstall-service
   supervise [--port 4711]           keep the server running, restarting it if it exits (the Windows service)`;
 
 async function main() {
   const [cmd = 'help', ...args] = process.argv.slice(2);
+  // Before anything opens the data folder, so it works the same on every OS (no `VAR=x node …` needed).
+  const dataFolder = flag(args, 'data-dir');
+  if (dataFolder) process.env.CLAUTO_DATA_DIR = resolve(dataFolder);
   const port = launcher.resolvePort(flag(args, 'port'));
 
   switch (cmd) {
     case 'serve': {
+      // A stray rejection (a failed notification, a dropped connection) shouldn't take a running autopilot down.
+      process.on('unhandledRejection', (reason) => console.error('[unhandled rejection]', reason));
+      // Anything else leaves the process in an unknown state: log it and let the service supervisor restart us.
+      process.on('uncaughtException', (err) => {
+        console.error('[uncaught exception]', err);
+        process.exit(1);
+      });
       const host = flag(args, 'host') ?? process.env.CLAUTO_HOST ?? '::';
       const server = createApp();
       serve({ fetch: server.app.fetch, port, hostname: host }, () => {
@@ -68,6 +79,7 @@ async function main() {
       const exit = () => process.exit(0);
       process.on('SIGTERM', exit);
       process.on('SIGINT', exit);
+      process.on('exit', () => clearPidFile());
       break;
     }
     case 'open':
@@ -100,11 +112,13 @@ async function main() {
       await launcher.update(port);
       break;
     case 'set-pin': {
-      let pin = args[0];
-      if (!pin) {
-        const rl = createInterface({ input: process.stdin, output: process.stdout });
-        pin = (await rl.question('New PIN (4–12 digits): ')).trim();
-        rl.close();
+      let pin = args[0]?.startsWith('--') ? undefined : args[0];
+      if (pin) {
+        console.log('Note: a PIN typed on the command line stays in your shell history. Run `clauto set-pin` with no argument to be asked for it privately.');
+      } else {
+        const [first, again] = await launcher.askHidden(['New PIN (6–12 digits): ', 'Repeat the PIN: ']);
+        if (first !== again) throw new Error('The PINs did not match; nothing was changed.');
+        pin = first;
       }
       new Auth(new Db()).setPin(pin);
       console.log('PIN set. Devices that used the old PIN will need the new one.');

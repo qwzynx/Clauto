@@ -7,6 +7,17 @@ import { linkTargets, linkedNotes, notesSection, vaultDenyRules, vaultRoot } fro
 import { taskPrompt } from '../src/autopilot/task.ts';
 import { canonical } from '../src/paths.ts';
 
+/** An absolute path as Claude's permission rules spell it: "//home/me/Vault", and "//c/Users/me/Vault" on Windows. */
+function ruleRoot(p: string): string {
+  const posix = process.platform === 'win32' ? p.replace(/\\/g, '/').replace(/^([a-zA-Z]):/, (_, d: string) => `/${d.toLowerCase()}`) : p;
+  return '/' + posix.replace(/[*?[\]\\]/g, '\\$&'); // glob characters in a path are escaped
+}
+
+test('permission rule paths are spelled the way Claude reads them', () => {
+  if (process.platform === 'win32') assert.equal(ruleRoot('C:\\Users\\me\\Vault'), '//c/Users/me/Vault');
+  else assert.equal(ruleRoot('/home/me/Vault'), '//home/me/Vault');
+});
+
 function vault() {
   const root = mkdtempSync(join(tmpdir(), 'clauto-vault-'));
   const put = (rel: string, text: string) => {
@@ -59,7 +70,12 @@ test('reads only what the card links to: no second-level links, nothing outside 
   const { root, board } = vault();
   const outside = mkdtempSync(join(tmpdir(), 'clauto-outside-'));
   writeFileSync(join(outside, 'Leak.md'), 'outside');
-  symlinkSync(join(outside, 'Leak.md'), join(root, 'Specs/Link.md'));
+  try {
+    symlinkSync(join(outside, 'Leak.md'), join(root, 'Specs/Link.md'));
+  } catch (e) {
+    // Windows only lets accounts with the privilege create file symlinks; the rest of the test still holds without one.
+    if ((e as NodeJS.ErrnoException).code !== 'EPERM') throw e;
+  }
   const notes = linkedNotes(board, `[[Specs/Login]] [[Gone]] [[.trash/Gone]] [[Link]] [x](../../${'..'}/etc/passwd.md) [[Work]] [[Missing]]`);
   assert.deepEqual(notes.map((n) => n.path), ['Specs/Login.md']);
   assert.ok(!notes.some((n) => n.text.includes('private diary')));
@@ -93,7 +109,7 @@ test('deny rules keep Claude out of a vault outside its folder', () => {
   const { root, board } = vault();
   const repo = mkdtempSync(join(tmpdir(), 'clauto-repo-'));
   const rules = vaultDenyRules([board], repo);
-  const r = '/' + canonical(root);
+  const r = ruleRoot(canonical(root));
   for (const rule of [`Read(${r})`, `Read(${r}/**)`, `Edit(${r})`, `Edit(${r}/**)`]) assert.ok(rules.includes(rule), rule);
   assert.ok(rules.every((x) => !x.includes(canonical(repo))));
 });
@@ -103,13 +119,13 @@ test('with its folder inside the vault, Claude is denied everything else in the 
   put('Code/app/main.ts', '');
   put('Code/other/x.md', '');
   const rules = vaultDenyRules([board], join(root, 'Code/app'));
-  const at = (rel: string) => `Read(/${rel ? join(canonical(root), rel) : canonical(root)})`;
+  const at = (rel: string) => `Read(${ruleRoot(rel ? join(canonical(root), rel) : canonical(root))})`;
   for (const rel of ['Secret.md', 'Specs', 'Boards', '.obsidian', 'Code/other']) assert.ok(rules.includes(at(rel)), rel);
   for (const rel of ['', 'Code', 'Code/app']) assert.ok(!rules.includes(at(rel)), rel || 'vault root');
 });
 
 test('when the folder is the vault itself, only the board is denied', () => {
   const { root, board } = vault();
-  const b = '/' + canonical(board);
+  const b = ruleRoot(canonical(board));
   assert.deepEqual(vaultDenyRules([board], root), [`Read(${b})`, `Read(${b}/**)`, `Edit(${b})`, `Edit(${b}/**)`]);
 });

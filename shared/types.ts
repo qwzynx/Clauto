@@ -99,6 +99,12 @@ export interface Settings {
   economyNote: string;
   probeIntervalMin: number;
   startOnBoot: boolean;
+  /**
+   * Days to keep the text of finished runs (prompt, log, reply) and the board history. Older ones are
+   * blanked or deleted daily; numbers the estimator learns from stay. 0 keeps everything forever.
+   * Allowed: 0, 7, 30, 90, 180, 365.
+   */
+  retentionDays: number;
 }
 
 export interface WindowState {
