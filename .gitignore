@@ -3,3 +3,4 @@ web/dist/
 *.log
 .clauto-dev/
 .runtime/
+.claude/worktrees/

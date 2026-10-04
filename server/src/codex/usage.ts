@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline';
 import { killTree } from '../platform.ts';
 import type { RateInfo } from '../claude/types.ts';
 import { codexBin, codexEnv } from './codex.ts';
+import { VERSION } from '../version.ts';
 
 export function parseCodexRate(result: any): RateInfo | null {
   const buckets = result?.rateLimitsByLimitId;
@@ -51,6 +52,6 @@ export function fetchCodexUsage(): Promise<{ rate: RateInfo | null; error: strin
         done(rate, rate ? null : 'No ChatGPT quota reported. Sign in with codex login.');
       }
     });
-    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'clauto', title: 'Clauto', version: '0.1.0' } } });
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'clauto', title: 'Clauto', version: VERSION } } });
   });
 }

@@ -80,7 +80,16 @@ The server listens on all interfaces:
 | your Tailscale tailnet (`100.64.0.0/10`) | trusted |
 | other LAN devices | PIN once per device (long-lived cookie) |
 
-Set the PIN in **Settings → Access** or with `clauto set-pin`. The PIN can only be changed from a trusted address. To install the PWA on a phone you need HTTPS, e.g. `tailscale serve 4711`.
+Set the PIN (6–12 digits) in **Settings → Access**, or with `clauto set-pin`, which asks for it without echoing it. The PIN can only be changed from a trusted address. To install the PWA on a phone you need HTTPS, e.g. `tailscale serve 4711`. A tailnet address counts only when it arrives on the tailnet interface.
+
+**Before you open it up, know this:**
+- On a LAN the connection is plain HTTP.
+- Anyone with the PIN can control Clauto, and that includes running commands on this computer through project test and run commands and the AI tools.
+- Repeated wrong PINs lock PIN login for 15 minutes and send a notification.
+
+Never expose Clauto to the internet: no `tailscale funnel`, public tunnels or port forwarding. Behind a local proxy such as `tailscale serve`, a request is judged by the client address the proxy forwards.
+
+The API answers only to known host names, and accepts changes only as JSON from its own origin, so web pages you visit can't drive it through your browser. If you reach Clauto under another name, list it in `CLAUTO_ALLOWED_HOSTS` (comma-separated, `*.example.com` allowed) in the service's environment. See [SECURITY.md](SECURITY.md).
 
 ## Projects
 
@@ -126,7 +135,9 @@ Protocol references: [non-interactive Codex](https://learn.chatgpt.com/docs/non-
   - Autopilot never pushes unless you turn on *Allow pushing* for the project. Even then it only pushes `clauto/*` branches, never with force. The base branch (or the push branch, if set) is pushed only when you press **Merge & push** in *Review & push*.
   - Commits are yours: Clauto removes any `Co-Authored-By` or "Generated with" lines, and Claude runs have attribution turned off.
   - A dirty working tree, or a repo where git has no `user.name`/`user.email` to commit as, puts the project on hold, with one notification, instead of blocking cards. It resumes by itself once that's fixed.
-  - A board file that lives inside the repo is never committed as the AI's work.
+  - A board file that lives inside the repo, or in a subfolder of it, is never committed as the AI's work.
+  - A board that lacks one of the lanes autopilot needs (This week, Doing, Blocked, Testing, and Done with *auto-Done*) puts the project on hold with the missing lanes named.
+  - If the AI committed or switched branches anyway, Clauto returns to the task branch and keeps its commits as the card's work. A branch with no changes never goes straight to Done.
 - **Effort:** one dial for all of autopilot, with five stops: Fastest, Fast, Auto, Thorough and Max. On **Auto** each card runs on what its project's dial (or pinned model, or tag) picks for it. The other stops start from that same pick and spend less or more on the card: about a sixth, a third, 1.6× or 2.5× as much. Within that budget the card keeps its model whenever it can and only the effort moves, so a big card that Auto would run on Opus at max effort runs on Opus at medium on Fast, and at low on Fastest. Only a card whose model doesn't fit the budget at any effort moves to a cheaper model. A pinned or tagged model always stays, and a tag that names its effort (`#opus max`) runs exactly as written. Fastest and Fast also add the "work economically" note. A change applies from the next card.
 - **Picking the model:** a card's tag wins, then the project's pinned model and effort, then the project's dial. On Auto the card is sized first, from what it asks for. Its first verb sets where it starts: a typo, rename or version bump is small, adding tests or docs a little more, a fix or a plain noun phrase sits in the middle, a feature (add, implement, build, support) higher, and a refactor, migration, rewrite, security or race-condition card highest. Steps, "should" and "must" lines, file and folder names, code blocks, a wide reach ("everywhere", "every list") and linked notes push it up; "just", "only" and "small" pull it down. "Add comment support" is a feature, "add comments to the parser" a chore. Clauto's own `↳` notes and the text of linked notes never count. The size picks a rung: a typo starts from the middle of the ladder, a big refactor near the top. Every card says how it was picked, on its *picked up* note and in the Autopilot panel, e.g. `opus/high · size .57 (feature, 3 criteria, 2 files) · +1 rung: 3 of last 6 mid cards needed a fix · Fast: effort ↓ · pacing: on track`. In paired mode the reviewer is picked the same way, a rung below the implementer and under the same effort setting; only the effort of a tag or pin carries over to it, since the model is the implementer's.
 - **Learning from outcomes:** for each project and size of card (small, medium, big), Clauto marks how its finished cards turned out: clean and cheaper than estimated, clean, passed only after a retry, blocked after failing twice, or sent back by you (moved from Testing or Done to This week or Backlog, or discarded in *Review & push*). From three cards on, the pick for that size moves up to two rungs: up after failures, down after clean and cheap cards. It fades with a half-life of three weeks and starts over when you change the ladder. Tags and pins are your call and teach nothing, and a failure under Fast or Fastest, or a success under Thorough or Max, counts half. A card whose last round failed or was sent back starts its next round a rung above what that round ran on. Turn it off with *Learn from outcomes* in Settings.
@@ -134,16 +145,19 @@ Protocol references: [non-interactive Codex](https://learn.chatgpt.com/docs/non-
 - **Running ahead:** if the top card needs more than is left of the window budget (see *Budgets*), autopilot looks at the next few cards, in order, and starts the first that fits, with a `ran ahead of "…"` note on its card. The top card is checked first on every pass, so it starts as soon as it fits. Only that wait lets a later card go first: the weekly cap, a used-up day share, an unavailable provider and a hit usage limit hold everything. *Run ahead* in Settings is how many cards to look at (2 by default, 0 turns it off, 3 at most).
 - **Pacing:** with the plan's limits reported, autopilot leans each Auto or dial pick one effort step. Up when the week is heading well short of its cap with only a few days left (and this window has room), or when a 5-hour window is about to end with a good part of its budget unused; down when the week is heading past the cap. It goes by the week's average and its last three days, and the Usage panel shows the same projection (`On pace for ~58% by Thu 09:00 (cap 80%)`, `At this pace the budget runs out at 16:40`, and a "leaning up one step" chip). Tags and pins aren't leaned. Turn it off with *Pace by the week* in Settings.
 - **Controls:**
-  - **Pause** stops after the current task.
+  - **Pause** stops right away without failing the card, and the task continues where it left off when you start autopilot again.
   - **Stop now** kills the running task and moves its card to Blocked.
   - **Active hours** (optional) limit when autopilot runs, e.g. only at night.
+  - While a task waits (paused, outside active hours, or for a limit or an outage), its unfinished changes are parked in a temporary commit on its branch and your checkout goes back to the base branch, so your own work isn't mixed into the card's. Resuming restores them exactly as the AI left them; the temporary commit never reaches the final history. If you left uncommitted changes of your own in the meantime, the task waits for you to commit or stash them.
+  - If three cards in a row are blocked because their runs keep erroring (an expired login, a broken CLI), autopilot pauses with a notification instead of blocking the whole lane.
 - **Budgets:**
   - Autopilot uses up to *Budget per 5-hour window*, then waits for the window to reset. Before a card starts it checks that the whole task fits what is left: the top of its first run's estimated range (the p75 once the estimate has learned from 12 or more of your runs, else the p90), plus what the later runs a task usually needs, learned from your finished tasks (fix runs, the review). A card that doesn't fit waits for the next window, or lets a smaller one run ahead. In a fresh window (5% used or less) a card starts regardless, or nothing big would ever run. In paired mode the second provider's run is checked against its own account.
   - Reaching the *Weekly cap* stops it completely until you change the limits (optionally, until the weekly reset). With the cap planned by day, the days count from the weekly reset once Clauto knows it (a Thursday 09:00 reset starts the first day on Thursday at 09:00, and the shares are read from Thursday on), and a used-up day share waits for the next day to start, not for midnight.
   - Clauto remembers the 5-hour and weekly reset times, checks the clock every minute while it waits, and continues once a reset has passed. If a limit is hit and the reset time is unknown, Claude's usage report (read every 5 minutes) shows when it's lifted. Without the report, Clauto waits 5 hours, the longest a window lasts, and then checks.
 - **Crash safety:**
   - Every step is written to SQLite before it happens.
-  - After a crash or restart, an interrupted task resumes its saved CLI session (`--resume`). Finished work is never run again.
+  - After a crash or restart, an interrupted task resumes its saved CLI session (`--resume`). If that session is gone, it starts afresh from the card. Finished work is never run again.
+  - CLI processes left running by a crash are stopped when Clauto starts again, so two runs never work in one checkout.
 
 ## Review & push
 
@@ -186,11 +200,24 @@ Codex has no dollar cost, so Clauto prices each run's tokens like a list price (
 
 ## Permissions
 
-Runs get `--permission-mode dontAsk` plus the project allowlist: Read/Edit/Write/Glob/Grep, read-only git, `ls`, your test command, and whatever you add. Anything else is denied, and the card goes to Blocked with the denied tool named.
+Each project has an allowlist: Read/Edit/Write/Glob/Grep, read-only git, `ls`, your test command, and whatever you add.
 
-## Data
+- **Auto permissions** (on by default for new projects): Claude runs with `--permission-mode auto`. Claude's own safety check approves actions outside the list and refuses risky ones.
+- **Auto permissions off:** runs get `--permission-mode dontAsk`. Anything outside the list is denied, and the card goes to Blocked with the denied tool named.
+- **Always denied:**
+  - Pushing, either way. Clauto pushes only when you allow it.
+  - On autopilot cards, git commands that commit, switch branches or rewrite history (commit, checkout, switch, branch, reset, rebase, merge, stash, tag). Clauto does those itself.
 
-All state is in one SQLite file, `clauto.db`: settings, projects, runs, tasks, board history and usage snapshots. Nothing leaves the machine except what the CLIs themselves send.
+## Data and privacy
+
+All state is in one SQLite file, `clauto.db`: settings, projects, runs, tasks, board history and usage snapshots. Clauto has no telemetry. The prompts, cards and files the AI works with go to Anthropic or OpenAI through their CLIs. Clauto itself only reads your usage limits from Anthropic. See the [privacy policy](PRIVACY.md), also on the **Privacy** page in the app.
+
+**Settings → Privacy & data** offers:
+- **Retention:** clear the prompts, replies and logs of runs older than a set number of days (off by default). Usage snapshots older than 90 days are always removed.
+- **Export:** a JSON file of everything, never including secrets.
+- **Clear:** run contents, history or usage data.
+
+Deleting a project can also delete its history. `clauto uninstall --purge` removes everything.
 
 | OS | Data folder |
 | --- | --- |
@@ -198,14 +225,37 @@ All state is in one SQLite file, `clauto.db`: settings, projects, runs, tasks, b
 | macOS | `~/Library/Application Support/Clauto` |
 | Windows | `%LOCALAPPDATA%\Clauto` |
 
-Desktop notifications use `notify-send` on Linux, Notification Center on macOS and toast notifications on Windows. On macOS and Windows the server log is `clauto.log` in the data folder (`clauto logs` shows it on every OS).
+Desktop notifications use `notify-send` on Linux, Notification Center on macOS and toast notifications on Windows. On macOS and Windows the server log is `clauto.log` in the data folder (`clauto logs` shows it on every OS). On Linux and macOS the data folder is readable only by you.
+
+## Accessibility
+
+**Settings → Accessibility** applies right away, on that device only:
+
+| Setting | What it does |
+| --- | --- |
+| Motion | Follow the system, reduce, or allow full motion |
+| Text size | 90% to 150% |
+| Contrast | Stronger text, borders and focus rings, and solid bars instead of translucent ones |
+| Status colors | A color-blind safe palette; status also shows as a shape |
+| Single-key shortcuts | On or off |
+| Notification time | How long notifications stay up |
+
+The app also follows the system's reduced motion, contrast and transparency settings. Everything works with a keyboard, and pages are announced to screen readers.
 
 ## Development
 
 ```sh
-npm run dev       # API on :4711 (data in .clauto-dev/) + Vite UI on :5173 (Linux/macOS)
+npm run dev       # API on :4712 (data in .clauto-dev/) + Vite UI on http://localhost:5173, on any OS
 npm test          # server unit + end-to-end tests (fake CLI, temp git repos and boards)
 npm run check     # tsc + svelte-check
 ```
 
-Layout: `server/src` (Hono API, autopilot, kanban parser, Claude CLI runner), `web/src` (Svelte 5 + Tailwind v4), `shared/types.ts`.
+The dev UI listens on this computer only. To try it from a phone, set `CLAUTO_DEV_HOST=1`; the API still asks that phone for the PIN.
+
+Layout: `server/src` (Hono API, autopilot, kanban parser, Claude and Codex CLI runners), `web/src` (Svelte 5 + Tailwind v4), `shared/types.ts`.
+
+## License
+
+Copyright © 2026 qwzynx. All rights reserved. You may install and run Clauto for your own use; see [LICENSE](LICENSE) for the terms. Third-party components keep their own licenses ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Report security problems as described in [SECURITY.md](SECURITY.md).
+
+Clauto is not affiliated with or endorsed by Anthropic or OpenAI. Claude and Claude Code are trademarks of Anthropic; Codex and ChatGPT are trademarks of OpenAI.

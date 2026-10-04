@@ -1,0 +1,49 @@
+Clauto
+Copyright (c) 2026 qwzynx. All rights reserved.
+
+This software and its source code (the "Software") are the property of the
+copyright holder. No license is granted except as written below.
+
+1. Personal use. You may download, install and run unmodified copies of the
+   Software on computers you own or control, for your own personal or internal
+   use. You may make the changes to configuration files and settings that the
+   Software is designed to let you make.
+
+2. Restrictions. Without prior written permission from the copyright holder,
+   you may not:
+   a. copy, publish, distribute, sublicense, rent, lease, lend or sell the
+      Software or any part of it, in source or compiled form;
+   b. distribute or publish modified versions of the Software, or works based
+      on it;
+   c. offer the Software, or any part of it, as a hosted or managed service to
+      others;
+   d. remove or alter this license or any copyright notice.
+   Viewing and forking the source on GitHub as allowed by GitHub's Terms of
+   Service is permitted; a fork does not grant any further rights.
+
+3. Third-party components. The Software uses third-party components that are
+   licensed under their own terms (see THIRD_PARTY_NOTICES.md). Nothing in this
+   license limits the rights those licenses give you over those components.
+
+4. Third-party services. The Software runs command-line tools and services of
+   other companies (such as Anthropic's Claude Code and OpenAI's Codex CLI).
+   Your use of them is governed by their own terms, and you are responsible for
+   complying with them.
+
+5. No warranty. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+   KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. THE
+   SOFTWARE CAN CHANGE FILES IN REPOSITORIES YOU POINT IT AT, RUN COMMANDS ON
+   YOUR COMPUTER AND SPEND USAGE OR MONEY ON THIRD-PARTY SERVICES; YOU USE IT
+   AT YOUR OWN RISK.
+
+6. Limitation of liability. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE
+   FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+   CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+7. Termination. This license ends automatically if you break any of its
+   terms. When it ends you must stop using the Software and delete your
+   copies.
+
+For permissions beyond this license, contact mahan207gh@gmail.com.

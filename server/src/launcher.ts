@@ -16,6 +16,7 @@ import {
   startService, stopService, restartService, killPidFile, clearPidFile, writeHiddenLauncher, pidFile, logFile, UNIT,
 } from './service.ts';
 import { isMac, isWin, which } from './platform.ts';
+import { VERSION } from './version.ts';
 
 export const DEFAULT_PORT = 4711;
 
@@ -252,7 +253,7 @@ function writeMacApp() {
   <key>CFBundleExecutable</key><string>clauto</string>
   <key>CFBundleIconFile</key><string>clauto</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleShortVersionString</key><string>${VERSION}</string>
   <key>LSUIElement</key><true/>
 </dict>
 </plist>

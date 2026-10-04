@@ -3,6 +3,7 @@ import { getCookie, setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { VERSION } from './version.ts';
 import { homedir, networkInterfaces } from 'node:os';
 import { join, resolve, dirname, isAbsolute, parse } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -52,7 +53,7 @@ import { AUTOPILOT_EFFORTS, EFFORTS } from '../../shared/types.ts';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const USAGE_POLL_MS = 5 * 60_000;
 const FORECAST_TTL_MS = 20_000;
-const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version as string;
+
 
 export function createApp(opts: { db?: Db } = {}) {
   const db = opts.db ?? new Db();
