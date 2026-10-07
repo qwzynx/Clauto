@@ -76,5 +76,5 @@ The first public release.
 
 ### Project
 - Licensed for personal use (see `LICENSE`).
-- Added `SECURITY.md`, `THIRD_PARTY_NOTICES.md` and CI on Linux, macOS and Windows.
+- Added `SECURITY.md` and `THIRD_PARTY_NOTICES.md`.
 - The whole test suite passes on Windows.

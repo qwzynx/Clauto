@@ -4,3 +4,4 @@ web/dist/
 .clauto-dev/
 .runtime/
 .claude/worktrees/
+.github/
