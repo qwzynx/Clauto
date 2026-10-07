@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import Select from '../../ui/Select.svelte';
   import type { ModelOption } from '../../../../shared/types.ts';
 
   // A model, chosen from the provider's list. A name that isn't on it stays chosen as itself, and "Other model…"
@@ -16,7 +17,12 @@
   let typing = $state(false);
   let draft = $state('');
   let field = $state<HTMLInputElement | null>(null);
-  let list = $state<HTMLSelectElement | null>(null);
+  let list = $state<HTMLButtonElement>();
+  const choices = $derived([
+    ...options.map((o) => ({ value: o.id, label: o.label, description: o.description })),
+    ...(!known && value ? [{ value, label: value }] : []),
+    { value: OTHER, label: 'Other model…', description: 'Enter a model name' },
+  ]);
 
   async function pick(v: string) {
     if (v !== OTHER) return void (value = v);
@@ -55,9 +61,5 @@
     onblur={() => void close(true, false)}
   />
 {:else}
-  <select bind:this={list} {id} class="input" value={value} aria-label={label} onchange={(e) => void pick(e.currentTarget.value)}>
-    {#each options as o (o.id)}<option value={o.id} title={o.description}>{o.label}</option>{/each}
-    {#if !known && value}<option value={value}>{value}</option>{/if}
-    <option value={OTHER}>Other model…</option>
-  </select>
+  <Select bind:trigger={list} {id} {value} {label} options={choices} onchange={(v) => void pick(v)} />
 {/if}

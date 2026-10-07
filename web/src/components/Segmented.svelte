@@ -1,5 +1,5 @@
 <script lang="ts" generics="T extends string">
-  // A radiogroup drawn as a pill with a sliding thumb. ←/→ (and ↑/↓) move and select, Home/End jump;
+  // A radiogroup with an animated selection surface. ←/→ (and ↑/↓) move and select, Home/End jump;
   // only the selected option is in the tab order (roving tabindex).
   let {
     options,
@@ -23,24 +23,26 @@
   const index = $derived(options.findIndex(([k]) => k === value));
   let group: HTMLDivElement;
 
-  // Options of different widths: the thumb is laid over the selected one by measuring it,
+  // Measure every layout so gaps, fitted labels and font scaling keep the thumb aligned,
   // again whenever the strip changes size (e.g. once the font has loaded). Until the strip is
   // laid out (a panel still opening) there's no thumb, so it appears in place instead of growing in.
   let fitted = $state<{ x: number; w: number } | null>(null);
   $effect(() => {
-    if (!fit) return;
     const i = index;
     const measure = () => {
       const b = group.querySelectorAll<HTMLElement>('[role=radio]')[i];
       if (b?.offsetWidth) fitted = { x: b.offsetLeft, w: b.offsetWidth };
+      else fitted = null;
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(group);
+    group.querySelectorAll('[role=radio]').forEach((el) => ro.observe(el));
     return () => ro.disconnect();
   });
 
   function pick(i: number, focus: boolean) {
+    if (disabled || !options[i]) return;
     const k = options[i][0];
     if (k !== value) {
       value = k;
@@ -49,6 +51,7 @@
     if (focus) group.querySelectorAll<HTMLElement>('[role=radio]')[i]?.focus();
   }
   function key(e: KeyboardEvent) {
+    if (disabled || !options.length || e.altKey || e.ctrlKey || e.metaKey) return;
     const n = options.length;
     const i = Math.max(0, index);
     let j = -1;
@@ -72,12 +75,9 @@
   bind:this={group}
   onkeydown={key}
   tabindex="-1"
-  style="--n: {options.length}"
 >
-  {#if index >= 0 && !fit}
-    <span class="thumb" style="transform: translateX({index * 100}%)" aria-hidden="true"></span>
-  {:else if index >= 0 && fitted}
-    <span class="thumb" style="transform: translateX({fitted.x - 2}px); width: {fitted.w}px" aria-hidden="true"></span>
+  {#if index >= 0 && fitted}
+    <span class="thumb" style="transform: translateX({fitted.x}px); width: {fitted.w}px" aria-hidden="true"></span>
   {/if}
   {#each options as [k, l], i (k)}
     <button
@@ -100,10 +100,11 @@
     grid-auto-columns: 1fr;
     grid-auto-flow: column;
     min-height: 32px;
-    padding: 2px;
-    border-radius: 999px;
-    background: var(--surface-3);
-    box-shadow: inset 0 0 0 1px var(--line-control);
+    padding: 3px;
+    gap: 2px;
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--surface-2) 85%, transparent);
+    box-shadow: inset 0 0 0 1px var(--line-subtle);
     max-width: 100%;
     outline: none;
   }
@@ -114,22 +115,20 @@
     grid-auto-columns: auto;
   }
   .seg.disabled {
-    opacity: 0.4;
+    opacity: 0.45;
   }
   .thumb {
     position: absolute;
-    top: 2px;
-    bottom: 2px;
-    left: 2px;
-    width: calc((100% - 4px) / var(--n));
-    border-radius: 999px;
-    background: var(--surface-raised);
+    top: 3px;
+    bottom: 3px;
+    left: 0;
+    border-radius: 6px;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--usage) 18%, var(--surface-1)), color-mix(in srgb, var(--usage) 10%, var(--surface-1)));
     box-shadow:
-      0 1px 2px rgb(0 0 0 / 0.08),
-      0 0 0 1px var(--line);
-    transition: transform var(--dur-3) var(--ease-spring);
-  }
-  .fit .thumb {
+      inset 0 1px 0 var(--highlight),
+      inset 0 0 0 1px color-mix(in srgb, var(--usage) 30%, transparent),
+      0 2px 4px rgb(0 0 0 / .08);
+    pointer-events: none;
     transition:
       transform var(--dur-3) var(--ease-spring),
       width var(--dur-3) var(--ease-spring);
@@ -138,34 +137,36 @@
     position: relative;
     min-width: 0;
     padding: 0 12px;
-    border-radius: 999px;
+    border-radius: 6px;
     font-size: calc(13px * var(--fs, 1));
     font-weight: 550;
     color: var(--ink-3);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    transition: color var(--dur-2);
+    transition: color var(--dur-2), background-color var(--dur-2);
   }
   .seg-sm .opt {
     padding: 0 8px;
     font-size: calc(12px * var(--fs, 1));
   }
-  .opt:hover:not(:disabled) {
-    color: var(--ink-2);
+  .opt:hover:not(:disabled):not(.on) {
+    color: var(--ink-1);
+    background: var(--hover);
   }
   .opt.on {
-    color: var(--ink-1);
+    color: var(--usage-ink);
+    font-weight: 650;
   }
   .opt:focus-visible {
-    outline-offset: 0;
+    outline-offset: -1px;
   }
   @media (pointer: coarse) {
     .seg {
-      min-height: 40px;
+      min-height: 44px;
     }
     .seg-sm {
-      min-height: 36px;
+      min-height: 40px;
     }
   }
   @media (forced-colors: active) {

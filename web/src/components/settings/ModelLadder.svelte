@@ -6,6 +6,7 @@
   import { EFFORTS, type Effort, type ModelOption, type Rung } from '../../../../shared/types.ts';
   import Icon from '../Icon.svelte';
   import ModelSelect from './ModelSelect.svelte';
+  import Select from '../../ui/Select.svelte';
   import { tooltip } from '../../lib/tooltip.ts';
   import { dur, fadeDur } from '../../lib/motion.svelte.ts';
 
@@ -45,9 +46,7 @@
       <li class="rung" animate:flip={{ duration: dur(220) }} in:fly={{ y: -8, duration: still ? 0 : dur(200), easing: cubicOut, opacity: 0 }} out:fly={{ y: -8, ...fx(), opacity: 0 }}>
         <span class="n tabular" aria-hidden="true">{i + 1}</span>
         <span class="model"><ModelSelect bind:value={r.model} options={choices} label={`${name ? `${name} model` : 'Model'} for step ${i + 1}`} /></span>
-        <select class="input effort" bind:value={r.effort} aria-label={`${name ? `${name} effort` : 'Effort'} for step ${i + 1}`}>
-          {#each efforts as e}<option value={e}>{e}</option>{/each}
-        </select>
+        <span class="effort"><Select bind:value={r.effort} label={`${name ? `${name} effort` : 'Effort'} for step ${i + 1}`} options={efforts.map((e) => ({ value: e, label: e }))} /></span>
         <span class="acts">
           <button type="button" class="btn btn-ghost btn-icon btn-sm" onclick={() => move(i, -1)} disabled={i === 0} aria-label="Move step {i + 1} up" use:tooltip={'Move up'}><Icon name="arrow-up" size={16} /></button>
           <button type="button" class="btn btn-ghost btn-icon btn-sm" onclick={() => move(i, 1)} disabled={i === ladder.length - 1} aria-label="Move step {i + 1} down" use:tooltip={'Move down'}><Icon name="arrow-down" size={16} /></button>
@@ -93,10 +92,6 @@
     grid-area: model;
     display: grid;
     min-width: 0;
-  }
-  .model :global(.input),
-  .effort {
-    background: var(--surface-1);
   }
   .effort {
     grid-area: effort;

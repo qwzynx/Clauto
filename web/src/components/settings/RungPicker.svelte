@@ -31,7 +31,7 @@
     display: grid;
     gap: 16px;
   }
-  .rp :global(select.input),
+  .rp :global(.select-trigger),
   .rp :global(.input-mono) {
     max-width: 360px;
   }

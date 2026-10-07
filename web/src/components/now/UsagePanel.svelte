@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { PROVIDERS, PROVIDER_NAMES, type AppState, type Provider } from '../../../../shared/types.ts';
+  import { PROVIDERS, type AppState, type Provider } from '../../../../shared/types.ts';
   import { persisted } from '../../lib/prefs.svelte.ts';
   import { refreshUsage, pending } from '../../lib/actions.ts';
   import { tooltip } from '../../lib/tooltip.ts';
@@ -7,6 +7,7 @@
   import Icon from '../Icon.svelte';
   import UsageZone from './UsageZone.svelte';
   import UsageTable from './UsageTable.svelte';
+  import Segmented from '../Segmented.svelte';
 
   // Every account in one compact table with their average ('both'), or one account at full size.
   let { s }: { s: AppState } = $props();
@@ -21,11 +22,8 @@
 
 <div class="usage-panel">
   <div class="up-head">
-    <label class="sr-only" for="usage-provider">Usage accounts</label>
-    <select id="usage-provider" class="input" bind:value={view.value}>
-      <option value="both">Usage · all accounts</option>
-      {#each PROVIDERS as p (p)}<option value={p}>Usage · {PROVIDER_NAMES[p]}</option>{/each}
-    </select>
+    <h2 class="t-section">Usage</h2>
+    <div class="accounts"><Segmented size="sm" label="Usage accounts" options={[['both', 'All'], ['claude', 'Claude'], ['codex', 'Codex']] as const} bind:value={view.value} /></div>
     {#if view.value === 'both' && checkable.length}
       <button
         type="button"
@@ -49,7 +47,7 @@
 <style>
   .usage-panel {
     display: grid;
-    gap: 12px;
+    gap: 6px;
     min-width: 0;
   }
   .up-head {
@@ -58,8 +56,6 @@
     gap: 6px;
     min-width: 0;
   }
-  .up-head select {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
+  .up-head { min-height: 32px; }
+  .accounts { margin-left: auto; }
 </style>

@@ -15,6 +15,7 @@
   let { s, class: cls = '', style = undefined }: { s: AppState; class?: string; style?: string } = $props();
 
   const pref = persisted<{ dismissed?: boolean; started?: boolean }>(PREF.gettingStarted, {});
+  let expanded = $state(false);
 
   type State = 'done' | 'todo' | 'check';
   interface Step {
@@ -50,7 +51,7 @@
   // 4. Autopilot has been on at least once: on or paused now, a task finished this week, or seen on before (remembered).
   const started = $derived(!!pref.value.started || s.autopilot.mode !== 'off' || s.stats.tasksThisWeek > 0);
   $effect(() => {
-    if (started && !pref.value.started) untrack(() => (pref.value = { ...pref.value, started: true }));
+    if (started && !pref.value.started) untrack(() => { pref.value = { ...pref.value, started: true }; });
   });
 
   const hasProject = $derived(s.projects.length > 0);
@@ -109,17 +110,20 @@
 
 {#if visible}
   <div class={cls} {style} transition:slide={{ duration: dur(260) }}>
-    <Panel labelledby="gs-title">
+    <Panel labelledby="gs-title" padding="compact">
       <div class="gs-head">
-        <span class="mark"><BrandMark size={28} /></span>
+        <span class="mark"><BrandMark size={22} /></span>
         <div class="txt">
-          <h2 id="gs-title" class="t-section">Getting started</h2>
-          <p>{doneCount} of {steps.length} steps done</p>
+          <h2 id="gs-title" class="t-section">Make yourself at home</h2>
+          <p>{doneCount} of {steps.length} setup steps complete</p>
         </div>
+        <div class="progress" aria-label="{doneCount} of {steps.length} setup steps complete">{#each steps as st}<span class:complete={st.state === 'done'}></span>{/each}</div>
+        <button type="button" class="btn btn-ghost btn-sm" aria-expanded={expanded} aria-controls="setup-steps" onclick={() => (expanded = !expanded)}>{expanded ? 'Close setup' : 'Continue setup'}<Icon name={expanded ? 'chevron-up' : 'arrow'} size={14} /></button>
         <button type="button" class="btn btn-ghost btn-icon btn-sm" onclick={dismiss} aria-label="Dismiss getting started"><Icon name="close" size={16} /></button>
       </div>
 
-      <ol class="steps">
+      {#if expanded}
+      <ol class="steps" id="setup-steps" transition:slide={{ duration: dur(220) }}>
         {#each steps as st (st.id)}
           <li class="step {st.state}">
             <span class="si" aria-hidden="true"><Icon name={st.state === 'done' ? 'circle-check' : st.state === 'check' ? 'alert' : 'circle'} size={20} /></span>
@@ -137,6 +141,7 @@
       </ol>
 
       <p class="gs-foot"><Icon name="shield" size={14} />Your data stays on this computer. <a class="link" href="#/privacy">Read the privacy policy</a></p>
+      {/if}
     </Panel>
   </div>
 {/if}
@@ -151,8 +156,8 @@
   .mark {
     display: grid;
     place-items: center;
-    width: 48px;
-    height: 48px;
+    width: 32px;
+    height: 32px;
     border-radius: var(--r-lg);
     background: var(--usage-wash);
     color: var(--usage);
@@ -164,11 +169,15 @@
   }
   .txt p {
     max-width: 62ch;
-    margin-top: 2px;
-    font-size: calc(13px * var(--fs, 1));
-    line-height: calc(19px * var(--fs, 1));
+    font-size: calc(11px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
     color: var(--ink-2);
   }
+  .txt .t-section { font-size: calc(12px * var(--fs)); line-height: 17px; }
+  .progress { display: flex; gap: 3px; }
+  .progress span { width: 22px; height: 4px; border-radius: 3px; background: var(--surface-3); }
+  .progress .complete { background: var(--usage); }
+  @media (max-width: 767px) { .progress, .mark { display: none; } .gs-head { gap: 4px; } .gs-head > :global(.btn) { font-size: 11px; } }
   .steps {
     margin: 12px 0 0;
     padding: 0;

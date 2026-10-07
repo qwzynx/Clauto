@@ -37,15 +37,16 @@
 <button
   bind:this={trigger}
   type="button"
-  class="btn btn-secondary btn-sm pp"
+  class="select-trigger select-sm select-inline pp"
   aria-haspopup="listbox"
   aria-expanded={open}
   aria-label="Project: {current?.name ?? 'No project'}"
   onclick={() => (open = !open)}
+  onkeydown={(e) => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); open = true; } }}
 >
   <Icon name="folder" size={15} />
   <span class="pp-name">{current?.name ?? 'No project'}</span>
-  <Icon name="down" size={14} />
+  <span class="select-chevron" aria-hidden="true"><Icon name="chevron-down" size={14} /></span>
 </button>
 
 <Popover bind:open anchor={trigger} placement="bottom-end" width={300} sheetOnPhone title="Run in a project" label="Project">

@@ -77,7 +77,7 @@
     height: var(--topbar-h);
     padding: env(safe-area-inset-top) var(--gutter) 0;
     background: var(--bg);
-    border-bottom: 1px solid transparent;
+    border-bottom: 1px solid var(--line-subtle);
     transition:
       box-shadow var(--dur-3),
       border-color var(--dur-3);
@@ -108,12 +108,12 @@
     text-overflow: ellipsis;
   }
   .greet {
-    font-size: calc(15px * var(--fs, 1));
-    font-weight: 650;
+    font-size: calc(12px * var(--fs, 1));
+    font-weight: 550;
     letter-spacing: -0.01em;
   }
   .date {
-    font-size: calc(14px * var(--fs, 1));
+    font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
   }
   .short {

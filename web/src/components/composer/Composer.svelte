@@ -11,6 +11,7 @@
   import PanelHeader from '../../ui/PanelHeader.svelte';
   import Kbd from '../../ui/Kbd.svelte';
   import Spinner from '../../ui/Spinner.svelte';
+  import Select from '../../ui/Select.svelte';
   import UsageDial from '../UsageDial.svelte';
   import EstimateBar from '../EstimateBar.svelte';
   import ProjectPicker from '../ProjectPicker.svelte';
@@ -42,6 +43,7 @@
   let manual = $state<ManualOverride>({});
   let est = $state<EstimateResponse | null>(null);
   let runId = $state<number | null>(composerState.run?.id ?? null);
+  let outputVisible = $state(composerState.run !== null);
   let startedAt = $state<number | null>(composerState.run?.startedAt ?? null);
   let sending = $state(false);
   let models = $state<string[]>([]);
@@ -127,8 +129,8 @@
     if (!ta) return;
     const phone = media.phone;
     // Stay expanded while there is a draft, so tapping Send (which blurs the field) doesn't shift the layout under the finger.
-    const min = phone ? (focused || draft.value.trim() ? 116 : 68) : 96;
-    const max = phone ? Math.max(min, Math.round(innerHeight * 0.4)) : 360;
+    const min = phone ? (focused || draft.value.trim() ? 116 : 68) : 80;
+    const max = phone ? Math.max(min, Math.round(innerHeight * 0.4)) : 160;
     ta.style.height = 'auto';
     ta.style.height = `${Math.min(max, Math.max(min, ta.scrollHeight))}px`;
   }
@@ -160,6 +162,7 @@
       runId = res.runId;
       startedAt = Date.now();
       composerState.run = { id: res.runId, startedAt };
+      outputVisible = true;
       ui.followUp = null;
       draft.value = '';
       await tick();
@@ -176,11 +179,13 @@
     runId = null;
     startedAt = null;
     composerState.run = null;
+    outputVisible = false;
   }
   function followUp() {
     if (runId === null) return;
     ui.followUp = runId;
-    ta?.focus();
+    outputVisible = false;
+    tick().then(() => ta?.focus());
   }
 
   // focus request (sidebar "New prompt", "/"): the counter changes, focus once per change
@@ -188,6 +193,7 @@
     const n = ui.focusComposer;
     if (n === consumed) return;
     consumed = n;
+    outputVisible = false;
     tick().then(() => {
       ta?.focus();
       ta?.scrollIntoView({ block: 'center', behavior: motion.reduced ? 'auto' : 'smooth' });
@@ -220,12 +226,11 @@
 
 <div bind:this={root} class="cmpwrap {cls}" {style}>
   <Panel label="Prompt">
-    <label class="t-label" for="prompt-provider">Provider</label>
-    <select id="prompt-provider" class="input" bind:value={provider.value} disabled={running || ui.followUp !== null} onchange={() => { manual = {}; est = null; }}>
-      <option value="claude">Claude</option><option value="codex">Codex (ChatGPT)</option>
-    </select>
-    <PanelHeader title="Prompt">
+    <PanelHeader title="New prompt" icon="pencil">
       {#snippet meta()}
+        {#if runId !== null}
+          <button type="button" class="output-toggle" onclick={() => (outputVisible = !outputVisible)}>{outputVisible ? 'Compose' : running ? 'Live output' : 'View result'}<Icon name="arrow" size={12} /></button>
+        {/if}
         {#if ui.followUp !== null}
           <span class="chip chip-on">
             Follow-up to run #{ui.followUp}
@@ -234,11 +239,15 @@
         {/if}
       {/snippet}
       {#snippet actions()}
+        {#if outputVisible && running && runId !== null}
+          <button type="button" class="btn btn-danger btn-sm" aria-busy={pending.runs[runId] || undefined} onclick={() => stopRun(runId!)}><Icon name="stop" size={12} />Stop</button>
+        {/if}
+        <Select id="prompt-provider" label="Prompt provider" size="sm" inline bind:value={provider.value} disabled={running || ui.followUp !== null} options={[{ value: 'claude', label: 'Claude' }, { value: 'codex', label: 'Codex' }]} onchange={() => { manual = {}; est = null; }} />
         <ProjectPicker projects={s.projects} bind:value={project.value} />
       {/snippet}
     </PanelHeader>
 
-    <div class="grid">
+    <div class="grid" class:show-output={outputVisible && runId !== null}>
       <div class="main">
         <label class="sr-only" for="prompt-text">Prompt</label>
         <textarea
@@ -246,7 +255,7 @@
           bind:this={ta}
           bind:value={draft.value}
           class="input ta"
-          placeholder="Ask Claude anything"
+          placeholder={provider.value === 'codex' ? 'What would you like Codex to work on?' : 'What would you like Claude to work on?'}
           rows="2"
           onfocus={onFocus}
           onblur={() => (focused = false)}
@@ -289,7 +298,7 @@
               </button>
             {/if}
             <button type="button" class="btn btn-primary" disabled={!canSend} aria-busy={sending || undefined} onclick={() => send()}>
-              {#if sending}<Spinner size={16} />{:else}<Icon name="send" size={16} />{/if} Send <Kbd keys={['mod', 'enter']} />
+              {#if sending}<Spinner size={16} />{:else}<Icon name="send" size={16} />{/if} Run prompt <Kbd keys={['mod', 'enter']} />
             </button>
           </div>
         </div>
@@ -297,7 +306,8 @@
 
       {#if !media.phone}
         <div class="dialcol">
-          <UsageDial bind:value={dial.value} caption={dialCaption} sub={dialSub} size={196} />
+          <span class="dial-label t-label">INTELLIGENCE / USAGE</span>
+          <UsageDial bind:value={dial.value} caption={dialCaption} sub={dialSub} size={156} />
           <button type="button" class="btn btn-ghost btn-sm manual" aria-expanded={manualOpen.value} aria-controls="manual-panel" onclick={() => (manualOpen.value = !manualOpen.value)}>
             Choose manually <span class="chev" class:up={manualOpen.value}><Icon name="down" size={14} /></span>
           </button>
@@ -307,8 +317,8 @@
         </div>
       {/if}
 
-      {#if runId !== null}
-        <RunOutput {runId} {startedAt} {logs} {done} onfollowup={followUp} onclose={closeOutput} />
+      {#if runId !== null && outputVisible}
+        <RunOutput {runId} {startedAt} {logs} {done} maxHeight={media.phone ? '260px' : '150px'} onfollowup={followUp} onclose={closeOutput} />
       {/if}
     </div>
   </Panel>
@@ -321,30 +331,40 @@
 <style>
   .cmpwrap {
     min-width: 0;
+    display: flex;
+    flex-direction: column;
   }
+  .cmpwrap > :global(.panel) { flex: 1; display: flex; flex-direction: column; }
+  .dial-label { font-size: calc(9px * var(--fs)); letter-spacing: .11em; margin: 4px 0 14px; }
+  .note:empty { display: none; }
+  .show-output .main, .show-output .dialcol { display: none; }
+  .output-toggle { display: inline-flex; align-items: center; gap: 4px; color: var(--usage-ink); font-size: calc(11px * var(--fs)); }
   .grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 16px 20px;
+    gap: 12px 16px;
     min-width: 0;
+    flex: 1;
   }
   @media (min-width: 768px) {
     .grid {
-      grid-template-columns: minmax(0, 1fr) 232px;
+      grid-template-columns: minmax(0, 1fr) 178px;
     }
   }
   @media (min-width: 1024px) {
     .grid {
-      grid-template-columns: minmax(0, 1fr) 240px;
+      grid-template-columns: minmax(0, 1fr) 178px;
     }
   }
   @media (min-width: 1280px) {
     .grid {
-      grid-template-columns: minmax(0, 1fr) 248px;
+      grid-template-columns: minmax(0, 1fr) 178px;
     }
   }
   .main {
     min-width: 0;
+    display: flex;
+    flex-direction: column;
   }
   .ta {
     display: block;
@@ -354,10 +374,14 @@
     font-size: calc(15px * var(--fs, 1));
     line-height: calc(24px * var(--fs, 1));
     resize: none;
+    flex: 1;
+    background: var(--surface-2);
+    border-color: var(--line);
+    border-radius: 10px;
   }
   @media (min-width: 768px) {
     .ta {
-      min-height: 96px;
+      min-height: 80px;
     }
   }
   @media (pointer: coarse) {
@@ -366,7 +390,7 @@
     }
   }
   .est {
-    margin-top: 12px;
+    margin-top: 8px;
   }
   .warn {
     display: flex;
@@ -405,7 +429,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px 12px;
-    margin-top: 12px;
+    margin-top: 8px;
     min-width: 0;
   }
   .note {

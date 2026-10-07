@@ -4,6 +4,7 @@
   import { app } from '../lib/store.svelte.ts';
   import { setAutopilotEffort } from '../lib/actions.ts';
   import { untrack } from 'svelte';
+  import { tooltip } from '../lib/tooltip.ts';
 
   // Autopilot's effort for every project: Auto runs each card on what its project's dial picks for it;
   // the other stops spend less or more than that on the same card, keeping its model where they can.
@@ -11,10 +12,10 @@
   let { size = 196 }: { size?: number } = $props();
 
   const STOPS: { id: AutopilotEffort; label: string; at: number; until: number }[] = [
-    { id: 'fastest', label: 'Fastest', at: 0.1, until: 0.2 },
+    { id: 'fastest', label: 'Min', at: 0.1, until: 0.2 },
     { id: 'fast', label: 'Fast', at: 0.3, until: 0.4 },
     { id: 'auto', label: 'Auto', at: 0.5, until: 0.6 },
-    { id: 'thorough', label: 'Thorough', at: 0.7, until: 0.8 },
+    { id: 'thorough', label: 'High', at: 0.7, until: 0.8 },
     { id: 'max', label: 'Max', at: 0.9, until: Infinity },
   ];
   const LOOK: Record<AutopilotEffort, { sub: string; desc: string }> = {
@@ -61,7 +62,7 @@
 <div class="ad">
   <!-- Five names would crowd the arc: it keeps its ticks, and the strip under it names the stops. -->
   <UsageDial bind:value {size} label="Autopilot effort" stops={STOPS} arcLabels={false} stepPresets caption={stop.label} sub={look.sub} onchange={settle} />
-  {#key look.desc}<p class="desc xfade">{look.desc}</p>{/key}
+  <button type="button" class="desc" aria-label={look.desc} use:tooltip={look.desc}>How effort works <span aria-hidden="true">↗</span></button>
 </div>
 
 <style>
@@ -73,15 +74,10 @@
   }
   .desc {
     max-width: 260px;
-    min-height: 36px;
-    margin-top: 10px;
-    font-size: calc(12.5px * var(--fs, 1));
+    margin-top: 6px;
+    font-size: calc(10.5px * var(--fs, 1));
     line-height: calc(18px * var(--fs, 1));
     color: var(--ink-2);
     text-align: center;
-  }
-  .xfade {
-    animation: rise 180ms var(--ease-out) backwards;
-    --rise: 3px;
   }
 </style>

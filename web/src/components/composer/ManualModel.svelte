@@ -1,5 +1,6 @@
 <script lang="ts">
   import { EFFORTS, type Effort, type ManualOverride } from '../../../../shared/types.ts';
+  import Select from '../../ui/Select.svelte';
 
   // Manual model + effort. "auto" chips mean "let the dial choose".
   let {
@@ -14,10 +15,7 @@
 <div class="mm">
   <div>
     <label class="t-label" for="{id}-model">Model</label>
-    <select id="{id}-model" class="input mm-sel" value={manual.model ?? ''} onchange={(e) => (manual = { ...manual, model: (e.target as HTMLSelectElement).value || undefined })}>
-      <option value="">Auto ({autoModel})</option>
-      {#each models as m (m)}<option value={m}>{m}</option>{/each}
-    </select>
+    <div class="mm-sel"><Select id="{id}-model" label="Model" value={manual.model ?? ''} options={[{value: '', label: `Auto (${autoModel})`}, ...models.map((m) => ({value: m, label: m}))]} onchange={(v) => (manual = { ...manual, model: v || undefined })} /></div>
   </div>
   <div>
     <div class="t-label" id="{id}-eff">Effort</div>

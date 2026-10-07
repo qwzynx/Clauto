@@ -172,7 +172,7 @@
       </div>
       <p class="ver">v{app.state?.version ?? ''} · <a href="#/privacy" aria-current={route.parts[0] === 'privacy' ? 'page' : undefined}>Data stays on this machine</a></p>
       <div class="foot-ctl">
-        <Segmented options={THEMES} value={theme} label="Theme" size="sm" onchange={setTheme} />
+        <Segmented options={THEMES} value={theme} label="Theme" size="sm" fit onchange={setTheme} />
       </div>
     </div>
   </nav>
@@ -185,8 +185,8 @@
     width: 100%;
     height: 100%;
     min-height: 0;
-    background: var(--surface-2);
-    border-right: 1px solid var(--line-subtle);
+    background: linear-gradient(160deg, var(--surface-1), var(--surface-2) 60%);
+    border-right: 1px solid var(--line);
   }
   .grow {
     flex: 1;
@@ -229,7 +229,7 @@
 
   /* ---- full ---- */
   .full {
-    padding: 14px 12px 12px;
+    padding: 20px 14px 16px;
     gap: 0;
   }
   .full .navlist {
@@ -244,16 +244,16 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 0 12px 4px;
+    padding: 0 0 24px 4px;
   }
   .brand {
     display: inline-flex;
     align-items: center;
     gap: 10px;
     border-radius: var(--r-md);
-    font-size: calc(16px * var(--fs, 1));
-    font-weight: 650;
-    letter-spacing: -0.01em;
+    font-size: calc(22px * var(--fs, 1));
+    font-weight: 600;
+    letter-spacing: -0.04em;
     color: var(--ink-1);
   }
   .actions {
@@ -314,8 +314,9 @@
     color: var(--ink-1);
   }
   .nav-item.active {
-    background: var(--hover);
-    color: var(--ink-1);
+    background: var(--usage-wash);
+    color: var(--usage-ink);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--usage) 18%, transparent);
     font-weight: 600;
   }
   .lbl {
@@ -499,8 +500,8 @@
   }
   .rail-item:hover,
   .rail-item.active {
-    background: var(--hover);
-    color: var(--ink-1);
+    background: var(--usage-wash);
+    color: var(--usage-ink);
   }
   .rail-ico {
     position: relative;

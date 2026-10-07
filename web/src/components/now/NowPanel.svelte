@@ -23,7 +23,7 @@
 </script>
 
 <div bind:this={root} class="now {cls}" {style}>
-  <Panel label="Now: usage and autopilot">
+  <Panel label="Now: usage and autopilot" class="overview-panel">
     <LimitBanner usage={s.usage} settings={s.settings} />
     <LimitBanner usage={s.providerUsage.codex} settings={s.settings} provider="Codex" />
     <div class="zones">
@@ -52,7 +52,7 @@
   }
   @media (min-width: 768px) {
     .zones {
-      grid-template-columns: minmax(260px, 2fr) 3fr;
+      grid-template-columns: minmax(290px, 1fr) 1.3fr;
     }
     .zone {
       padding-right: 20px;
@@ -66,7 +66,7 @@
   }
   @media (min-width: 1024px) {
     .zones {
-      grid-template-columns: minmax(300px, 4fr) 8fr;
+      grid-template-columns: minmax(320px, 5fr) 7fr;
     }
   }
 </style>

@@ -36,7 +36,8 @@
   function place() {
     if (!el || !anchor) return;
     const a = anchor.getBoundingClientRect();
-    const b = el.getBoundingClientRect();
+    // Use the layout size; the opening animation temporarily scales the visual rect.
+    const b = { width: el.offsetWidth, height: el.offsetHeight };
     const gap = 6;
     let up = placement.startsWith('top');
     if (!up && a.bottom + gap + b.height > innerHeight - 8 && a.top - gap - b.height > 8) up = true;
@@ -45,7 +46,7 @@
     let x = end ? a.right - b.width : a.left;
     x = Math.max(8, Math.min(innerWidth - b.width - 8, x));
     const y = up ? a.top - gap - b.height : a.bottom + gap;
-    pos = { x: Math.round(x), y: Math.round(Math.max(8, y)), up, end };
+    pos = { x: Math.round(x), y: Math.round(Math.max(8, Math.min(innerHeight - b.height - 8, y))), up, end };
   }
 
   function close(refocus = false) {
@@ -63,16 +64,22 @@
     }
     el.showPopover();
     place();
-    const first = el.querySelector<HTMLElement>('[role=menuitem]:not([aria-disabled=true]),[role=option],[role=menuitemradio],input,button,[tabindex="0"]');
+    const first = el.querySelector<HTMLElement>('[tabindex="0"]') ?? el.querySelector<HTMLElement>('input:not(:disabled),button:not(:disabled)');
     (first ?? el).focus({ preventScroll: true });
+    first?.scrollIntoView({ block: 'nearest' });
     const down = (e: PointerEvent) => {
       const t = e.target as Node;
       if (el?.contains(t) || anchor?.contains(t)) return;
       close();
     };
     const key = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || (e.target as Element)?.closest('.pop') !== el) return;
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
+        close(true);
+      } else if (e.key === 'Tab' && el?.querySelector('[role="listbox"], [role="menu"]')) {
+        // Resume the page's normal tab order from the trigger, without trapping focus.
         close(true);
       }
     };
@@ -126,12 +133,12 @@
     max-width: calc(100vw - 16px);
     max-height: 60dvh;
     overflow: auto;
-    padding: 4px;
+    padding: 6px;
     border: 1px solid var(--line);
-    border-radius: var(--r-lg);
-    background: var(--surface-raised);
+    border-radius: 11px;
+    background: var(--surface-1);
     color: var(--ink-1);
-    box-shadow: var(--e2);
+    box-shadow: inset 0 1px 0 var(--highlight), var(--e2), 0 0 0 1px color-mix(in srgb, var(--bg) 40%, transparent);
     outline: none;
     transform-origin: top left;
   }

@@ -6,6 +6,7 @@
   import type { Project } from '../../../../shared/types.ts';
   import { media } from '../../lib/media.svelte.ts';
   import Segmented from '../Segmented.svelte';
+  import Select from '../../ui/Select.svelte';
   import Icon from '../Icon.svelte';
 
   // Project select, who moved it, and which lane it moved to. Sticky under the top bar on tablet and up.
@@ -37,15 +38,13 @@
 
 <div class="fb" role="group" aria-label="Filter card moves">
   <div class="fb-top">
-    <select
-      class="input project"
-      aria-label="Project"
+    <div class="project"><Select
+      label="Project"
+      size="sm"
       value={filters.projectId ?? ''}
-      onchange={(e) => onchange({ ...filters, projectId: e.currentTarget.value ? Number(e.currentTarget.value) : null })}
-    >
-      <option value="">All projects</option>
-      {#each projects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
-    </select>
+      options={[{value: '', label: 'All projects'}, ...projects.map((p) => ({value: p.id, label: p.name}))]}
+      onchange={(v) => onchange({ ...filters, projectId: v === '' ? null : Number(v) })}
+    /></div>
     {#if media.phone && active}{@render clear()}{/if}
   </div>
   <div class="fb-row scroll-fade-x">

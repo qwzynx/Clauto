@@ -28,6 +28,7 @@
   import StatusDot, { type Tone } from '../StatusDot.svelte';
   import StatusBadge from '../StatusBadge.svelte';
   import Field from '../Field.svelte';
+  import Select from '../Select.svelte';
   import Dialog from '../Dialog.svelte';
   import Popover from '../Popover.svelte';
   import Menu, { type MenuItem } from '../Menu.svelte';
@@ -215,7 +216,7 @@
           </Field>
         </div>
         <Field label="Default model" for="k-sel">
-          <select id="k-sel" class="input"><option>Sonnet</option><option>Opus</option><option>Haiku</option></select>
+          <Select id="k-sel" label="Default model" value="Sonnet" options={['Sonnet', 'Opus', 'Haiku'].map((value) => ({value, label: value}))} />
         </Field>
         <Field label="Prompt" for="k-ta" hint="⌘/Ctrl+Enter sends.">
           <textarea id="k-ta" class="input t-body-lg" placeholder="Ask Claude to do something in this project…"></textarea>

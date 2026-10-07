@@ -4,7 +4,6 @@
   import { cubicOut } from 'svelte/easing';
   import Segmented from './Segmented.svelte';
   import { dur } from '../lib/motion.svelte.ts';
-  import { a11y } from '../lib/a11y.svelte.ts';
 
   let {
     value = $bindable(0.5),
@@ -48,7 +47,7 @@
   const cx = $derived(w / 2);
   const cy = $derived(size * 0.54);
   const r = $derived(size * 0.4);
-  const stroke = 10;
+  const stroke = 6;
   // Without names above the arc, the band they sat in is cropped off, leaving room for the grown knob.
   const top = $derived(arcLabels ? 0 : cy - r - 14);
   const vh = $derived(h - top);
@@ -179,6 +178,7 @@
       </linearGradient>
     </defs>
     <!-- track -->
+    <path d={track} fill="none" stroke="var(--line-subtle)" stroke-width="22" stroke-linecap="round" />
     <path d={track} fill="none" stroke="var(--usage-track)" stroke-width={stroke} stroke-linecap="round" />
     <!-- fill: same path, revealed by a dash; pathLength makes the dash the value itself -->
     <path
@@ -192,6 +192,11 @@
       visibility={shown.current > 0.005 ? 'visible' : 'hidden'}
     />
     <!-- detents -->
+    {#each Array.from({ length: 31 }, (_, i) => i) as i}
+      {@const a = pt(i / 30, r - 13)}
+      {@const b = pt(i / 30, r - (i % 5 === 0 ? 19 : 16))}
+      <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="var(--ink-4)" stroke-width=".8" />
+    {/each}
     {#each detents as p (p.id)}
       <line x1={p.a.x} y1={p.a.y} x2={p.b.x} y2={p.b.y} stroke={preset === p.id ? 'var(--ink-1)' : 'var(--ink-4)'} stroke-width="2" stroke-linecap="round" />
       {#if arcLabels}
@@ -208,19 +213,20 @@
     {/each}
     <!-- knob: moved with a transform, grown with a scale, so neither re-lays out the SVG -->
     <g transform="translate({knob.x} {knob.y})" pointer-events="none">
-      <circle r="9.5" fill="var(--surface-raised)" stroke="var(--ink-1)" stroke-width="2.5" class="knob" class:grab={dragging} />
+      <circle r="8" fill="var(--surface-raised)" stroke="var(--usage-hi)" stroke-width="2" class="knob" class:grab={dragging} />
+      <circle r="3" fill="var(--usage)" />
     </g>
     <!-- centre readout -->
     <text x={cx} y={cy - r * 0.34} text-anchor="middle" pointer-events="none" style="font-size: calc(15px * min(var(--fs, 1), 1.25)); font-weight: 650; fill: var(--ink-1)">{caption}</text>
     <text x={cx} y={cy - r * 0.34 + 18} text-anchor="middle" pointer-events="none" style="font-size: calc(11.5px * min(var(--fs, 1), 1.25)); fill: var(--ink-3)">{sub}</text>
   </svg>
 
-  <div class="mt-1">
+  <div class="mt-1 dial-presets">
     <Segmented
       size="sm"
       label="{label} presets"
       options={PRESETS.map((p) => [p.id, p.label] as const)}
-      fit={PRESETS.length > 3 || a11y.textSize > 100}
+      fit
       value={preset}
       onchange={(id) => {
         value = PRESETS.find((p) => p.id === id)!.at;
@@ -231,6 +237,8 @@
 </div>
 
 <style>
+  .dial-presets :global(.seg-sm .opt) { padding-inline: 5px; font-size: calc(10px * var(--fs)); }
+  .dial-presets { max-width: 100%; }
   .knob {
     transition: transform var(--dur-2) var(--ease-out);
   }

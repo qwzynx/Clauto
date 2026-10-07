@@ -130,7 +130,7 @@
   @media (min-width: 1024px) {
     /* beside the prompt: the list scrolls inside the row height the prompt sets */
     .body {
-      min-height: 220px;
+      min-height: 150px;
     }
     .scroll {
       position: absolute;

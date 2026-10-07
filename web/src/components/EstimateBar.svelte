@@ -37,7 +37,7 @@
   );
 </script>
 
-<div class="eb">
+<div class="eb" class:compact>
   <div class="eb-head">
     {#if actual !== null}
       <span class="eb-main">
@@ -97,6 +97,8 @@
     justify-content: space-between;
     gap: 2px 12px;
   }
+  .compact .eb-main { font-size: calc(12px * var(--fs)); line-height: calc(17px * var(--fs)); }
+  .compact :global(.eb-bar) { margin-top: 6px; }
   .eb-main {
     min-width: 0;
     font-size: calc(14px * var(--fs, 1));

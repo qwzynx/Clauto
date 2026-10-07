@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import Icon from '../components/Icon.svelte';
   import Gauge from '../ui/Gauge.svelte';
+  import Select from '../ui/Select.svelte';
   import StatusDot from '../ui/StatusDot.svelte';
   import AutopilotDial from '../components/AutopilotDial.svelte';
   import AutopilotProvider from '../components/AutopilotProvider.svelte';
@@ -147,7 +148,7 @@
   {#if g}
     <section class="gauges" aria-label="Usage">
       <div class="g-head">
-        <select class="input" aria-label="Usage provider" bind:value={provider}><option value="claude">Claude usage</option><option value="codex">Codex usage</option></select>
+        <Select label="Usage provider" size="sm" bind:value={provider} options={[{value: 'claude', label: 'Claude usage'}, {value: 'codex', label: 'Codex usage'}]} />
         <span class="g-src">{source}</span>
         {#if !isApi}
           <button class="btn btn-ghost btn-icon btn-xs" type="button" onclick={() => refreshUsage(provider)} aria-label="Refresh usage" aria-busy={pending.usage} disabled={offline || pending.usage} use:tooltip={'Refresh usage'}>

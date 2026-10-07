@@ -130,7 +130,7 @@
 
 <svelte:window onkeydown={(e) => shell.overlay && overlayKey(e)} />
 
-<div class="shell {mode}" class:overlay-open={shell.overlay}>
+<div class="shell {mode}" class:dashboard={page === ''} class:overlay-open={shell.overlay}>
   <a class="skip" href="#main-content" onclick={skipToMain}>Skip to content</a>
   <div class="backdrop" aria-hidden="true"></div>
 
@@ -216,8 +216,8 @@
     --gutter: 24px;
   }
   .shell.full {
-    --nav-w: 232px;
-    --gutter: 32px;
+    --nav-w: 216px;
+    --gutter: 24px;
   }
   @media (min-width: 1280px) {
     .shell.rail {
@@ -226,7 +226,7 @@
   }
   @media (min-width: 1440px) {
     .shell.full {
-      --nav-w: 248px;
+      --nav-w: 224px;
     }
   }
   .nav {
@@ -245,6 +245,7 @@
     padding: 20px var(--gutter) 64px;
     outline: none;
   }
+  .dashboard .main { padding-top: 12px; padding-bottom: 12px; }
   .swap {
     display: grid;
   }

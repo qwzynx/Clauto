@@ -15,7 +15,8 @@
     done,
     onfollowup,
     onclose,
-  }: { runId: number; startedAt: number | null; logs: LogLine[]; done: RunSummary | null; onfollowup: () => void; onclose: () => void } = $props();
+    maxHeight = '320px',
+  }: { runId: number; startedAt: number | null; logs: LogLine[]; done: RunSummary | null; onfollowup: () => void; onclose: () => void; maxHeight?: string } = $props();
 
   const running = $derived(!done);
   const tone = $derived(running ? 'working' : done?.status === 'done' ? 'good' : 'critical');
@@ -38,7 +39,7 @@
       <button type="button" class="btn btn-ghost btn-icon btn-sm" aria-label="Close output" onclick={onclose}><Icon name="close" size={16} /></button>
     </div>
   </header>
-  <LogView lines={logs} {running} resultText={result} maxHeight="320px" empty="Waiting for output…" label="Run #{runId} output" />
+  <LogView lines={logs} {running} resultText={result} {maxHeight} empty="Waiting for output…" label="Run #{runId} output" />
   <span class="sr-only" aria-live="polite">{done ? `Run ${runId} ${done.status}` : ''}</span>
 </section>
 

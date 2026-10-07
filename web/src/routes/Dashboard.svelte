@@ -11,6 +11,11 @@
   import Composer from '../components/composer/Composer.svelte';
   import ActivityPanel from '../components/ActivityPanel.svelte';
   import InsightsPanel from '../components/InsightsPanel.svelte';
+  import Icon from '../components/Icon.svelte';
+  import Tabs from '../ui/Tabs.svelte';
+  import { persisted } from '../lib/prefs.svelte.ts';
+
+  const workspaceTab = persisted<string>('clauto.dashboard-panel', 'insights');
 
   const s = $derived(app.state!);
   const intro = !introduced;
@@ -22,52 +27,71 @@
 </script>
 
 <div class="dash">
+  <header class="dash-heading">
+    <div><div class="eyebrow">YOUR WORKSPACE, IN SYNC</div><h1 tabindex="-1">Overview<span class="title-dot">.</span></h1></div>
+    <div class="dash-stats">
+      <a href="#/runs"><Icon name="runs" size={15} /><strong>{s.stats.runsToday}</strong><span>runs today</span></a>
+      <span class="stat-divider"></span>
+      <a href="#/history"><Icon name="circle-check" size={15} /><strong>{s.stats.tasksThisWeek}</strong><span>cards this week</span></a>
+    </div>
+  </header>
   <!-- The first-run checklist: it decides for itself whether to show (until dismissed or every step is done). -->
   <OnboardingCallout {s} class="full {rise}" style={i(0)} />
   <NowPanel {s} class="full {rise}" style={i(1)} />
   <Composer {s} class="prompt {rise}" style={i(2)} />
-  <ActivityPanel {s} class="activity {rise}" style={i(3)} />
-  <InsightsPanel {s} class="insights {rise}" style={i(4)} />
+  <section class="workspace-panel panel {rise}" style={i(3)} aria-label="Workspace insights and activity">
+    <Tabs items={[{ id: 'insights', label: 'Insights' }, { id: 'activity', label: 'Activity', meta: String(app.recentEvents.length) }]} bind:value={workspaceTab.value} label="Workspace panel" id="workspace" />
+    <div class="workspace-body" role="tabpanel" id="workspace-panel-{workspaceTab.value}" aria-labelledby="workspace-tab-{workspaceTab.value}">
+      {#if workspaceTab.value === 'activity'}
+        <ActivityPanel {s} />
+      {:else}
+        <InsightsPanel {s} />
+      {/if}
+    </div>
+  </section>
+  <footer class="dash-footer"><span><span class="live-dot" class:offline={!app.connected}></span>{app.connected ? 'Live workspace' : 'Connecting to workspace'}</span><span>Made for the way you work <span class="footer-slash">/</span> <a href="#/settings">Customize <Icon name="arrow" size={12} /></a></span></footer>
 </div>
 
 <style>
   .dash {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
+    gap: 10px;
     min-width: 0;
   }
   .dash > :global(*) {
     min-width: 0;
   }
-  @media (min-width: 768px) {
-    .dash {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 16px;
-    }
-    .dash > :global(.full),
-    .dash > :global(.prompt) {
-      grid-column: 1 / -1;
-    }
-  }
+  .dash-heading { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 2px 2px; }
+  .eyebrow { font-size: calc(9px * var(--fs)); line-height: 12px; font-weight: 650; letter-spacing: .15em; color: var(--ink-3); }
+  h1 { font-size: calc(26px * var(--fs)); font-weight: 620; line-height: 1.2; letter-spacing: -.045em; outline: none; }
+  .title-dot { color: var(--usage); }
+  .dash-stats, .dash-stats a { display: flex; align-items: center; gap: 8px; }
+  .dash-stats { gap: 18px; font-size: calc(12px * var(--fs)); color: var(--ink-3); }
+  .dash-stats strong { color: var(--ink-1); font-size: calc(18px * var(--fs)); font-weight: 600; }
+  .dash-stats a:hover { color: var(--usage-ink); }
+  .stat-divider { height: 24px; width: 1px; background: var(--line); }
+  .workspace-panel { min-height: 254px; display: flex; flex-direction: column; padding: 8px 16px 12px; }
+  .workspace-body { flex: 1; min-height: 0; min-width: 0; }
+  .workspace-body :global(.panel) { padding: 0; background: none; border: 0; box-shadow: none; border-radius: 0; }
+  .workspace-body :global(.activity-panel) { padding-top: 12px; }
+  .dash-footer { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 12px; font-size: calc(10px * var(--fs)); color: var(--ink-3); padding: 0 2px; }
+  .dash-footer > span, .dash-footer a { display: inline-flex; align-items: center; gap: 6px; }
+  .live-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 3px var(--good-wash); }
+  .live-dot.offline { background: var(--warning); }
+  .footer-slash { color: var(--line-strong); margin-inline: 4px; }
   @media (min-width: 1024px) {
     .dash {
-      grid-template-columns: repeat(12, minmax(0, 1fr));
+      grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+      align-content: start;
     }
-    .dash > :global(.full),
-    .dash > :global(.insights) {
+    .dash > :global(.full) {
       grid-column: 1 / -1;
     }
-    .dash > :global(.prompt) {
-      grid-column: span 8;
-    }
-    .dash > :global(.activity) {
-      grid-column: span 4;
-    }
+    .dash > :global(.prompt), .workspace-panel { min-height: 254px; }
   }
-  @media (min-width: 1280px) {
-    .dash {
-      gap: 20px;
-    }
+  @media (min-width: 1024px) and (min-height: 850px) {
+    .dash > :global(.prompt), .workspace-panel { min-height: clamp(310px, 39dvh, 440px); }
   }
+  @media (max-width: 767px) { .dash-stats { gap: 12px; } .dash-stats a { flex-wrap: wrap; gap: 4px; } .dash-stats a :global(svg), .stat-divider { display: none; } .dash-stats span { font-size: 10px; } .eyebrow { font-size: 8px; } h1 { font-size: 26px; } .dash-footer > span:last-child { display: none; } }
 </style>

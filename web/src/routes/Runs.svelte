@@ -15,6 +15,7 @@
   import ErrorState from '../ui/ErrorState.svelte';
   import RouteSkeleton from '../ui/RouteSkeleton.svelte';
   import Spinner from '../ui/Spinner.svelte';
+  import Select from '../ui/Select.svelte';
   import Segmented from '../components/Segmented.svelte';
   import RunRow from '../components/runs/RunRow.svelte';
   import RunsTable from '../components/runs/RunsTable.svelte';
@@ -136,7 +137,7 @@
 
 <PageHeader title="Runs" {subtitle}>
   {#snippet actions()}
-    <select class="input" aria-label="Run provider" bind:value={provider}><option value="">Both providers</option><option value="claude">Claude</option><option value="codex">Codex (ChatGPT)</option></select>
+    <Select label="Run provider" inline bind:value={provider} options={[{value: '', label: 'Both providers'}, {value: 'claude', label: 'Claude'}, {value: 'codex', label: 'Codex (ChatGPT)'}]} />
     <Segmented label="Kind of run" options={kinds} bind:value={kind} onchange={(k) => (saved.value = { kind: k })} />
   {/snippet}
 </PageHeader>

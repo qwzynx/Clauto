@@ -19,6 +19,7 @@
   import Panel from '../ui/Panel.svelte';
   import PanelHeader from '../ui/PanelHeader.svelte';
   import Field from '../ui/Field.svelte';
+  import Select from '../ui/Select.svelte';
   import Spinner from '../ui/Spinner.svelte';
   import Skeleton from '../ui/Skeleton.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
@@ -342,12 +343,9 @@
         <PanelHeader title="Model & effort" id="s-model" />
         <div class="fields">
           <Field label="Autopilot provider" for="f-provider">
-            <select id="f-provider" class="input" bind:value={form.provider} onchange={() => { form.model = undefined; form.effort = undefined; pinModel = false; }}>
-              <option value="auto">Auto · whichever account has more room</option>
-              <option value="claude">Claude</option>
-              <option value="codex">Codex (ChatGPT)</option>
-              <option value="both">Both · implement, then review</option>
-            </select>
+            <Select id="f-provider" label="Autopilot provider" bind:value={form.provider}
+              options={[{value: 'auto', label: 'Auto', description: 'Whichever account has more room'}, {value: 'claude', label: 'Claude'}, {value: 'codex', label: 'Codex (ChatGPT)'}, {value: 'both', label: 'Both', description: 'Implement, then review'}]}
+              onchange={() => { form.model = undefined; form.effort = undefined; pinModel = false; }} />
             {#if form.provider === 'auto'}
               <p class="hint">Each card runs on the account with more room left under its own limits, and on the default provider when they're about even. A card's #model tag, or a pinned model, picks its provider instead.</p>
             {/if}
@@ -357,9 +355,7 @@
           </Field>
           {#if form.provider === 'both'}
             <Field label="Who implements first?" for="f-lead">
-              <select id="f-lead" class="input" bind:value={form.leadProvider} onchange={() => { form.model = undefined; form.effort = undefined; pinModel = false; }}>
-                <option value="claude">Claude implements → Codex reviews</option><option value="codex">Codex implements → Claude reviews</option>
-              </select>
+              <Select id="f-lead" label="Who implements first?" bind:value={form.leadProvider} options={[{value: 'claude', label: 'Claude implements → Codex reviews'}, {value: 'codex', label: 'Codex implements → Claude reviews'}]} onchange={() => { form.model = undefined; form.effort = undefined; pinModel = false; }} />
               <p class="hint">The second provider checks the card against the changes and fixes concrete issues. Tests run after review. Each provider uses its own account and budget.</p>
             </Field>
           {/if}
@@ -378,14 +374,8 @@
             {#if pinModel}
               <div class="pinned">
                 <Field label="Model" for="f-model">
-                  <select id="f-model" class="input" value={form.model ?? ''} onchange={(e) => (form.model = e.currentTarget.value || undefined)}>
-                    <option value="">Choose model…</option>
-                    {#if modelGroups.length > 1}
-                      {#each modelGroups as [label, list] (label)}<optgroup {label}>{#each list as m (m)}<option value={m}>{m}</option>{/each}</optgroup>{/each}
-                    {:else}
-                      {#each modelGroups[0]?.[1] ?? [] as m (m)}<option value={m}>{m}</option>{/each}
-                    {/if}
-                  </select>
+                  <Select id="f-model" label="Model" value={form.model ?? ''} onchange={(v) => (form.model = v || undefined)}
+                    options={[{value: '', label: 'Choose model…'}, ...modelGroups.flatMap(([group, models]) => models.map((m) => ({value: m, label: m, group: modelGroups.length > 1 ? group : undefined})))]} />
                 </Field>
                 <div class="effort">
                   <span class="lbl" id="f-effort-l">Effort</span>

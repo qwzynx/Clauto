@@ -8,6 +8,7 @@
   import AutopilotDial from '../AutopilotDial.svelte';
   import AutopilotProvider from '../AutopilotProvider.svelte';
   import LaneTable from './LaneTable.svelte';
+  import Popover from '../../ui/Popover.svelte';
   import ShipDialog from '../ShipDialog.svelte';
   import { app } from '../../lib/store.svelte.ts';
   import { autopilot, pending } from '../../lib/actions.ts';
@@ -61,15 +62,22 @@
   });
 
   let shipFor = $state<Project | null>(null);
-  const shown = $derived(enabled.slice(0, 3));
+  let projectsOpen = $state(false);
+  let projectsAnchor = $state<HTMLButtonElement>();
+  const readyCount = $derived(s.boards.filter((b) => enabled.some((p) => p.id === b.projectId)).reduce((n, b) => n + (b.ready ?? 0), 0));
   // The reason only when it says something the headline and task card don't.
   const reason = $derived(!current && ap.reason && !['stopped', 'starting'].includes(ap.reason) ? ap.reason : '');
 </script>
 
 <div class="az">
-  <PanelHeader title="Autopilot" eyebrow>
+  <PanelHeader title="Autopilot" icon="sparkle">
     {#snippet actions()}
-      {#if !media.phone}
+      {#if enabled.length}
+        <button bind:this={projectsAnchor} type="button" class="btn btn-ghost btn-sm project-trigger" aria-expanded={projectsOpen} onclick={() => (projectsOpen = !projectsOpen)}>
+          {#if readyCount}<span class="badge badge-usage">{readyCount} ready</span>{/if}
+          {enabled.length} {enabled.length === 1 ? 'project' : 'projects'}<Icon name="chevron-down" size={12} />
+        </button>
+      {:else if !media.phone}
         <a href="#/projects" class="link link-nav plink">{enabled.length}/{s.projects.length} enabled</a>
       {/if}
     {/snippet}
@@ -110,6 +118,9 @@
         <p class="hint"><a href="#/projects" class="link">Enable a project</a> to start.</p>
       {/if}
       <div class="prov"><AutopilotProvider /></div>
+      {#if !current && !enabled.length}
+        <div class="standby"><Icon name="board" size={20} /><div><strong>Your next idea starts here.</strong><a href={s.projects.length ? '#/projects' : '#/projects/new'} class="link">{s.projects.length ? 'Enable a project' : 'Connect your first project'} <Icon name="arrow" size={12} /></a></div></div>
+      {/if}
 
       {#if confirming}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Esc cancels the confirm) -->
@@ -144,18 +155,20 @@
         <h3 id="az-effort-h" class="t-label">Effort</h3>
         <span class="eff-note">from the next card</span>
       </div>
-      <AutopilotDial />
+      <AutopilotDial size={156} />
     </section>
   </div>
-
-  {#if shown.length}
-    <div class="lanes"><LaneTable projects={shown} boards={s.boards} more={enabled.length - shown.length} onship={(p) => (shipFor = p)} /></div>
-  {/if}
 
   {#if media.phone && s.projects.length > 0}
     <a href="#/projects" class="link link-nav plink-b">{enabled.length}/{s.projects.length} enabled</a>
   {/if}
 </div>
+
+<Popover bind:open={projectsOpen} anchor={projectsAnchor} width={720} placement="bottom-end" sheetOnPhone title="Autopilot projects">
+  <div class="project-detail"><PanelHeader title="Project queue">{#snippet actions()}<a href="#/projects" class="link">Manage projects</a>{/snippet}</PanelHeader>
+    <LaneTable projects={enabled} boards={s.boards} onship={(p) => { projectsOpen = false; shipFor = p; }} />
+  </div>
+</Popover>
 
 {#if shipFor}<ShipDialog project={shipFor} onclose={() => (shipFor = null)} />{/if}
 
@@ -196,16 +209,16 @@
     font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
   }
-  @container (min-width: 620px) {
+  @container (min-width: 390px) {
     .az-top {
-      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-columns: minmax(0, 1fr) 190px;
     }
     .az-main {
-      padding-right: 20px;
+      padding-right: 16px;
     }
     .az-effort {
       margin-top: 0;
-      padding: 0 0 0 20px;
+      padding: 0 0 0 16px;
       border-top: 0;
       border-left: 1px solid var(--line-subtle);
     }
@@ -354,8 +367,16 @@
     font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
   }
-  .lanes {
-    margin-top: 12px;
-    min-width: 0;
-  }
+  .project-detail { padding: 12px; min-width: 0; }
+  .project-trigger { color: var(--ink-3); font-size: calc(11px * var(--fs)); }
+  .eff-head { margin-bottom: 8px; }
+  .eff-note { font-size: calc(10px * var(--fs)); }
+  .az-main { display: flex; flex-direction: column; }
+  .head { align-items: center; gap: 10px; }
+  .ctl { margin-left: 0; }
+  .reason { font-size: calc(12px * var(--fs)); }
+  .standby { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 10px; border: 1px dashed var(--line-strong); border-radius: 8px; color: var(--ink-3); }
+  .standby strong { display: block; font-size: calc(11px * var(--fs)); font-weight: 500; color: var(--ink-2); }
+  .standby a { display: inline-flex; align-items: center; gap: 4px; font-size: calc(11px * var(--fs)); }
+  @media (min-width: 1024px) { .task { max-height: 110px; overflow: auto; padding: 8px 10px; margin-top: 8px; } }
 </style>

@@ -4,7 +4,7 @@
   import { pct } from '../lib/format.ts';
   import NumberTicker from './NumberTicker.svelte';
 
-  // The signature C gauge (B §6): a 270° arc with the gap at 3 o'clock, like the icon.
+  // A 270° instrument arc, with its opening at the bottom and a separate budget marker.
   // Blue arc = used; orange dot = the limit; hatched ghost = an estimate on top of the value.
   let {
     value,
@@ -29,7 +29,7 @@
     center?: Snippet;
   } = $props();
 
-  const dims = { xs: [18, 2.5], sm: [56, 6], md: [84, 8], lg: [112, 10] } as const;
+  const dims = { xs: [20, 2.5], sm: [56, 4], md: [92, 6], lg: [110, 7] } as const;
   const px = $derived(dims[size][0]);
   const sw = $derived(dims[size][1]);
   const dotR = $derived(size === 'xs' ? 2 : sw / 2 + 1);
@@ -37,8 +37,13 @@
   const c = $derived(px / 2);
   const r = $derived(c - Math.max(sw / 2, dotR + ring / 2) - 0.5);
   const k = Math.SQRT1_2;
-  // Upper-right terminal → counter-clockwise (the way you write a C) → lower-right terminal.
-  const d = $derived(`M ${c + r * k} ${c - r * k} A ${r} ${r} 0 1 0 ${c + r * k} ${c + r * k}`);
+  const d = $derived(`M ${c - r * k} ${c + r * k} A ${r} ${r} 0 1 1 ${c + r * k} ${c + r * k}`);
+  const ticks = $derived(Array.from({ length: 25 }, (_, i) => {
+    const a = (135 + i * 270 / 24) * Math.PI / 180;
+    const outer = r - sw - 1;
+    const inner = outer - (i % 4 === 0 ? 4 : 2);
+    return { x1: c + outer * Math.cos(a), y1: c + outer * Math.sin(a), x2: c + inner * Math.cos(a), y2: c + inner * Math.sin(a), major: i % 4 === 0 };
+  }));
 
   const clamp = (n: number) => Math.max(0, Math.min(100, n));
   const v = $derived(value === null || !Number.isFinite(value) ? null : clamp(value));
@@ -53,7 +58,7 @@
   });
   const offset = $derived(100 - (shown && v !== null ? v : 0));
   // The limit dot rides the same path: rotate a dot at the start terminal by the limit's share of 270°.
-  const limitDeg = $derived(limit === null || limit === undefined ? null : -2.7 * clamp(limit));
+  const limitDeg = $derived(limit === null || limit === undefined ? null : 2.7 * clamp(limit));
 
   const subText = $derived(sub ?? (limit !== null && limit !== undefined && v !== null ? `${over ? 'over' : 'of'} ${pct(limit)}` : ''));
   const valueText = $derived(
@@ -65,7 +70,7 @@
 
 <div
   class="gauge gauge-{size}"
-  style="width: {px}px; height: {px}px"
+  style="width: var(--gauge-size, {px}px); aspect-ratio: 1"
   role="meter"
   aria-label={label}
   aria-valuemin={0}
@@ -74,6 +79,10 @@
   aria-valuetext={valueText}
 >
   <svg width={px} height={px} viewBox="0 0 {px} {px}" fill="none" aria-hidden="true">
+    {#if size === 'md' || size === 'lg'}
+      <circle cx={c} cy={c} r={r - sw - 9} class="gauge-face" />
+      {#each ticks as t}<line x1={t.x1} y1={t.y1} x2={t.x2} y2={t.y2} class="gauge-tick" class:major={t.major} />{/each}
+    {/if}
     <path {d} class="gauge-track" stroke-width={sw} stroke-linecap="round" />
     {#if ghost && ghost.to > (v ?? 0)}
       <path
@@ -95,7 +104,7 @@
     />
     {#if limitDeg !== null}
       <g class="gauge-dot-rot" style="transform: rotate({limitDeg}deg); transform-origin: {c}px {c}px">
-        <circle class="gauge-dot" cx={c + r * k} cy={c - r * k} r={dotR} stroke-width={ring} />
+        <circle class="gauge-dot" cx={c - r * k} cy={c + r * k} r={dotR} stroke-width={ring} />
       </g>
     {/if}
   </svg>
@@ -121,11 +130,16 @@
   }
   svg {
     grid-area: 1 / 1;
+    width: 100%;
+    height: auto;
     overflow: visible;
   }
   .gauge-track {
     stroke: var(--usage-track);
   }
+  .gauge-face { fill: var(--surface-1); stroke: var(--line-subtle); stroke-width: .6; }
+  .gauge-tick { stroke: var(--line-strong); stroke-width: .8; }
+  .gauge-tick.major { stroke: var(--ink-4); }
   .gauge-arc {
     stroke: url(#clauto-usage-grad) var(--usage);
     stroke-dasharray: 100 100;
@@ -155,7 +169,7 @@
     align-items: center;
     justify-content: center;
     min-width: 0;
-    padding-right: 2px;
+    padding-bottom: 1px;
     text-align: center;
     pointer-events: none;
   }
@@ -168,8 +182,8 @@
     font-variant-numeric: tabular-nums;
   }
   .gauge-sub {
-    margin-top: 2px;
-    font-size: calc(11px * min(var(--fs, 1), 1.25));
+    margin-top: 0;
+    font-size: calc(9px * min(var(--fs, 1), 1.25));
     line-height: calc(13px * min(var(--fs, 1), 1.25));
     font-weight: 500;
     color: var(--ink-3);

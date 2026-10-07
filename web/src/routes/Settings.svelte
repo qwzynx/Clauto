@@ -18,6 +18,7 @@
   import PageHeader from '../ui/PageHeader.svelte';
   import ErrorState from '../ui/ErrorState.svelte';
   import Field from '../ui/Field.svelte';
+  import Select from '../ui/Select.svelte';
   import Dialog from '../ui/Dialog.svelte';
   import SaveBar from '../ui/SaveBar.svelte';
   import Spinner from '../ui/Spinner.svelte';
@@ -490,9 +491,7 @@
       <!-- 1 · Providers & billing -->
       <Section id="account" icon="user" title="Providers & billing" intro="Clauto runs the Claude Code and Codex CLIs you're logged in to on this computer, each on its own account and quota.">
         <Field label="Default provider" for="default-provider" hint="New prompts start on it, and autopilot's Auto picks it when both accounts have about as much room left.">
-          <select id="default-provider" class="input provider-select" bind:value={s.defaultProvider}>
-            {#each PROVIDERS as p (p)}<option value={p}>{PROVIDER_NAMES[p]}</option>{/each}
-          </select>
+          <div class="provider-select"><Select id="default-provider" label="Default provider" bind:value={s.defaultProvider} options={PROVIDERS.map((p) => ({ value: p, label: PROVIDER_NAMES[p] }))} /></div>
         </Field>
 
         <div class="pcards">
@@ -565,12 +564,6 @@
                 />
               </div>
             {/if}
-            <div class="btnrow">
-              <button type="button" class="btn btn-secondary btn-sm" onclick={() => refreshUsage('codex')} disabled={pending.usage} aria-busy={pending.usage || undefined}>
-                {#if pending.usage}<Spinner size={16} />{:else}<Icon name="refresh" size={16} />{/if}Check Codex usage
-              </button>
-              <a class="btn btn-ghost btn-sm" href="#/settings/models" onclick={(e) => { e.preventDefault(); modelTab = 'codex'; pick('models'); }}>Codex models</a>
-            </div>
           </section>
         </div>
       </Section>
@@ -683,12 +676,7 @@
           <Toggle bind:checked={s.pacing} label="Pace by the week" hint="Lean each card's effort a step up when its account's week is heading well short of its cap, or a step down when it is heading past it." />
         </div>
         <Field label="Run ahead" for="lookahead" hint="When the top card needs more than is left of the window budget, how many cards behind it autopilot may look at to start one that fits. Off keeps strict top-first order.">
-          <select id="lookahead" class="input lookahead" bind:value={s.lookahead}>
-            <option value={0}>Off</option>
-            <option value={1}>1 card</option>
-            <option value={2}>2 cards</option>
-            <option value={3}>3 cards</option>
-          </select>
+          <div class="lookahead"><Select id="lookahead" label="Run ahead" bind:value={s.lookahead} options={[{value: 0, label: 'Off'}, {value: 1, label: '1 card'}, {value: 2, label: '2 cards'}, {value: 3, label: '3 cards'}]} /></div>
         </Field>
       </Section>
 
@@ -889,9 +877,7 @@
             for="retention"
             hint="Once a day, Clauto clears the prompt, reply and log of runs older than this, and deletes older card moves. It keeps the numbers its estimates learn from. Saved with the other settings."
           >
-            <select id="retention" class="input retention" bind:value={s.retentionDays}>
-              {#each RETENTION as [days, label] (days)}<option value={days}>{label}</option>{/each}
-            </select>
+            <div class="retention"><Select id="retention" label="Keep run contents and board history for" bind:value={s.retentionDays} options={RETENTION.map(([value, label]) => ({value, label}))} /></div>
           </Field>
         </div>
 
@@ -1185,9 +1171,6 @@
   .pc-api {
     padding-top: 10px;
     border-top: 1px solid var(--line-subtle);
-  }
-  .pcard .btnrow {
-    margin-top: 0;
   }
   /* Which provider's limits or models are open. */
   .ptabs {
