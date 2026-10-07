@@ -35,10 +35,12 @@ import { setStartOnBoot, serviceInstalled, serviceInfo } from './service.ts';
 import type {
   AppState,
   AutopilotEffort,
+  AutopilotProvider,
   BoardEvent,
   CardFate,
   Effort,
   Forecast,
+  Limits,
   ManualOverride,
   ModelShare,
   Project,
@@ -48,7 +50,7 @@ import type {
   Rung,
   Settings,
 } from '../../shared/types.ts';
-import { AUTOPILOT_EFFORTS, EFFORTS } from '../../shared/types.ts';
+import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, CODEX_EFFORTS, EFFORTS } from '../../shared/types.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const USAGE_POLL_MS = 5 * 60_000;
@@ -330,7 +332,7 @@ export function createApp(opts: { db?: Db } = {}) {
     db.saveSettings(next);
     forecastCache = null;
     // Changing the limits is what lifts a reached weekly cap.
-    const limitsChanged = (['weeklyCapPct', 'weeklyRamp', 'weeklyDays', 'windowBudgetPct', 'billing', 'apiWindowUsd', 'apiWeekUsd'] as const).some(
+    const limitsChanged = (['weeklyCapPct', 'weeklyRamp', 'weeklyDays', 'windowBudgetPct', 'perProviderLimits', 'codexLimits', 'billing', 'apiWindowUsd', 'apiWeekUsd'] as const).some(
       (k) => JSON.stringify(next[k]) !== JSON.stringify(prev[k]),
     );
     if (limitsChanged) { usage.setWeeklyCapHit(false); runner.usageFor('codex').setWeeklyCapHit(false); }
@@ -379,7 +381,7 @@ export function createApp(opts: { db?: Db } = {}) {
     return c.json({ ok: r.result.ok, usage: usage.state(), error: r.result.error });
   });
   app.get('/api/models', async (c) => {
-    return c.json(c.req.query('provider') === 'codex' ? [settings().codexModel] : MODELS);
+    return c.json(c.req.query('provider') === 'codex' ? [...new Set(['default', ...settings().codexLadder.map((r) => r.model)])] : MODELS);
   });
 
   // prompt mode
@@ -675,6 +677,12 @@ export function createApp(opts: { db?: Db } = {}) {
     autopilot.setEffort(effort);
     return c.json(autopilot.status);
   });
+  app.post('/api/autopilot/provider', async (c) => {
+    const { provider } = await c.req.json<{ provider: AutopilotProvider }>();
+    if (!AUTOPILOT_PROVIDERS.includes(provider)) return c.json({ error: `unknown provider: ${provider}` }, 400);
+    autopilot.setProvider(provider);
+    return c.json(autopilot.status);
+  });
 
   // --- your data: export it, clear it, or let it expire ---
 
@@ -838,7 +846,7 @@ const boolField = (v: unknown, fallback: boolean): boolean => (v === undefined |
 function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {
   const raw = { ...DEFAULT_PROJECT, ...pick(input) } as Record<string, unknown>;
   const provider = textField(raw.provider, 'provider');
-  if (!['claude', 'codex', 'both'].includes(provider)) throw new BadRequest('Choose Claude, Codex or both');
+  if (!['claude', 'codex', 'auto', 'both'].includes(provider)) throw new BadRequest('Choose Claude, Codex, Auto or both');
   const leadProvider = textField(raw.leadProvider, 'leadProvider');
   if (!['claude', 'codex'].includes(leadProvider)) throw new BadRequest('Choose a lead provider');
   const effort = textField(raw.effort, 'effort');
@@ -902,14 +910,40 @@ function parseSettings(body: unknown, prev: Settings): Settings {
     if (!allowed.includes(v as T)) throw new BadRequest(`${key} must be ${allowed.join(' or ')}`);
     return v as T;
   };
-  const rung = (v: unknown, key: string): Rung | null => {
+  // Codex takes no "max": what it runs as instead is its strongest effort.
+  const rung = (v: unknown, efforts: readonly Effort[]): Rung | null => {
     const r = v as Partial<Rung> | null;
     const model = typeof r?.model === 'string' ? r.model.trim().slice(0, 100) : '';
-    return model && EFFORTS.includes(r?.effort as Effort) ? { model, effort: r!.effort as Effort } : null;
+    const effort = r?.effort === 'max' && !efforts.includes('max') ? 'xhigh' : r?.effort;
+    return model && efforts.includes(effort as Effort) ? { model, effort: effort as Effort } : null;
+  };
+  const ladder = (v: unknown, key: string, efforts: readonly Effort[]): Rung[] => {
+    if (!Array.isArray(v)) throw new BadRequest(`${key} must be a list of model and effort steps`);
+    const steps = v.map((r) => rung(r, efforts)).filter((r): r is Rung => !!r).slice(0, 50);
+    if (!steps.length) throw new BadRequest(`${key} needs at least one step with a model and an effort (${efforts.join(', ')})`);
+    return steps;
+  };
+  const limits = (o: Record<string, unknown>, into: Limits, at: string) => {
+    if (has(o, 'windowBudgetPct')) into.windowBudgetPct = clamp(number(o.windowBudgetPct, `${at}windowBudgetPct`), 1, 100);
+    if (has(o, 'weeklyCapPct')) into.weeklyCapPct = clamp(number(o.weeklyCapPct, `${at}weeklyCapPct`), 1, 100);
+    if (has(o, 'weeklyRamp')) into.weeklyRamp = boolField(o.weeklyRamp, into.weeklyRamp);
+    if (has(o, 'weeklyDays')) {
+      const days = o.weeklyDays;
+      if (!Array.isArray(days) || days.length !== 7) throw new BadRequest(`${at}weeklyDays must be 7 numbers, Monday to Sunday`);
+      into.weeklyDays = days.map((d) => {
+        const n = number(d, `${at}weeklyDays`);
+        if (n < 0) throw new BadRequest(`${at}weeklyDays must not be negative`);
+        return clamp(Math.round(n), 0, 100);
+      });
+    }
   };
 
-  if (has(b, 'windowBudgetPct')) next.windowBudgetPct = clamp(number(b.windowBudgetPct, 'windowBudgetPct'), 1, 100);
-  if (has(b, 'weeklyCapPct')) next.weeklyCapPct = clamp(number(b.weeklyCapPct, 'weeklyCapPct'), 1, 100);
+  limits(b, next, '');
+  if (has(b, 'codexLimits')) {
+    const c = b.codexLimits;
+    if (!c || typeof c !== 'object' || Array.isArray(c)) throw new BadRequest('codexLimits must be an object');
+    limits(c as Record<string, unknown>, next.codexLimits, 'codexLimits.');
+  }
   if (has(b, 'apiWindowUsd')) next.apiWindowUsd = clamp(number(b.apiWindowUsd, 'apiWindowUsd'), 0.1, 100_000);
   if (has(b, 'apiWeekUsd')) next.apiWeekUsd = clamp(number(b.apiWeekUsd, 'apiWeekUsd'), 0.1, 100_000);
   if (has(b, 'probeIntervalMin')) next.probeIntervalMin = clamp(Math.round(number(b.probeIntervalMin, 'probeIntervalMin')), 1, 120);
@@ -918,21 +952,11 @@ function parseSettings(body: unknown, prev: Settings): Settings {
     if (!RETENTION_DAYS.includes(days)) throw new BadRequest(`retentionDays must be one of ${RETENTION_DAYS.join(', ')}`);
     next.retentionDays = days;
   }
-  if (has(b, 'weeklyDays')) {
-    const days = b.weeklyDays;
-    if (!Array.isArray(days) || days.length !== 7) throw new BadRequest('weeklyDays must be 7 numbers, Monday to Sunday');
-    next.weeklyDays = days.map((d) => {
-      const n = number(d, 'weeklyDays');
-      if (n < 0) throw new BadRequest('weeklyDays must not be negative');
-      return clamp(Math.round(n), 0, 100);
-    });
-  }
   if (has(b, 'lookahead')) next.lookahead = clamp(Math.round(number(b.lookahead, 'lookahead')), 0, 3);
-  for (const k of ['weeklyRamp', 'resumeOnWeeklyReset', 'startOnBoot', 'pacing', 'calibrate', 'escalate'] as const) if (has(b, k)) next[k] = boolField(b[k], prev[k]);
+  for (const k of ['perProviderLimits', 'resumeOnWeeklyReset', 'startOnBoot', 'pacing', 'calibrate', 'escalate'] as const) if (has(b, k)) next[k] = boolField(b[k], prev[k]);
 
   if (has(b, 'defaultProvider')) next.defaultProvider = oneOf(b.defaultProvider, 'defaultProvider', ['claude', 'codex']);
   if (has(b, 'billing')) next.billing = oneOf(b.billing, 'billing', ['subscription', 'api']);
-  if (has(b, 'codexModel')) next.codexModel = string(b.codexModel, 'codexModel', 100) || 'default';
   if (has(b, 'economyNote')) next.economyNote = string(b.economyNote, 'economyNote', 2000);
 
   if (has(b, 'activeHours')) {
@@ -950,16 +974,13 @@ function parseSettings(body: unknown, prev: Settings): Settings {
     if (!n || typeof n !== 'object' || Array.isArray(n)) throw new BadRequest('notifications must be an object');
     for (const k of Object.keys(prev.notifications) as (keyof Settings['notifications'])[]) if (has(n, k)) next.notifications[k] = boolField(n[k], prev.notifications[k]);
   }
-  if (has(b, 'ladder')) {
-    if (!Array.isArray(b.ladder)) throw new BadRequest('ladder must be a list of model and effort steps');
-    const steps = b.ladder.map((r, i) => rung(r, `ladder[${i}]`)).filter((r): r is Rung => !!r).slice(0, 50);
-    if (!steps.length) throw new BadRequest(`ladder needs at least one step with a model and an effort (${EFFORTS.join(', ')})`);
-    next.ladder = steps;
-  }
-  if (has(b, 'ideas')) {
-    const ideas = rung({ ...prev.ideas, ...(b.ideas as object) }, 'ideas');
-    if (!ideas) throw new BadRequest(`ideas needs a model and an effort (${EFFORTS.join(', ')})`);
-    next.ideas = ideas;
+  if (has(b, 'ladder')) next.ladder = ladder(b.ladder, 'ladder', EFFORTS);
+  if (has(b, 'codexLadder')) next.codexLadder = ladder(b.codexLadder, 'codexLadder', CODEX_EFFORTS);
+  for (const [k, efforts] of [['ideas', EFFORTS], ['codexIdeas', CODEX_EFFORTS]] as const) {
+    if (!has(b, k)) continue;
+    const r = rung({ ...prev[k], ...(b[k] as object) }, efforts);
+    if (!r) throw new BadRequest(`${k} needs a model and an effort (${efforts.join(', ')})`);
+    next[k] = r;
   }
   return next;
 }

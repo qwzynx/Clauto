@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Providers
+- **Auto provider.** A project can run on **Auto**: each card goes to whichever account, Claude or Codex, has more room left under its own limits, and to the default provider when they're about even. A held-back account is passed over, a card's `#model` tag or the project's pinned model picks its provider, and the card's note says why.
+- **Runs on.** The Autopilot panel (and the status popover and command palette) can run every project on Auto, Claude or Codex at once, or leave each project to its own setting.
+- **Limits per provider.** *Settings → Autopilot limits* can give Claude and Codex their own window budget, weekly cap and daily plan, or keep the same for both.
+- **Codex models.** Codex has a model ladder of its own, and its own Icebox ideas model, in place of the single Codex model. An existing Codex model becomes its ladder. A Claude tag or pin no longer reaches a Codex run, and Codex never gets a "max" effort.
+- **Usage panel.** With every account in view, usage is a compact table: a row per account and their average on top, each with small window and week gauges, its limit and its reset.
+- **Settings.** *Providers & billing* shows how each account stands. *Models* is split by provider, with what applies to both underneath, and *Smart picks* is a section of its own. *Usage data* covers Codex too.
+
 ## 1.0.0 (2026-10-04)
 
 The first public release.

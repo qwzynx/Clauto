@@ -4,6 +4,7 @@
   import Gauge from '../ui/Gauge.svelte';
   import StatusDot from '../ui/StatusDot.svelte';
   import AutopilotDial from '../components/AutopilotDial.svelte';
+  import AutopilotProvider from '../components/AutopilotProvider.svelte';
   import { app } from '../lib/store.svelte.ts';
   import { autopilot, pending, refreshUsage } from '../lib/actions.ts';
   import { ago, clockTime, countdownShort } from '../lib/format.ts';
@@ -162,6 +163,7 @@
   {/if}
 
   {#if ap}
+    <section aria-label="Autopilot provider"><AutopilotProvider id="sp-provider" /></section>
     <section class="effort" aria-label="Autopilot effort">
       <div class="g-head">
         <span class="t-label">Effort</span>

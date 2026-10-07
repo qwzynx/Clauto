@@ -1,8 +1,17 @@
-import type { Settings } from './types.ts';
+import type { Limits, Provider, Settings } from './types.ts';
 
 export const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 /** Each day's share (%) of the weekly cap when it's spread evenly; adds up to 100. */
 export const EVEN_WEEK = [14, 14, 14, 14, 14, 15, 15];
+
+/** The fields of Limits, for copying one set to another. */
+export const LIMIT_KEYS = ['windowBudgetPct', 'weeklyCapPct', 'weeklyRamp', 'weeklyDays'] as const satisfies readonly (keyof Limits)[];
+
+/** The limits autopilot keeps to on a provider's account: Codex's own with perProviderLimits on, else the shared ones. */
+export function limitsFor(s: Pick<Settings, keyof Limits | 'perProviderLimits' | 'codexLimits'>, provider: Provider): Limits {
+  const from = provider === 'codex' && s.perProviderLimits ? s.codexLimits : s;
+  return { windowBudgetPct: from.windowBudgetPct, weeklyCapPct: from.weeklyCapPct, weeklyRamp: from.weeklyRamp, weeklyDays: from.weeklyDays };
+}
 
 const DAY_MS = 86_400_000;
 const WEEK_MS = 7 * DAY_MS;
@@ -41,7 +50,7 @@ export function nextPlanDay(at: Date, resetsAt?: number | null): number {
  * Shares are listed Monday first; with the weekly reset known, the plan's first day is the
  * reset's weekday, so the shares are rotated to start there.
  */
-export function weekCapToday(s: Pick<Settings, 'weeklyCapPct' | 'weeklyRamp' | 'weeklyDays'>, at = new Date(), resetsAt?: number | null): number {
+export function weekCapToday(s: Pick<Limits, 'weeklyCapPct' | 'weeklyRamp' | 'weeklyDays'>, at = new Date(), resetsAt?: number | null): number {
   if (!s.weeklyRamp) return s.weeklyCapPct;
   const first = resetsAt == null ? 0 : weekdayIndex(new Date(resetsAt));
   const days = [...s.weeklyDays.slice(first), ...s.weeklyDays.slice(0, first)];

@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Project, ProjectConfig, Settings } from '../../shared/types.ts';
 import { EVEN_WEEK } from '../../shared/limits.ts';
+import { codexLadderOf } from './providers.ts';
 
 /** ~/.local/share/clauto on Linux, ~/Library/Application Support/Clauto on macOS, %LOCALAPPDATA%\Clauto on Windows. */
 export function defaultDataDir(): string {
@@ -100,7 +101,6 @@ const MIGRATIONS: string[] = [
 
 export const DEFAULT_SETTINGS: Settings = {
   defaultProvider: 'claude',
-  codexModel: 'default',
   billing: 'subscription',
   apiWindowUsd: 5,
   apiWeekUsd: 40,
@@ -108,6 +108,8 @@ export const DEFAULT_SETTINGS: Settings = {
   weeklyCapPct: 80,
   weeklyRamp: false,
   weeklyDays: [...EVEN_WEEK],
+  perProviderLimits: false,
+  codexLimits: { windowBudgetPct: 60, weeklyCapPct: 80, weeklyRamp: false, weeklyDays: [...EVEN_WEEK] },
   resumeOnWeeklyReset: false,
   activeHours: { enabled: false, start: '23:00', end: '07:00' },
   notifications: { desktop: true, blocked: true, testing: true, done: false, limits: true, errors: true },
@@ -122,7 +124,9 @@ export const DEFAULT_SETTINGS: Settings = {
     { model: 'opus', effort: 'xhigh' },
     { model: 'opus', effort: 'max' },
   ],
+  codexLadder: codexLadderOf(),
   ideas: { model: 'sonnet', effort: 'medium' },
+  codexIdeas: { model: 'default', effort: 'medium' },
   economyNote:
     'Work economically: read only the files you need, avoid re-reading files, skip optional exploration, and keep your final reply short.',
   probeIntervalMin: 12,
@@ -134,6 +138,10 @@ export const DEFAULT_SETTINGS: Settings = {
   calibrate: true,
   escalate: true,
 };
+
+function pickLimits(s: Partial<Settings>): Partial<Settings['codexLimits']> {
+  return Object.fromEntries(Object.entries(s).filter(([k]) => ['windowBudgetPct', 'weeklyCapPct', 'weeklyRamp', 'weeklyDays'].includes(k)));
+}
 
 export const DEFAULT_PROJECT: ProjectConfig = {
   provider: 'claude',
@@ -224,14 +232,19 @@ export class Db {
   // --- settings ---
 
   getSettings(): Settings {
-    const stored = this.getMeta<Partial<Settings>>('settings', {});
+    // Before Codex had a ladder, one model ran at each of its efforts.
+    const { codexModel, ...stored } = this.getMeta<Partial<Settings> & { codexModel?: string }>('settings', {});
     return {
       ...DEFAULT_SETTINGS,
       ...stored,
       activeHours: { ...DEFAULT_SETTINGS.activeHours, ...stored.activeHours },
       notifications: { ...DEFAULT_SETTINGS.notifications, ...stored.notifications },
       ladder: stored.ladder?.length ? stored.ladder : DEFAULT_SETTINGS.ladder,
+      codexLadder: stored.codexLadder?.length ? stored.codexLadder : codexLadderOf(codexModel),
       ideas: { ...DEFAULT_SETTINGS.ideas, ...stored.ideas },
+      codexIdeas: { ...DEFAULT_SETTINGS.codexIdeas, ...(codexModel ? { model: codexModel } : {}), ...stored.codexIdeas },
+      // Until Codex is limited on its own, its limits start as copies of the shared ones.
+      codexLimits: { ...DEFAULT_SETTINGS.codexLimits, ...(stored.perProviderLimits ? {} : pickLimits(stored)), ...stored.codexLimits },
     };
   }
 

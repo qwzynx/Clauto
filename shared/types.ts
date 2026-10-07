@@ -2,10 +2,17 @@
 
 export type PresetId = 'low' | 'balanced' | 'max';
 export type Provider = 'claude' | 'codex';
-export type ProviderMode = Provider | 'both';
+export const PROVIDERS: Provider[] = ['claude', 'codex'];
+/** How a project's cards run: on one provider, on whichever has more room for each card ('auto'), or implemented by one and reviewed by the other ('both'). */
+export type ProviderMode = Provider | 'auto' | 'both';
 export const PROVIDER_NAMES: Record<Provider, string> = { claude: 'Claude', codex: 'Codex (ChatGPT)' };
+/** The name without the account in brackets, for tight places. */
+export const PROVIDER_SHORT: Record<Provider, string> = { claude: 'Claude', codex: 'Codex' };
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+/** Codex's reasoning efforts; its CLI takes no "max". */
+export const CODEX_EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh'];
+export const providerEfforts = (p: Provider): Effort[] => (p === 'codex' ? CODEX_EFFORTS : EFFORTS);
 
 export const LANES = ['Icebox', 'Backlog', 'This week', 'Doing', 'Blocked', 'Testing', 'Done'] as const;
 export type LaneName = (typeof LANES)[number];
@@ -64,16 +71,9 @@ export interface Project extends ProjectConfig {
 
 export type Billing = 'subscription' | 'api';
 
-export interface Settings {
-  defaultProvider: Provider;
-  /** "default" uses the Codex CLI's default model. */
-  codexModel: string;
-  /** 'subscription' runs on the logged-in Claude plan; 'api' bills an Anthropic API key per token. */
-  billing: Billing;
-  /** With API billing, the spend (USD) that counts as 100% of a 5-hour window and of a week. */
-  apiWindowUsd: number;
-  apiWeekUsd: number;
-  /** % of each 5-hour window autopilot may use. */
+/** How much of an account autopilot may use. */
+export interface Limits {
+  /** % of each usage window (Claude's 5 hours) autopilot may use. */
   windowBudgetPct: number;
   /** Autopilot stops completely once weekly usage reaches this %. */
   weeklyCapPct: number;
@@ -81,6 +81,23 @@ export interface Settings {
   weeklyRamp: boolean;
   /** Monday to Sunday: the % of the weekly cap each day may spend. Unused shares carry over to later days. */
   weeklyDays: number[];
+}
+
+/**
+ * The limits at the top level apply to both accounts, or to Claude alone with perProviderLimits on,
+ * when Codex has codexLimits (see limitsFor).
+ */
+export interface Settings extends Limits {
+  /** The provider new prompts use, and the one autopilot prefers on Auto when both accounts have about the same room. */
+  defaultProvider: Provider;
+  /** 'subscription' runs on the logged-in Claude plan; 'api' bills an Anthropic API key per token. */
+  billing: Billing;
+  /** With API billing, the spend (USD) that counts as 100% of a 5-hour window and of a week. */
+  apiWindowUsd: number;
+  apiWeekUsd: number;
+  /** Limit Codex on its own, with codexLimits; off, the top-level limits apply to both accounts. */
+  perProviderLimits: boolean;
+  codexLimits: Limits;
   /** Clear a reached weekly cap automatically when the weekly window resets. */
   resumeOnWeeklyReset: boolean;
   activeHours: { enabled: boolean; start: string; end: string };
@@ -92,9 +109,13 @@ export interface Settings {
     limits: boolean;
     errors: boolean;
   };
+  /** Claude's models and efforts, cheapest first: what the dial and autopilot choose from. */
   ladder: Rung[];
-  /** Model and effort for the runs that fill a project's Icebox with ideas. */
+  /** The same for Codex. Its model "default" is the Codex CLI's own default model. */
+  codexLadder: Rung[];
+  /** Model and effort for the runs that fill a project's Icebox with ideas, on Claude and on Codex. */
   ideas: Rung;
+  codexIdeas: Rung;
   /** Appended (never prepended) to prompts sent in the Low region of the dial. */
   economyNote: string;
   probeIntervalMin: number;
@@ -235,9 +256,20 @@ export interface AutopilotStatus {
     pick?: string;
     /** Why that was picked: the card's size, what was learned, the effort setting, pacing. */
     why?: string;
+    /** The account it runs on. */
+    provider?: Provider;
   } | null;
   effort: AutopilotEffort;
+  provider: AutopilotProvider;
 }
+
+/**
+ * Which account autopilot runs cards on: each project's own choice ('project'), whichever account has more
+ * room left under its limits for each card ('auto'), or only one of them. All but 'project' apply to every
+ * project, paired ones included.
+ */
+export type AutopilotProvider = 'project' | 'auto' | Provider;
+export const AUTOPILOT_PROVIDERS: AutopilotProvider[] = ['project', 'auto', 'claude', 'codex'];
 
 /**
  * How hard autopilot works, from least to most usage. 'auto' runs each card on what its project's dial

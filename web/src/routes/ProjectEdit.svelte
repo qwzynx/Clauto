@@ -250,7 +250,19 @@
     ['xhigh', 'XHigh'],
     ['max', 'Max'],
   ] as const satisfies readonly (readonly [Effort, string])[];
-  const modelOptions = $derived(form.provider === 'codex' || (form.provider === 'both' && form.leadProvider === 'codex') ? [app.state?.settings.codexModel ?? 'default'] : [...new Set([...(app.state?.settings.ladder.map((r) => r.model) ?? []), ...models])]);
+  // The models a pin may name: the implementing provider's, or on Auto both providers', where the pinned model also picks the provider.
+  const lead = $derived(form.provider === 'both' ? form.leadProvider : form.provider);
+  const claudeModels = $derived([...new Set([...(app.state?.settings.ladder.map((r) => r.model) ?? []), ...models])]);
+  const codexModels = $derived([...new Set(['default', ...(app.state?.settings.codexLadder.map((r) => r.model) ?? [])])]);
+  const modelGroups = $derived<[string, string[]][]>([
+    ...(lead === 'claude' || lead === 'auto' ? [['Claude', claudeModels] as [string, string[]]] : []),
+    ...(lead === 'codex' || lead === 'auto' ? [['Codex', codexModels] as [string, string[]]] : []),
+  ]);
+  // Codex takes no "max".
+  const pinEfforts = $derived(lead === 'codex' ? effortOptions.filter(([e]) => e !== 'max') : effortOptions);
+  // Autopilot's own provider setting, when it overrides every project's.
+  const override = $derived(app.state?.autopilot.provider ?? 'project');
+  const OVERRIDE: Record<string, string> = { auto: 'Auto', claude: 'Claude', codex: 'Codex' };
   const lockedTools = $derived(form.testCommand.trim() ? [...defaults, `Bash(${form.testCommand.trim()}:*)`] : defaults);
   const suggestions = ['Bash(npm run lint:*)', 'Bash(npm run build:*)', 'Bash(npm install:*)', 'Bash(pnpm *)', 'Bash(cargo build:*)', 'Bash(cargo test:*)', 'Bash(python -m pytest:*)', 'Bash(make:*)', 'WebFetch', 'WebSearch'];
   const heading = $derived(id === null ? 'New project' : project?.name || form.name.trim() || 'Project');
@@ -331,8 +343,17 @@
         <div class="fields">
           <Field label="Autopilot provider" for="f-provider">
             <select id="f-provider" class="input" bind:value={form.provider} onchange={() => { form.model = undefined; form.effort = undefined; pinModel = false; }}>
-              <option value="claude">Claude</option><option value="codex">Codex (ChatGPT)</option><option value="both">Both · implement, then review</option>
+              <option value="auto">Auto · whichever account has more room</option>
+              <option value="claude">Claude</option>
+              <option value="codex">Codex (ChatGPT)</option>
+              <option value="both">Both · implement, then review</option>
             </select>
+            {#if form.provider === 'auto'}
+              <p class="hint">Each card runs on the account with more room left under its own limits, and on the default provider when they're about even. A card's #model tag, or a pinned model, picks its provider instead.</p>
+            {/if}
+            {#if override !== 'project' && override !== form.provider}
+              <p class="hint override"><Icon name="alert" size={13} />Autopilot runs every project on {OVERRIDE[override]} for now, so this applies once the Autopilot panel is back on Per project.</p>
+            {/if}
           </Field>
           {#if form.provider === 'both'}
             <Field label="Who implements first?" for="f-lead">
@@ -352,19 +373,23 @@
             <Toggle
               bind:checked={pinModel}
               label="Pin a model and effort"
-              hint="Otherwise, on Auto the autopilot sizes up each card and picks the model and effort that do it best, from the middle of the ladder in Settings up to the strongest. Low and Max lean cheaper or stronger. A card can always choose its own with a tag like #opus max, for any Claude model."
+              hint="Otherwise, on Auto the autopilot sizes up each card and picks the model and effort that do it best, from the middle of its provider's ladder in Settings up to the strongest. Low and Max lean cheaper or stronger. A card can always choose its own with a tag like #opus max (any Claude model) or a model on Codex's ladder."
             />
             {#if pinModel}
               <div class="pinned">
                 <Field label="Model" for="f-model">
                   <select id="f-model" class="input" value={form.model ?? ''} onchange={(e) => (form.model = e.currentTarget.value || undefined)}>
                     <option value="">Choose model…</option>
-                    {#each modelOptions as m (m)}<option value={m}>{m}</option>{/each}
+                    {#if modelGroups.length > 1}
+                      {#each modelGroups as [label, list] (label)}<optgroup {label}>{#each list as m (m)}<option value={m}>{m}</option>{/each}</optgroup>{/each}
+                    {:else}
+                      {#each modelGroups[0]?.[1] ?? [] as m (m)}<option value={m}>{m}</option>{/each}
+                    {/if}
                   </select>
                 </Field>
                 <div class="effort">
                   <span class="lbl" id="f-effort-l">Effort</span>
-                  <Segmented options={effortOptions} value={form.effort as Effort} label="Effort" onchange={(v) => (form.effort = v)} />
+                  <Segmented options={pinEfforts} value={form.effort as Effort} label="Effort" onchange={(v) => (form.effort = v)} />
                 </div>
               </div>
             {/if}
@@ -533,6 +558,16 @@
 {/if}
 
 <style>
+  .hint.override {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    color: var(--warning-ink);
+  }
+  .hint.override :global(svg) {
+    flex: none;
+    margin-top: 3px;
+  }
   .layout {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

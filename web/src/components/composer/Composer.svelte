@@ -6,6 +6,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import type { AppState, EstimateResponse, ManualOverride, PresetId, Provider, RunSummary } from '../../../../shared/types.ts';
+  import { limitsFor } from '../../../../shared/limits.ts';
   import Panel from '../../ui/Panel.svelte';
   import PanelHeader from '../../ui/PanelHeader.svelte';
   import Kbd from '../../ui/Kbd.svelte';
@@ -93,7 +94,7 @@
   const done = $derived(runId !== null ? (app.finished[runId] ?? null) : null);
   const running = $derived(runId !== null && !done);
   const isManual = $derived(!!(manual.model || manual.effort));
-  const modelOptions = $derived(provider.value === 'codex' ? [...new Set([s.settings.codexModel, ...models])] : [...new Set([...s.settings.ladder.map((r) => r.model), ...models])]);
+  const modelOptions = $derived([...new Set([...(provider.value === 'codex' ? s.settings.codexLadder : s.settings.ladder).map((r) => r.model), ...models])]);
   const choice = $derived(est?.choice ?? null);
   const preset = $derived<PresetId>(choice?.preset ?? (dial.value < 0.34 ? 'low' : dial.value < 0.67 ? 'balanced' : 'max'));
   const AT: Record<PresetId, number> = { low: 0.15, balanced: 0.5, max: 0.9 };
@@ -106,7 +107,7 @@
     if (ap.mode !== 'working' || !ap.current || project.value === null || ap.current.projectId !== project.value) return null;
     return s.projects.find((p) => p.id === project.value) ?? null;
   });
-  const budget = $derived(s.settings.windowBudgetPct);
+  const budget = $derived(limitsFor(s.settings, provider.value).windowBudgetPct);
   const left = $derived(Math.max(0, budget - (usage.window.usedPct ?? 0)));
   const overBudget = $derived(!!draft.value.trim() && !done && !!est?.estimate.window && usage.window.usedPct !== null && est.estimate.window.hi > left);
   const canSend = $derived(!!draft.value.trim() && !sending && !running && !busyProject);
@@ -114,7 +115,7 @@
   // Mirror the estimate as a hatched ghost on the 5h gauge while typing.
   $effect(() => {
     const w = est?.estimate.window;
-    composerState.estimate = draft.value.trim() && !running && !done && w ? { lo: w.lo, hi: w.hi } : null;
+    composerState.estimate = draft.value.trim() && !running && !done && w ? { lo: w.lo, hi: w.hi, provider: provider.value } : null;
     return () => (composerState.estimate = null);
   });
   $effect(() => {
@@ -257,7 +258,7 @@
           {#if provider.value === 'codex'}
             <p class="t-small">Codex reports tokens after a run. Account quotas are shown separately above.</p>
           {:else}
-            <EstimateBar compact estimate={done ? (done.estimate ?? est?.estimate ?? null) : (est?.estimate ?? null)} {usage} actual={done ? done.actualWindow : null} />
+            <EstimateBar compact estimate={done ? (done.estimate ?? est?.estimate ?? null) : (est?.estimate ?? null)} {usage} actual={done ? done.actualWindow : null} {budget} />
           {/if}
         </div>
 

@@ -2,6 +2,7 @@ import type { Db } from '../db.ts';
 import type { Estimate, Provider, ProviderMode, Settings, UsageState } from '../../../shared/types.ts';
 import { weekCapToday } from '../../../shared/limits.ts';
 import { codexUnits } from './limits.ts';
+import { providerSettings } from '../providers.ts';
 
 const DAY_MS = 86_400_000;
 const MIN_MS = 60_000;
@@ -128,6 +129,6 @@ export function pace(st: UsageState, s: Settings, recent: number | null, now: nu
   return { step: 0, why: course ? 'pacing: on track' : '' };
 }
 
-/** pace() for a provider's current readings, with the recent rate read from the stored ones. */
+/** pace() for a provider's current readings and its own limits, with the recent rate read from the stored ones. */
 export const paceFor = (db: Db, provider: Provider, st: UsageState, s: Settings, now: number) =>
-  pace(st, s, st.source === 'server' ? recentWeekRate(db, provider, st.week.resetsAt, now) : null, now);
+  pace(st, providerSettings(s, provider), st.source === 'server' ? recentWeekRate(db, provider, st.week.resetsAt, now) : null, now);

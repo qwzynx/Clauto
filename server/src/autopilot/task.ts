@@ -193,6 +193,8 @@ export interface Launch {
   why: string;
   /** Added to the card's "picked up" note, e.g. that it ran ahead of a card that didn't fit. */
   note?: string;
+  /** How the task runs: on the provider in `choice` alone, or reviewed by the other one ('both'). */
+  workflow: ProviderMode;
 }
 
 export function taskInstructions(p: Project, choice: Choice): string {
@@ -417,7 +419,7 @@ export class TaskRunner {
          VALUES (?, ?, ?, ?, 'picked', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
-        p.id, card.id, card.title, (prev?.round ?? 0) + 1, choice.model, choice.effort, JSON.stringify(est), now, now, choice.provider ?? 'claude', p.provider ?? 'claude',
+        p.id, card.id, card.title, (prev?.round ?? 0) + 1, choice.model, choice.effort, JSON.stringify(est), now, now, choice.provider ?? 'claude', launch.workflow,
         launch.size, launch.src, launch.why.slice(0, MAX_WHY), launch.stop, launch.cap,
       );
     let task = this.get(Number(res.lastInsertRowid));
@@ -437,7 +439,7 @@ export class TaskRunner {
       let branch = earlier && (await g.branchExists(p.dir, earlier)) ? earlier : null;
       if (!branch) {
         if (signal.aborted) return this.halt(p, file, task, signal);
-        branch = await g.freeBranch(p.dir, g.branchSlug(parseTag(card.title, this.c.settings().ladder).text), this.branchNames(p.id));
+        branch = await g.freeBranch(p.dir, g.branchSlug(parseTag(card.title, this.ladderOf(choice.provider)).text), this.branchNames(p.id));
       }
       await g.checkoutTaskBranch(p.dir, base, branch);
       this.update(task.id, { branch, base });
@@ -453,7 +455,7 @@ export class TaskRunner {
     const moved = this.tryMove(p, file, task, 'Doing', `picked up · ${choice.model}/${choice.effort} · est ${fmtRange(est)}${reasons ? ` · ${reasons}` : ''}${launch.note ? ` · ${launch.note}` : ''}`, null);
     if (moved) return this.block(p, file, this.get(task.id), `Could not move the card to Doing: ${moved}`);
     this.step(task, 'running', 'AI is working');
-    return this.work(this.get(task.id), p, file, choice, signal, { prompt: taskPrompt(card, this.c.settings().ladder, file).prompt, fresh: true, est });
+    return this.work(this.get(task.id), p, file, choice, signal, { prompt: taskPrompt(card, this.ladderOf(choice.provider), file).prompt, fresh: true, est });
   }
 
   /** Continue a task left unfinished by a crash, restart or rate limit. Never re-runs completed work. */
@@ -776,10 +778,15 @@ export class TaskRunner {
   }
 
   /** The card as it stands on the board, in the parts a task is built from (a resumed task doesn't keep them); null when it can't be read. */
+  /** The ladder of the provider a task runs on, so a tag naming one of its models is read as a tag and kept out of the prompt. */
+  private ladderOf(provider: Provider = 'claude'): Rung[] {
+    return providerSettings(this.c.settings(), provider).ladder;
+  }
+
   private cardParts(file: string, task: TaskRow): ReturnType<typeof taskPrompt> | null {
     try {
       const card = this.c.store.card(file, task.card_id);
-      if (card) return taskPrompt(card.card, this.c.settings().ladder, file);
+      if (card) return taskPrompt(card.card, this.ladderOf(task.provider), file);
     } catch {
       // an unreadable board falls back to the title
     }
@@ -795,7 +802,9 @@ export class TaskRunner {
     const provider = otherProvider(task.provider);
     const usage = this.c.runner.usageFor(provider).state();
     const settings = this.c.settings();
-    if (usage.rateLimitedUntil || usage.weeklyCapHit || (usage.window.usedPct ?? 0) >= settings.windowBudgetPct || (usage.week.usedPct ?? 0) >= weekCapToday(settings, new Date(), usage.week.resetsAt)) return 'budget-wait';
+    // The reviewer's own account, under its own limits.
+    const own = providerSettings(settings, provider);
+    if (usage.rateLimitedUntil || usage.weeklyCapHit || (usage.window.usedPct ?? 0) >= own.windowBudgetPct || (usage.week.usedPct ?? 0) >= weekCapToday(own, new Date(), usage.week.resetsAt)) return 'budget-wait';
     // The reviewer is picked like the implementer: by the card's size, with the same effort setting, tag and pin
     // (only their effort, since the model is the other provider's), and a rung lower: checking takes less than building.
     const parts = this.cardParts(file, task);
@@ -803,11 +812,12 @@ export class TaskRunner {
     const sized = sizeCard(parts?.own ?? task.title, parts?.notes ?? 0);
     const rt = route({
       provider,
-      ladder: providerSettings(settings, provider).ladder,
+      ladder: own.ladder,
       economyNote: settings.economyNote,
       dial: p.dial,
-      pin: { model: p.model, effort: p.effort },
-      tag: parts?.tag ?? null,
+      // Codex takes no "max": it runs its strongest effort instead.
+      pin: { model: p.model, effort: provider === 'codex' && p.effort === 'max' ? 'xhigh' : p.effort },
+      tag: parts?.tag ? { ...parts.tag, ...(provider === 'codex' && parts.tag.effort === 'max' && { effort: 'xhigh' as const }) } : null,
       cx: sized.cx,
       sizeWhy: sized.why,
       stop: task.stop && AUTOPILOT_EFFORTS.includes(task.stop) ? task.stop : 'auto',

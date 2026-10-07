@@ -279,7 +279,12 @@ test('settings: a bad field rejects the whole request and saves nothing', async 
     [{ ideas: { model: '', effort: 'huge' } }, /ideas/],
     [{ billing: 'free' }, /billing/],
     [{ defaultProvider: 'gemini' }, /defaultProvider/],
-    [{ codexModel: 5 }, /codexModel/],
+    [{ codexLadder: [] }, /codexLadder/],
+    [{ codexLadder: [{ model: 'gpt-5-codex', effort: 'huge' }] }, /codexLadder/],
+    [{ codexIdeas: { model: '' } }, /codexIdeas/],
+    [{ codexLimits: 'lots' }, /codexLimits/],
+    [{ codexLimits: { weeklyCapPct: 'x' } }, /codexLimits\.weeklyCapPct/],
+    [{ codexLimits: { weeklyDays: [1, 2] } }, /codexLimits\.weeklyDays/],
     [{ economyNote: {} }, /economyNote/],
     [{ notifications: [] }, /notifications/],
     [{ windowBudgetPct: 50, activeHours: { start: 'nope' } }, /activeHours/], // the good field alongside is not applied either
@@ -310,7 +315,10 @@ test('settings: a partial update merges with what is stored, numbers are clamped
     notifications: { done: true, bogus: true },
     ladder: [{ model: ' haiku ', effort: 'low' }, { model: '', effort: 'low' }, { model: 'opus', effort: 'max' }],
     ideas: { effort: 'high' },
-    codexModel: '  ',
+    codexLadder: [{ model: ' gpt-5-codex ', effort: 'max' }, { model: '', effort: 'low' }, { model: 'gpt-5-codex-mini', effort: 'low' }],
+    codexIdeas: { model: 'gpt-5-codex-mini' },
+    perProviderLimits: 'true',
+    codexLimits: { windowBudgetPct: 300, weeklyRamp: true },
     economyNote: '  be brief  ',
     evil: 'dropped',
     version: 'ignored',
@@ -327,7 +335,11 @@ test('settings: a partial update merges with what is stored, numbers are clamped
   assert.deepEqual(settings.notifications, { ...prev.notifications, done: true });
   assert.deepEqual(settings.ladder, [{ model: 'haiku', effort: 'low' }, { model: 'opus', effort: 'max' }]);
   assert.deepEqual(settings.ideas, { model: prev.ideas.model, effort: 'high' });
-  assert.equal(settings.codexModel, 'default');
+  // Codex has no "max": it runs as its strongest effort.
+  assert.deepEqual(settings.codexLadder, [{ model: 'gpt-5-codex', effort: 'xhigh' }, { model: 'gpt-5-codex-mini', effort: 'low' }]);
+  assert.deepEqual(settings.codexIdeas, { model: 'gpt-5-codex-mini', effort: prev.codexIdeas.effort });
+  assert.equal(settings.perProviderLimits, true);
+  assert.deepEqual(settings.codexLimits, { ...prev.codexLimits, windowBudgetPct: 100, weeklyRamp: true });
   assert.equal(settings.economyNote, 'be brief');
   assert.equal(settings.evil, undefined);
   assert.equal(settings.version, undefined);
@@ -337,6 +349,18 @@ test('settings: a partial update merges with what is stored, numbers are clamped
   assert.deepEqual(settings.weeklyDays, prev.weeklyDays);
   // the whole object the UI sends back round-trips
   assert.equal((await put(inst, settings)).status, 200);
+});
+
+test("settings: Codex's one model from before it had a ladder becomes its ladder and Icebox model", () => {
+  const inst = fixture();
+  inst.db.setMeta('settings', { codexModel: 'gpt-5-codex', windowBudgetPct: 40 });
+  const s = inst.db.getSettings();
+  assert.deepEqual(s.codexLadder, ['low', 'medium', 'high', 'xhigh'].map((effort) => ({ model: 'gpt-5-codex', effort })));
+  assert.equal(s.codexIdeas.model, 'gpt-5-codex');
+  assert.equal('codexModel' in s, false);
+  // Until Codex is limited on its own, its limits start as the shared ones.
+  assert.equal(s.perProviderLimits, false);
+  assert.equal(s.codexLimits.windowBudgetPct, 40);
 });
 
 test('settings: lifting a reached weekly cap and switching billing still have their side effects', async () => {
@@ -383,6 +407,19 @@ test('projects: every field is coerced to its type', async () => {
   const cleared = (await (await call(inst, `/api/projects/${p.id}`, { method: 'PUT', json: { model: '', effort: '' } })).json()) as Record<string, unknown>;
   assert.equal(cleared.model, undefined);
   assert.equal(cleared.effort, undefined);
+  const auto = (await (await call(inst, `/api/projects/${p.id}`, { method: 'PUT', json: { provider: 'auto' } })).json()) as Record<string, unknown>;
+  assert.equal(auto.provider, 'auto');
+});
+
+test("autopilot's provider is set apart from the projects', and kept", async () => {
+  const inst = fixture();
+  assert.equal(inst.autopilot.status.provider, 'project');
+  const res = await call(inst, '/api/autopilot/provider', { json: { provider: 'auto' } });
+  assert.equal(res.status, 200);
+  assert.equal(((await res.json()) as { provider: string }).provider, 'auto');
+  assert.equal(inst.db.getMeta('autopilotProvider', null), 'auto');
+  assert.equal((await call(inst, '/api/autopilot/provider', { json: { provider: 'gemini' } })).status, 400);
+  assert.equal(inst.autopilot.status.provider, 'auto');
 });
 
 test('a new board is named after the project, without anything a file name cannot hold', async () => {

@@ -1,7 +1,7 @@
-import { AUTOPILOT_EFFORTS, PROVIDER_NAMES, type AutopilotEffort, type AutopilotStatus, type CardView, type Choice, type Effort, type Estimate, type Project, type Provider } from '../../../shared/types.ts';
+import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, PROVIDER_NAMES, PROVIDER_SHORT, type AutopilotEffort, type AutopilotProvider, type AutopilotStatus, type CardView, type Choice, type Effort, type Estimate, type Project, type Provider, type ProviderMode } from '../../../shared/types.ts';
 import type { Ctx, Launch, Outcome, TaskRow } from './task.ts';
 import { ACTIVE_STATES, TaskRunner, taskPrompt, taskProvider, fmtPct } from './task.ts';
-import { projectProvider, providerSettings, otherProvider } from '../providers.ts';
+import { modelProvider, providerSettings, otherProvider, tagProvider } from '../providers.ts';
 import { IdeaKeeper, IDEA_LANE } from './ideas.ts';
 import { inActiveHours, nextActiveStart } from './hours.ts';
 import { nextPlanDay, planDayName, weekCapToday } from '../../../shared/limits.ts';
@@ -46,6 +46,8 @@ export interface Gate {
   reason: string;
   until: number;
   kind: 'fit' | 'cap' | 'day' | 'down' | 'limit' | 'budget';
+  /** Lifts only when the user changes the limits; `until` is just when to look again. */
+  manual?: boolean;
 }
 
 /** A card ready to start: its prompt, what it runs on and why, what it is expected to cost and whether that fits the budgets. */
@@ -58,6 +60,25 @@ export interface Plan {
   need: number;
   secondNeed: number;
 }
+
+/** What a card runs on, its plan there, and what holds it back if it may not start now. */
+export interface Decision {
+  provider: Provider;
+  plan: Plan;
+  gate: Gate | null;
+}
+
+/** How each kind of wait reads when Auto passes over an account for it. */
+const HELD: Record<Gate['kind'], string> = {
+  fit: 'has too little window budget left for it',
+  cap: 'is at its weekly cap',
+  day: "has used today's share of its weekly cap",
+  down: 'is unavailable',
+  limit: 'hit its usage limit',
+  budget: 'has used its window budget',
+};
+/** Accounts whose room left differs by less than this are about even, and Auto takes the default provider. */
+const EVEN_ROOM = 0.1;
 
 /** Claude could not be reached; kept in meta so a restart keeps waiting instead of failing cards. */
 interface ProviderDown {
@@ -117,7 +138,9 @@ export class Autopilot {
     const mode = enabled ? 'idle' : this.paused ? 'paused' : 'off';
     const saved = ctx.db.getMeta<AutopilotEffort>('autopilotEffort', 'auto');
     const effort = AUTOPILOT_EFFORTS.includes(saved) ? saved : 'auto';
-    this.status = { enabled, mode, reason: enabled ? 'starting' : this.paused ? 'paused' : 'stopped', nextWakeAt: null, current: null, effort };
+    const chosen = ctx.db.getMeta<AutopilotProvider>('autopilotProvider', 'project');
+    const provider = AUTOPILOT_PROVIDERS.includes(chosen) ? chosen : 'project';
+    this.status = { enabled, mode, reason: enabled ? 'starting' : this.paused ? 'paused' : 'stopped', nextWakeAt: null, current: null, effort, provider };
     this.tasks.onStep = (t, step) => {
       this.set({
         mode: this.status.enabled ? 'working' : this.paused ? 'paused' : 'pausing',
@@ -220,6 +243,31 @@ export class Autopilot {
   setEffort(effort: AutopilotEffort) {
     this.c.db.setMeta('autopilotEffort', effort);
     this.set({ effort });
+  }
+
+  /** Which account cards run on, from the next card on; a running task stays on its own. */
+  setProvider(provider: AutopilotProvider) {
+    this.c.db.setMeta('autopilotProvider', provider);
+    this.set({ provider });
+    // The account that held every project back may not be the one in use any more.
+    if (this.status.enabled && !this.busy) this.wake(200);
+  }
+
+  /** How a project's cards run: its own provider setting, unless autopilot's provider setting overrides it for every project. */
+  modeOf(p: Project): ProviderMode {
+    return this.status.provider === 'project' ? p.provider ?? 'claude' : this.status.provider;
+  }
+
+  /** The accounts a project's cards may need: a pair's two, the ones Auto may choose from, or the one it runs on. */
+  private accountsOf(p: Project, mode: ProviderMode): Provider[] {
+    if (mode === 'both') return [p.leadProvider, otherProvider(p.leadProvider)];
+    return mode === 'auto' ? this.autoAccounts() : [mode];
+  }
+
+  /** The accounts Auto may use: both, unless Codex can't be read at all (not installed, or not logged in). */
+  private autoAccounts(): Provider[] {
+    const codexMissing = !!this.c.runner.providerErrors.codex && this.c.runner.usageFor('codex').state().source === 'none';
+    return codexMissing ? ['claude'] : ['claude', 'codex'];
   }
 
   hold(projectId: number) {
@@ -393,8 +441,11 @@ export class Autopilot {
       }
       for (const k of [...this.warned]) if (k.startsWith(`${p.id}:`)) this.warned.delete(k);
 
-      const provider = projectProvider(p);
-      const preGate = this.gate(0, provider) ?? (p.provider === 'both' ? this.gate(0, otherProvider(provider)) : null);
+      const mode = this.modeOf(p);
+      const accounts = this.accountsOf(p, mode);
+      // A pair needs both of its accounts; Auto needs any one of them.
+      const gates = accounts.map((a) => this.gate(0, a));
+      const preGate = mode === 'auto' ? (gates.every(Boolean) ? soonest(gates as Gate[]) : null) : gates.find(Boolean) ?? null;
       if (preGate) {
         reasons.push(`${p.name}: ${preGate.reason}`);
         earliest = Math.min(earliest, preGate.until);
@@ -415,7 +466,7 @@ export class Autopilot {
 
       // About to start work: first make sure the limits are current (this also confirms a reset that just passed).
       // Once per provider and pass: a Claude project after a Codex one still needs Claude's numbers.
-      for (const used of p.provider === 'both' ? [provider, otherProvider(provider)] : [provider]) {
+      for (const used of accounts) {
         if (checked.has(used)) continue;
         checked.add(used);
         await this.checkUsage(used);
@@ -424,11 +475,11 @@ export class Autopilot {
       if (this.held.has(p.id)) continue;
       // The top card goes first, every pass. If it doesn't fit what is left of the window budget, the next few
       // may run ahead of it (never past a weekly, daily or provider limit, which hold everything the same).
-      let chosen: { card: CardView & { id: string }; plan: Plan; note?: string } = { card, plan: this.plan(p, file, card, provider) };
-      let gate = this.gateFor(p, provider, chosen.plan);
+      let chosen: { card: CardView & { id: string }; note?: string } & Decision = { card, ...this.decide(p, file, card, mode) };
+      let gate = chosen.gate;
       if (gate?.kind === 'fit' && this.cleared.get(p.id) === card.id) gate = null;
       if (gate?.kind === 'fit' && settings.lookahead > 0) {
-        const ahead = this.lookahead(p, file, card, chosen.plan, provider, settings.lookahead);
+        const ahead = this.lookahead(p, file, card, chosen, mode, settings.lookahead);
         if (ahead) {
           chosen = ahead;
           gate = null;
@@ -447,18 +498,23 @@ export class Autopilot {
       if (!this.ideasTried.has(p.id) && this.ideas.missing(p, file) > 0) {
         if (chosen.card.id === card.id) this.cleared.set(p.id, card.id);
         const step = `adding ideas to the ${IDEA_LANE}`;
-        this.set({ mode: 'working', reason: step, current: { taskId: 0, projectId: p.id, title: `${p.name} ${IDEA_LANE}`, step, startedAt: Date.now() } });
+        // The ideas run on the account the card is about to use.
+        const { provider } = chosen;
+        this.set({ mode: 'working', reason: step, current: { taskId: 0, projectId: p.id, title: `${p.name} ${IDEA_LANE}`, step, startedAt: Date.now(), provider } });
         return this.runExclusive(async () => {
-          const outcome = await this.ideas.fill(p, file, this.abort!.signal);
+          const outcome = await this.ideas.fill(p, file, this.abort!.signal, provider);
           if (outcome === 'finished' || outcome === 'blocked') this.ideasTried.add(p.id);
           return outcome;
         }, undefined, provider);
       }
       this.ideasTried.delete(p.id);
       this.cleared.delete(p.id);
-      const { plan } = chosen;
-      this.set({ current: { taskId: 0, projectId: p.id, title: chosen.card.title, step: 'starting', startedAt: Date.now(), pick: `${plan.choice.model}/${plan.choice.effort}`, why: plan.route.why } });
-      const launch: Launch = { choice: plan.choice, est: plan.est, size: plan.size.cx, src: plan.route.src, stop: this.status.effort, cap: plan.route.cap, why: plan.route.why, note: chosen.note };
+      const { plan, provider } = chosen;
+      this.set({ current: { taskId: 0, projectId: p.id, title: chosen.card.title, step: 'starting', startedAt: Date.now(), pick: `${plan.choice.model}/${plan.choice.effort}`, why: plan.route.why, provider } });
+      const launch: Launch = {
+        choice: plan.choice, est: plan.est, size: plan.size.cx, src: plan.route.src, stop: this.status.effort, cap: plan.route.cap, why: plan.route.why, note: chosen.note,
+        workflow: mode === 'both' ? 'both' : provider,
+      };
       return this.runExclusive(() => this.tasks.start(p, file, chosen.card, launch, this.abort!.signal), undefined, provider);
     }
 
@@ -515,10 +571,15 @@ export class Autopilot {
    * card up; what recent cards of its size taught and how its last round went move it, and autopilot's effort
    * and the week's pace lean it from there.
    */
-  plan(p: Project, file: string, card: CardView, provider: Provider): Plan {
+  plan(p: Project, file: string, card: CardView, provider: Provider, mode: ProviderMode = this.modeOf(p)): Plan {
     const s = this.c.settings();
     const ps = providerSettings(s, provider);
-    const { prompt, tag, own, notes } = taskPrompt(card, ps.ladder, file);
+    const { prompt, tag: found, own, notes } = taskPrompt(card, ps.ladder, file);
+    // A tag or pin naming the other provider's model has no say here (on Auto it would have picked that provider),
+    // and Codex runs a "max" effort as its strongest one.
+    const foreign = (model?: string) => !!model && modelProvider(s, model) === otherProvider(provider);
+    const tag = found && !foreign(found.model) ? { model: found.model, ...(found.effort && { effort: codexSafe(found.effort, provider) }) } : null;
+    const pin = { model: foreign(p.model) ? undefined : p.model, effort: p.effort && codexSafe(p.effort, provider) };
     const size = sizeCard(own, notes);
     const prev = card.id ? this.tasks.latestForCard(p.id, card.id) : undefined;
     // A card that failed or was sent back last round starts this one a rung above what that round ran on.
@@ -531,7 +592,7 @@ export class Autopilot {
       ladder: ps.ladder,
       economyNote: s.economyNote,
       dial: p.dial,
-      pin: { model: p.model, effort: p.effort },
+      pin,
       tag,
       cx: size.cx,
       sizeWhy: size.why,
@@ -541,13 +602,17 @@ export class Autopilot {
       pace: this.paceOf(provider),
     });
     const est = this.c.estimator.estimate(features(prompt, rt.choice, 'task', p.id), rt.choice.model, provider);
-    const workflow = p.provider ?? 'claude';
+    const workflow: ProviderMode = mode === 'both' ? 'both' : provider;
     let secondNeed = 0;
     if (workflow === 'both') {
-      // The other provider reviews: what its run may need is checked against its own limits.
+      // The other provider reviews: what its run may need is checked against its own limits. Only the effort of a tag or pin carries over.
       const other = otherProvider(provider);
       const os = providerSettings(s, other);
-      const review = route({ provider: other, ladder: os.ladder, economyNote: s.economyNote, dial: p.dial, pin: { model: p.model, effort: p.effort }, tag, cx: size.cx, sizeWhy: size.why, stop: this.status.effort, pace: this.paceOf(other), role: 'review' });
+      const review = route({
+        provider: other, ladder: os.ladder, economyNote: s.economyNote, dial: p.dial,
+        pin: { effort: p.effort && codexSafe(p.effort, other) }, tag: found?.effort ? { model: found.model, effort: codexSafe(found.effort, other) } : null,
+        cx: size.cx, sizeWhy: size.why, stop: this.status.effort, pace: this.paceOf(other), role: 'review',
+      });
       secondNeed = windowNeed(this.c.estimator.estimate(features(prompt, review.choice, 'task', p.id), review.choice.model, other), taskMultiplier(this.c.db, other, workflow));
     }
     return { route: rt, choice: rt.choice, est, size, need: windowNeed(est, taskMultiplier(this.c.db, provider, workflow)), secondNeed };
@@ -558,15 +623,78 @@ export class Autopilot {
   }
 
   /** The gate for starting a planned card: the implementing provider's, and for a paired project the reviewing provider's on its own need. */
-  private gateFor(p: Project, provider: Provider, plan: Plan): Gate | null {
-    return this.gate(plan.need, provider) ?? (p.provider === 'both' ? this.gate(plan.secondNeed, otherProvider(provider)) : null);
+  private gateFor(mode: ProviderMode, provider: Provider, plan: Plan): Gate | null {
+    return this.gate(plan.need, provider) ?? (mode === 'both' ? this.gate(plan.secondNeed, otherProvider(provider)) : null);
+  }
+
+  /**
+   * What a card runs on, and whether it may start now. A single provider or a pair is fixed. On Auto the
+   * account a card's tag or the project's pinned model names runs it; otherwise, of the accounts that may
+   * start it now, the one with more room left under its own limits (the default provider when they are
+   * about even), or, when neither may, the one that can soonest. Auto's reason joins the pick's.
+   */
+  decide(p: Project, file: string, card: CardView, mode: ProviderMode = this.modeOf(p)): Decision {
+    if (mode !== 'auto') {
+      const provider = mode === 'both' ? p.leadProvider : mode;
+      const plan = this.plan(p, file, card, provider, mode);
+      return { provider, plan, gate: this.gateFor(mode, provider, plan) };
+    }
+    const s = this.c.settings();
+    const tagged = tagProvider(s, card.body.trim() ? `${card.title}\n\n${card.body}` : card.title);
+    const pinned = !tagged && p.model ? modelProvider(s, p.model) : null;
+    const named = tagged ?? pinned;
+    const options: Decision[] = (named ? [named] : this.autoAccounts()).map((provider) => {
+      const plan = this.plan(p, file, card, provider, mode);
+      return { provider, plan, gate: this.gateFor(mode, provider, plan) };
+    });
+    const open = options.filter((o) => !o.gate);
+    const name = (d: Decision) => PROVIDER_SHORT[d.provider];
+    let pick: Decision;
+    let why: string;
+    if (named) {
+      pick = options[0];
+      why = `${name(pick)}: ${tagged ? "the card's tag names its model" : 'the project pins its model'}`;
+    } else if (!open.length) {
+      const first = soonest(options.map((o) => o.gate!));
+      pick = options.find((o) => o.gate === first)!;
+      why = name(pick);
+    } else if (open.length === 1) {
+      pick = open[0];
+      const held = options.find((o) => o.gate);
+      why = held ? `${name(pick)}: ${name(held)} ${HELD[held.gate!.kind]}` : options.length === 1 ? `${name(pick)}: Codex isn't set up` : name(pick);
+    } else {
+      const [a, b] = open.map((o) => ({ o, room: this.room(o.provider, o.plan.need) }));
+      const even = Math.abs(a.room - b.room) < EVEN_ROOM;
+      const best = even ? (a.o.provider === s.defaultProvider ? a : b) : a.room >= b.room ? a : b;
+      const rest = best === a ? b : a;
+      const left = (r: number) => `${Math.round(Math.max(0, r) * 100)}%`;
+      pick = best.o;
+      why = even
+        ? `${name(pick)}: the default provider, with about as much room left as ${name(rest.o)}`
+        : `${name(pick)}: more room left (${left(best.room)} of its limits, ${name(rest.o)} ${left(rest.room)})`;
+    }
+    const [first, ...more] = pick.plan.route.why.split(' · ');
+    const joined = [first, `auto → ${why}`, ...more].join(' · ');
+    return { ...pick, plan: { ...pick.plan, route: { ...pick.plan.route, why: joined.length > 200 ? `${joined.slice(0, 199)}…` : joined } } };
+  }
+
+  /**
+   * How much of its limits an account would have left after a card needing `need`% of its window, 0..1:
+   * the lesser of the window budget's share and today's weekly cap's share still unused.
+   */
+  private room(provider: Provider, need: number): number {
+    const s = providerSettings(this.c.settings(), provider);
+    const st = this.c.runner.usageFor(provider).state();
+    const window = (s.windowBudgetPct - (st.window.usedPct ?? 0) - need) / s.windowBudgetPct;
+    const week = (weekCapToday(s, new Date(), st.week.resetsAt) - (st.week.usedPct ?? 0)) / s.weeklyCapPct;
+    return Math.min(window, week);
   }
 
   /**
    * The top card doesn't fit what is left of the window budget: the first of the next `n` cards that does
    * runs now, with a note on the card saying so. The top card is looked at first on the next pass too.
    */
-  private lookahead(p: Project, file: string, top: CardView, topPlan: Plan, provider: Provider, n: number): { card: CardView & { id: string }; plan: Plan; note: string } | null {
+  private lookahead(p: Project, file: string, top: CardView, topDecision: Decision, mode: ProviderMode, n: number): ({ card: CardView & { id: string }; note: string } & Decision) | null {
     let behind: CardView[];
     try {
       behind = this.c.store.topCards(file, 'This week', 1 + n).slice(1);
@@ -576,14 +704,15 @@ export class Autopilot {
     for (const [i, c] of behind.entries()) {
       const prev = c.id ? this.tasks.latestForCard(p.id, c.id) : undefined;
       if (prev && ACTIVE_STATES.includes(prev.state)) continue;
-      const plan = this.plan(p, file, c, provider);
-      if (this.gateFor(p, provider, plan)) continue;
+      const decision = this.decide(p, file, c, mode);
+      if (decision.gate) continue;
       // Only the card that runs gets its Clauto id.
       const card = this.c.store.claim(file, 'This week', i + 1, c.title);
       this.c.watcher.acknowledge(p.id, file);
       if (!card) continue;
-      const left = Math.max(0, this.c.settings().windowBudgetPct - (this.c.runner.usageFor(provider).state().window.usedPct ?? 0));
-      return { card, plan, note: `ran ahead of "${top.title}": needs ~${fmtPct(topPlan.need)}, ${fmtPct(left)} left` };
+      const { provider } = topDecision;
+      const left = Math.max(0, providerSettings(this.c.settings(), provider).windowBudgetPct - (this.c.runner.usageFor(provider).state().window.usedPct ?? 0));
+      return { card, ...decision, note: `ran ahead of "${top.title}": needs ~${fmtPct(topDecision.plan.need)}, ${fmtPct(left)} left` };
     }
     return null;
   }
@@ -593,7 +722,8 @@ export class Autopilot {
    * if a run needing `needPct` of the window may start now.
    */
   gate(needPct: number, provider: Provider = 'claude'): Gate | null {
-    const s = this.c.settings();
+    // The provider's own limits, when Codex is limited apart from Claude.
+    const s = providerSettings(this.c.settings(), provider);
     const name = PROVIDER_NAMES[provider];
     const usage = this.c.runner.usageFor(provider);
     let st = usage.state();
@@ -610,7 +740,7 @@ export class Autopilot {
         this.awaitingReset.add(provider);
         return { kind: 'cap', reason: `${name} weekly cap of ${s.weeklyCapPct}% reached — resumes after the weekly reset ${fmtWhen(st.week.resetsAt)}`, until: st.week.resetsAt };
       }
-      return { kind: 'cap', reason: `${name} weekly cap of ${s.weeklyCapPct}% reached — change the limits to continue`, until: now + 3600_000 };
+      return { kind: 'cap', reason: `${name} weekly cap of ${s.weeklyCapPct}% reached — change the limits to continue`, until: now + 3600_000, manual: true };
     };
     if (st.weeklyCapHit) return capped();
     if (st.week.usedPct !== null && st.week.usedPct >= s.weeklyCapPct) {
@@ -659,7 +789,7 @@ export class Autopilot {
     }
     // Would this task overshoot the budget? In a fresh window run anyway, or nothing big would ever run.
     if (used > 5 && used + needPct > s.windowBudgetPct) {
-      return { kind: 'fit', reason: `next task (~${fmtPct(needPct)}) would exceed the 5-hour budget`, until: soon(st.window.resetsAt) };
+      return { kind: 'fit', reason: `${name}: next task (~${fmtPct(needPct)}) would exceed the ${provider === 'claude' ? '5-hour' : 'window'} budget`, until: soon(st.window.resetsAt) };
     }
     return null;
   }
@@ -860,8 +990,16 @@ export class Autopilot {
 }
 
 /** What a task runs on and why, for the status. */
-function pickOf(t: TaskRow): { pick?: string; why?: string } {
-  return { ...(t.model && t.effort && { pick: `${t.model}/${t.effort}` }), ...(t.why && { why: t.why }) };
+function pickOf(t: TaskRow): { pick?: string; why?: string; provider: Provider } {
+  return { ...(t.model && t.effort && { pick: `${t.model}/${t.effort}` }), ...(t.why && { why: t.why }), provider: taskProvider(t) };
+}
+
+/** Codex takes no "max": it runs its strongest effort instead. */
+const codexSafe = (e: Effort, provider: Provider): Effort => (e === 'max' && provider === 'codex' ? 'xhigh' : e);
+
+/** The wait that lifts first; one that lifts by itself before one that waits for the user to change the limits. */
+function soonest(gates: Gate[]): Gate {
+  return gates.reduce((a, b) => (!a.manual !== !b.manual ? (a.manual ? b : a) : b.until < a.until ? b : a));
 }
 
 /** A reset time: the clock time today, with the weekday when it's further out. */

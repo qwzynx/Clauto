@@ -1,6 +1,6 @@
 <script lang="ts">
   import { PROVIDER_NAMES, type AppState, type Provider } from '../../../../shared/types.ts';
-  import { weekCapToday } from '../../../../shared/limits.ts';
+  import { limitsFor, weekCapToday } from '../../../../shared/limits.ts';
   import Gauge from '../../ui/Gauge.svelte';
   import PanelHeader from '../../ui/PanelHeader.svelte';
   import StatusDot from '../../ui/StatusDot.svelte';
@@ -17,10 +17,12 @@
   const gaugeSize = $derived(!compact && media.lg ? 'lg' : 'md');
   const usage = $derived(s.providerUsage[provider]);
   const settings = $derived(s.settings);
+  // The account's own limits, when Codex is limited apart from Claude.
+  const limits = $derived(limitsFor(settings, provider));
 
   // The planned days count from the weekly reset, so the cap in force today needs its time.
-  const weekLimit = $derived(weekCapToday(settings, new Date(app.now), usage.week.resetsAt));
-  const weekLimitLabel = $derived(settings.weeklyRamp ? "Today's share of the weekly cap" : 'Weekly cap');
+  const weekLimit = $derived(weekCapToday(limits, new Date(app.now), usage.week.resetsAt));
+  const weekLimitLabel = $derived(limits.weeklyRamp ? "Today's share of the weekly cap" : 'Weekly cap');
 
   const usd = (n: number, of: number) => `$${n.toFixed(2)} of $${of}`;
   const weekday = (t: number) => `${new Date(t).toLocaleDateString([], { weekday: 'short' })} ${clockTime(t)}`;
@@ -35,7 +37,7 @@
     const w = fc?.week;
     if (!w || w.projectedPct === null || !usage.week.resetsAt) return '';
     if (w.capAt) return `At this pace the weekly cap is reached ${weekday(w.capAt)}`;
-    return `On pace for ~${Math.round(w.projectedPct)}% by ${weekday(usage.week.resetsAt)} (cap ${settings.weeklyCapPct}%)`;
+    return `On pace for ~${Math.round(w.projectedPct)}% by ${weekday(usage.week.resetsAt)} (cap ${limits.weeklyCapPct}%)`;
   });
   const step = $derived(fc?.pace.step ?? 0);
 </script>
@@ -52,7 +54,7 @@
             <span class="tabular">{ago(usage.updatedAt, app.now)}</span>
           </span>
         {:else if usage.source === 'local'}
-          <a href="#/settings/usage-data" class="src link" use:tooltip={"Claude hasn't reported its limits yet, so Clauto counts usage itself"}>
+          <a href="#/settings/usage-data" class="src link" use:tooltip={`${PROVIDER_NAMES[provider]} hasn't reported its limits yet, so Clauto counts usage itself`}>
             estimated
           </a>
         {/if}
@@ -81,9 +83,9 @@
           size={gaugeSize}
           label={provider === 'codex' ? 'Usage window' : '5-hour window'}
           value={usage.window.usedPct}
-          limit={settings.windowBudgetPct}
+          limit={limits.windowBudgetPct}
           limitLabel="autopilot budget"
-          estimate={provider === 'claude' ? composerState.estimate : null}
+          estimate={composerState.estimate?.provider === provider ? composerState.estimate : null}
         />
       </div>
       <div class="uz-name">{provider === 'codex' ? 'Usage window' : '5-hour window'}</div>

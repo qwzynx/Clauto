@@ -1,11 +1,12 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import type { AppState, AutopilotMode, Project } from '../../../../shared/types.ts';
+  import { PROVIDER_SHORT, type AppState, type AutopilotMode, type Project } from '../../../../shared/types.ts';
   import PanelHeader from '../../ui/PanelHeader.svelte';
   import StatusDot, { type Tone } from '../../ui/StatusDot.svelte';
   import Spinner from '../../ui/Spinner.svelte';
   import Icon from '../Icon.svelte';
   import AutopilotDial from '../AutopilotDial.svelte';
+  import AutopilotProvider from '../AutopilotProvider.svelte';
   import LaneTable from './LaneTable.svelte';
   import ShipDialog from '../ShipDialog.svelte';
   import { app } from '../../lib/store.svelte.ts';
@@ -108,6 +109,7 @@
       {#if enabled.length === 0 && s.projects.length > 0}
         <p class="hint"><a href="#/projects" class="link">Enable a project</a> to start.</p>
       {/if}
+      <div class="prov"><AutopilotProvider /></div>
 
       {#if confirming}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Esc cancels the confirm) -->
@@ -133,7 +135,7 @@
           <div class="ttl clamp-2" title={current.title}>{current.title}</div>
           <!-- What it runs on and why: the card's size, what was learned, the effort setting, the week's pace. -->
           {#if current.why || current.pick}<div class="pick" title={current.why ?? current.pick}>{current.why ?? current.pick}</div>{/if}
-          <div class="tmeta tabular">{elapsed(current.startedAt, app.now)}</div>
+          <div class="tmeta tabular">{elapsed(current.startedAt, app.now)}{#if current.provider} · on {PROVIDER_SHORT[current.provider]}{/if}</div>
         </div>
       {/if}
     </div>
@@ -269,6 +271,9 @@
     font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
     text-align: right;
+  }
+  .prov {
+    margin-top: 10px;
   }
   .reason {
     margin-top: 6px;

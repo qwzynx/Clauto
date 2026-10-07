@@ -1,9 +1,9 @@
 /** Derived "global status" shared by the top bar, the phone pill, the status panel, the tab bar and the window title. */
 import { app, ui } from '../lib/store.svelte.ts';
 import { countdown, countdownShort, elapsed, pct } from '../lib/format.ts';
-import { weekCapToday } from '../../../shared/limits.ts';
+import { limitsFor, weekCapToday } from '../../../shared/limits.ts';
 import type { Tone } from '../ui/StatusDot.svelte';
-import type { AutopilotMode, Provider } from '../../../shared/types.ts';
+import { PROVIDERS, PROVIDER_SHORT, type AutopilotMode, type Provider } from '../../../shared/types.ts';
 
 export interface AutopilotView {
   mode: AutopilotMode;
@@ -58,9 +58,11 @@ export function gauges(provider: Provider = 'claude'): { window: GaugeView; week
   if (!s) return null;
   const usage = s.providerUsage[provider];
   const api = usage.source === 'api';
+  // The account's own limits, when Codex is limited apart from Claude.
+  const limits = limitsFor(s.settings, provider);
   const mk = (kind: 'window' | 'week'): GaugeView => {
     const w = usage[kind];
-    const limit = kind === 'window' ? s.settings.windowBudgetPct : weekCapToday(s.settings, new Date(app.now), usage.week.resetsAt);
+    const limit = kind === 'window' ? limits.windowBudgetPct : weekCapToday(limits, new Date(app.now), usage.week.resetsAt);
     const label = kind === 'window' ? (provider === 'codex' ? 'Usage window' : '5-hour window') : 'This week';
     const what = kind === 'window' ? 'budget' : 'cap today';
     const reset = w.resetsAt ? ` · resets in ${countdownShort(w.resetsAt, app.now)}` : '';
@@ -75,6 +77,41 @@ export function gauges(provider: Provider = 'claude'): { window: GaugeView; week
     };
   };
   return { window: mk('window'), week: mk('week') };
+}
+
+export interface AverageView {
+  window: GaugeView;
+  week: GaugeView;
+  /** The accounts with a reading, which the average is of. */
+  of: Provider[];
+}
+
+/**
+ * Every account's usage averaged, the windows and the weeks apart, with the limits averaged the same way.
+ * Accounts without a reading are left out, so it is never pulled down by one that reports nothing.
+ * The quotas stay separate: this only says how much of all of them is spent, on the whole.
+ */
+export function averageGauges(): AverageView | null {
+  if (!app.state) return null;
+  const each = PROVIDERS.map((p) => ({ p, g: gauges(p)! }));
+  const mk = (kind: 'window' | 'week'): GaugeView => {
+    const known = each.filter((e) => e.g[kind].value !== null);
+    const from = known.length ? known : each;
+    const mean = (f: (g: GaugeView) => number) => from.reduce((n, e) => n + f(e.g[kind]), 0) / from.length;
+    const value = known.length ? mean((g) => g.value!) : null;
+    const limit = mean((g) => g.limit);
+    const what = kind === 'window' ? 'usage window' : 'week';
+    const parts = known.map((e) => `${PROVIDER_SHORT[e.p]} ${pct(e.g[kind].value)}`).join(' and ');
+    return {
+      value,
+      limit,
+      resetsAt: null,
+      label: `average ${what}`,
+      short: kind === 'window' ? '5h' : 'Wk',
+      summary: value === null ? `Average ${what}: no readings yet` : `Average ${what}: ${pct(value)} (${parts}), against a ${pct(limit)} ${kind === 'window' ? 'budget' : 'cap today'}`,
+    };
+  };
+  return { window: mk('window'), week: mk('week'), of: each.filter((e) => e.g.window.value !== null || e.g.week.value !== null).map((e) => e.p) };
 }
 
 export function isOver(g: GaugeView): boolean {

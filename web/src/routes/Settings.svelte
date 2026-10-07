@@ -1,8 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { slide } from 'svelte/transition';
-  import type { Effort, Settings } from '../../../shared/types.ts';
-  import { planWeekday, weekCapToday } from '../../../shared/limits.ts';
+  import { CODEX_EFFORTS, EFFORTS, PROVIDERS, PROVIDER_NAMES, PROVIDER_SHORT, type Provider, type Settings } from '../../../shared/types.ts';
   import { api, ApiError } from '../lib/api.ts';
   import { ago, plural } from '../lib/format.ts';
   import { app, pending, toast } from '../lib/store.svelte.ts';
@@ -26,15 +25,16 @@
   import CopyButton from '../ui/CopyButton.svelte';
   import Section from '../components/settings/Section.svelte';
   import SectionNav from '../components/settings/SectionNav.svelte';
-  import LimitRow from '../components/settings/LimitRow.svelte';
-  import WeekPlanner from '../components/settings/WeekPlanner.svelte';
+  import LimitsEditor from '../components/settings/LimitsEditor.svelte';
   import ModelLadder from '../components/settings/ModelLadder.svelte';
+  import RungPicker from '../components/settings/RungPicker.svelte';
 
   const SECTIONS = [
-    { id: 'account', label: 'Account & billing' },
+    { id: 'account', label: 'Providers & billing' },
     { id: 'limits', label: 'Autopilot limits' },
     { id: 'schedule', label: 'Active hours' },
     { id: 'models', label: 'Models' },
+    { id: 'picks', label: 'Smart picks' },
     { id: 'usage-data', label: 'Usage data' },
     { id: 'notifications', label: 'Notifications' },
     { id: 'access', label: 'Access' },
@@ -87,7 +87,6 @@
       after: 'The charts and cost estimates start over.',
     },
   };
-  const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
   const SIZES = [['90', '90%'], ['100', '100%'], ['112.5', '112.5%'], ['125', '125%'], ['150', '150%']] as const;
   type SizeKey = (typeof SIZES)[number][0];
 
@@ -361,24 +360,46 @@
     toast('info', 'Accessibility settings reset', 'Back to the defaults on this device.');
   }
 
-  // ---- derived display ----------------------------------------------------------
-  const u = $derived(app.state!.usage);
-  const current = (kind: 'window' | 'week') => (u.source === 'none' ? null : u[kind].usedPct);
-  // Planned days run from the account's weekly reset once it is known, so "today" is the plan day it falls in.
-  const weekReset = $derived(app.state!.usage.week.resetsAt);
-  const today = $derived(planWeekday(new Date(app.now), weekReset));
-  const todayCap = $derived(weekCapToday(s, new Date(app.now), weekReset));
-  const ideaModels = $derived([...new Set([s.ideas.model, ...s.ladder.map((r) => r.model), ...models])]);
-  const usageTone = $derived<Tone>(u.source === 'server' ? 'good' : u.source === 'local' ? (u.calibrated ? 'idle' : 'warning') : 'off');
-  const usageText = $derived(
-    u.source === 'server'
-      ? `Live · updated ${ago(u.updatedAt, app.now)}`
-      : u.source === 'local'
-        ? u.calibrated
-          ? 'Estimated · calibrated by you'
-          : 'Estimated · not calibrated'
-        : 'No data yet',
-  );
+  // ---- each provider: its state, its limits and its models ----------------------------
+  const usageOf = (p: Provider) => app.state!.providerUsage[p];
+  /** How an account's connection and usage readings stand, in a few words. */
+  function status(p: Provider): { tone: Tone; text: string } {
+    const u = usageOf(p);
+    const err = app.state!.providerErrors[p];
+    if (u.source === 'api') return { tone: 'good', text: 'API key · spend counted by Clauto' };
+    if (err && u.source === 'none') return { tone: 'off', text: 'Not set up' };
+    if (err) return { tone: 'warning', text: `Last check failed · read ${ago(u.updatedAt, app.now)}` };
+    if (u.source === 'server') return { tone: 'good', text: `Connected · usage read ${ago(u.updatedAt, app.now)}` };
+    if (u.source === 'local') return { tone: u.calibrated ? 'idle' : 'warning', text: u.calibrated ? 'Estimated · calibrated by you' : 'Estimated · not calibrated' };
+    return { tone: 'off', text: 'No usage read yet' };
+  }
+  const reading = (p: Provider, kind: 'window' | 'week') => (usageOf(p).source === 'none' ? null : usageOf(p)[kind].usedPct);
+  const currentOf = (p: Provider) => ({ window: { pct: reading(p, 'window'), label: 'now' }, week: { pct: reading(p, 'week'), label: 'now' } });
+  /** For limits both accounts share, where usage is now: the fuller account's, named. */
+  function fullest(kind: 'window' | 'week'): { pct: number | null; label: string } {
+    const known = PROVIDERS.flatMap((p) => (reading(p, kind) === null ? [] : [{ p, v: reading(p, kind)! }]));
+    if (!known.length) return { pct: null, label: 'now' };
+    const top = known.reduce((a, b) => (b.v > a.v ? b : a));
+    return { pct: top.v, label: `${PROVIDER_SHORT[top.p]} now` };
+  }
+  // Shared limits plan their days from Claude's weekly reset, or Codex's while Claude's is unknown.
+  const sharedReset = $derived(usageOf('claude').week.resetsAt ?? usageOf('codex').week.resetsAt);
+
+  // Which provider's limits and models are open: what's on screen, not a setting.
+  let limitTab = $state<Provider>('claude');
+  let modelTab = $state<Provider>('claude');
+  /** Turning per-provider limits on starts Codex from its saved limits if it had its own, else from the shared ones; off puts them back as saved. */
+  function setSplit(v: 'shared' | 'split') {
+    const on = v === 'split';
+    if (on === s.perProviderLimits) return;
+    const from = !on || saved.perProviderLimits ? saved.codexLimits : s;
+    s.codexLimits = { windowBudgetPct: from.windowBudgetPct, weeklyCapPct: from.weeklyCapPct, weeklyRamp: from.weeklyRamp, weeklyDays: [...from.weeklyDays] };
+    s.perProviderLimits = on;
+  }
+  const claudeModels = $derived([...new Set([...s.ladder.map((r) => r.model), ...models])]);
+  const codexModels = $derived([...new Set(['default', ...s.codexLadder.map((r) => r.model), s.codexIdeas.model])]);
+  // The strongest model on Codex's ladder that a tag can name ("default" is the CLI's own choice, not a name).
+  const namedCodex = $derived(s.codexLadder.findLast((r) => r.model !== 'default')?.model ?? null);
   const keyHint = $derived(app.state!.apiKeyHint);
   const trusted = $derived(system?.trusted ?? true); // until /system answers, assume yes; the server has the last word (403)
 
@@ -448,111 +469,123 @@
     <SectionNav items={SECTIONS} {active} onselect={pick} />
 
     <div class="col">
-      <!-- 1 · Account & billing -->
-      <Section id="account" icon="user" title="Account & billing">
-        <Field label="Default prompt provider" for="default-provider">
-          <select id="default-provider" class="input" bind:value={s.defaultProvider}>
-            <option value="claude">Claude</option><option value="codex">Codex (ChatGPT)</option>
+      <!-- 1 · Providers & billing -->
+      <Section id="account" icon="user" title="Providers & billing" intro="Clauto runs the Claude Code and Codex CLIs you're logged in to on this computer, each on its own account and quota.">
+        <Field label="Default provider" for="default-provider" hint="New prompts start on it, and autopilot's Auto picks it when both accounts have about as much room left.">
+          <select id="default-provider" class="input provider-select" bind:value={s.defaultProvider}>
+            {#each PROVIDERS as p (p)}<option value={p}>{PROVIDER_NAMES[p]}</option>{/each}
           </select>
         </Field>
-        <div class="well">
-          <h3 class="t-label">Codex · ChatGPT account</h3>
-          <p class="hint">Install the current Codex CLI with <code>npm install -g @openai/codex</code>, then run <code>codex login</code> on this computer and sign in with ChatGPT. Clauto uses that login for Codex runs.</p>
-          <Field label="Codex model" for="codex-model">
-            <input id="codex-model" class="input" bind:value={s.codexModel} placeholder="default" spellcheck="false" />
-            <p class="hint">Use “default” for the CLI default, or enter a model available to your account. The dial adjusts reasoning effort; Max uses xhigh.</p>
-          </Field>
-          <button type="button" class="btn btn-sm" onclick={() => refreshUsage('codex')} disabled={pending.usage}>Check Codex usage</button>
-          {#if app.state?.providerErrors.codex}<p class="hint">{app.state.providerErrors.codex}</p>{/if}
-        </div>
-        <div class="row-between">
-          <p class="note">
-            {#if s.billing === 'api'}
-              Runs still go through Claude Code, but bill an Anthropic API key per token instead of your plan. Plans have no say here, so the 5-hour and weekly limits become spending budgets you set.
-            {:else}
-              Runs use the Claude plan that <code class="t-mono">claude</code> is logged in to, within its 5-hour and weekly limits.
-            {/if}
-          </p>
-          <Segmented options={[['subscription', 'Subscription'], ['api', 'API key']] as const} bind:value={s.billing} label="Billing" />
-        </div>
 
-        {#if s.billing === 'api'}
-          <div class="stack" transition:slide={{ duration: dur(220) }}>
-            <div class="zone">
-              {#if system?.trusted}
-                <Field
-                  label="API key"
-                  for="api-key"
-                  hint={keyHint === 'env'
-                    ? "Using ANTHROPIC_API_KEY from Clauto's environment. Enter a key to use another one."
-                    : keyHint
-                      ? `Saved key ending ${keyHint}. Stored only in clauto.db on this computer.`
-                      : "No key yet. Create one in the Anthropic Console. It's stored only in clauto.db on this computer."}
-                >
-                  <form class="inline" onsubmit={(e) => { e.preventDefault(); if (key.trim()) void saveKey(key); }}>
-                    <input id="api-key" class="input input-mono grow" type="password" autocomplete="off" placeholder="sk-ant-…" bind:value={key} />
-                    <button class="btn btn-secondary" type="submit" disabled={!key.trim() || savingKey}>Save key</button>
-                    {#if keyHint && keyHint !== 'env'}<button class="btn btn-danger" type="button" onclick={() => (removeKeyOpen = true)} disabled={savingKey}>Remove</button>{/if}
-                  </form>
-                </Field>
+        <div class="pcards">
+          <!-- Claude -->
+          <section class="pcard" aria-labelledby="pc-claude">
+            <div class="pc-head">
+              <h3 class="sub" id="pc-claude">Claude</h3>
+              <span class="pc-status"><StatusDot tone={status('claude').tone} size="sm" /><span>{status('claude').text}</span></span>
+            </div>
+            <p class="note">
+              {#if s.billing === 'api'}
+                Runs still go through Claude Code, but bill an Anthropic API key per token instead of your plan. Plans have no say here, so the 5-hour and weekly limits become spending budgets you set.
               {:else}
-                <p class="fl">API key</p>
-                <p class="note mt-1">The key can only be changed from this computer or your tailnet.</p>
+                Runs use the Claude plan that <code class="t-mono">claude</code> is logged in to, within its 5-hour and weekly limits.
               {/if}
+            </p>
+            <div class="pc-row">
+              <span class="fl" id="billing-l">Billing</span>
+              <Segmented options={[['subscription', 'Subscription'], ['api', 'API key']] as const} bind:value={s.billing} label="Claude billing" size="sm" />
             </div>
-            <div class="zone">
-              <div class="pair">
-                <Field label="Per 5-hour window" for="usd-window" error={problemFor('usd-window')}>
-                  <div class="input-group">
-                    <span class="input-adorn" aria-hidden="true">$</span>
-                    <input id="usd-window" class="input tabular" type="number" inputmode="decimal" min="0.1" step="0.5" bind:value={s.apiWindowUsd} />
+            {#if s.billing === 'api'}
+              <div class="stack pc-api" transition:slide={{ duration: dur(220) }}>
+                <div>
+                  {#if system?.trusted}
+                    <Field
+                      label="API key"
+                      for="api-key"
+                      hint={keyHint === 'env'
+                        ? "Using ANTHROPIC_API_KEY from Clauto's environment. Enter a key to use another one."
+                        : keyHint
+                          ? `Saved key ending ${keyHint}. Stored only in clauto.db on this computer.`
+                          : "No key yet. Create one in the Anthropic Console. It's stored only in clauto.db on this computer."}
+                    >
+                      <form class="inline" onsubmit={(e) => { e.preventDefault(); if (key.trim()) void saveKey(key); }}>
+                        <input id="api-key" class="input input-mono grow" type="password" autocomplete="off" placeholder="sk-ant-…" bind:value={key} />
+                        <button class="btn btn-secondary" type="submit" disabled={!key.trim() || savingKey}>Save key</button>
+                        {#if keyHint && keyHint !== 'env'}<button class="btn btn-danger" type="button" onclick={() => (removeKeyOpen = true)} disabled={savingKey}>Remove</button>{/if}
+                      </form>
+                    </Field>
+                  {:else}
+                    <p class="fl">API key</p>
+                    <p class="note mt-1">The key can only be changed from this computer or your tailnet.</p>
+                  {/if}
+                </div>
+                <div>
+                  <div class="pair">
+                    <Field label="Per 5-hour window" for="usd-window" error={problemFor('usd-window')}>
+                      <div class="input-group">
+                        <span class="input-adorn" aria-hidden="true">$</span>
+                        <input id="usd-window" class="input tabular" type="number" inputmode="decimal" min="0.1" step="0.5" bind:value={s.apiWindowUsd} />
+                      </div>
+                    </Field>
+                    <Field label="Per week" for="usd-week" error={problemFor('usd-week')}>
+                      <div class="input-group">
+                        <span class="input-adorn" aria-hidden="true">$</span>
+                        <input id="usd-week" class="input tabular" type="number" inputmode="decimal" min="0.1" step="1" bind:value={s.apiWeekUsd} />
+                      </div>
+                    </Field>
                   </div>
-                </Field>
-                <Field label="Per week" for="usd-week" error={problemFor('usd-week')}>
-                  <div class="input-group">
-                    <span class="input-adorn" aria-hidden="true">$</span>
-                    <input id="usd-week" class="input tabular" type="number" inputmode="decimal" min="0.1" step="1" bind:value={s.apiWeekUsd} />
-                  </div>
-                </Field>
+                  <p class="note mt-3">These count as 100%. Autopilot's budget and weekly cap are shares of them. Costs are Claude Code's list-price figures for each run.</p>
+                </div>
               </div>
-              <p class="note mt-3">These count as 100%. Autopilot's budget and weekly cap are shares of them. Costs are Claude Code's list-price figures for each run.</p>
+            {/if}
+          </section>
+
+          <!-- Codex -->
+          <section class="pcard" aria-labelledby="pc-codex">
+            <div class="pc-head">
+              <h3 class="sub" id="pc-codex">Codex · ChatGPT</h3>
+              <span class="pc-status"><StatusDot tone={status('codex').tone} size="sm" /><span>{status('codex').text}</span></span>
             </div>
-          </div>
-        {/if}
+            <p class="note">
+              Install the current Codex CLI with <code>npm install -g @openai/codex</code>, then run <code>codex login</code> on this computer and sign in with ChatGPT. Clauto uses that login for Codex runs, and reads its quotas without spending any.
+            </p>
+            {#if app.state?.providerErrors.codex}<p class="note warnline"><Icon name="alert" size={14} />{app.state.providerErrors.codex}</p>{/if}
+            <div class="btnrow">
+              <button type="button" class="btn btn-secondary btn-sm" onclick={() => refreshUsage('codex')} disabled={pending.usage} aria-busy={pending.usage || undefined}>
+                {#if pending.usage}<Spinner size={16} />{:else}<Icon name="refresh" size={16} />{/if}Check Codex usage
+              </button>
+              <a class="btn btn-ghost btn-sm" href="#/settings/models" onclick={(e) => { e.preventDefault(); modelTab = 'codex'; pick('models'); }}>Codex models</a>
+            </div>
+          </section>
+        </div>
       </Section>
 
       <!-- 2 · Autopilot limits -->
-      <Section id="limits" icon="sliders" title="Autopilot limits" intro="These limits apply separately to Claude and Codex. Paired cards wait until both accounts have room; a single-provider project uses only its selected account.">
-        <LimitRow
-          bind:value={s.windowBudgetPct}
-          id="lim-window"
-          label="Budget per 5-hour window"
-          hint="Autopilot waits for the next window once this much is used."
-          current={current('window')}
-          valueText={(v) => `${v}% of each 5-hour window`}
-        />
-        <LimitRow
-          bind:value={s.weeklyCapPct}
-          id="lim-week"
-          label="Weekly cap"
-          hint="Reaching it stops autopilot until you change these limits."
-          current={current('week')}
-          valueText={(v) => `${v}% of the week`}
-        />
-        <div class="zone tight">
-          <Toggle
-            bind:checked={s.weeklyRamp}
-            label="Plan the cap by day"
-            hint="Choose how much of the weekly cap each day may use. What a day leaves unused carries over; once today's share is used, autopilot waits for the next day. Days start at the time of day your weekly limit resets once Clauto knows it, otherwise at midnight."
-          />
-          {#if s.weeklyRamp}
-            <div transition:slide={{ duration: dur(220) }}>
-              <WeekPlanner bind:days={s.weeklyDays} cap={s.weeklyCapPct} {today} {todayCap} />
-            </div>
-          {/if}
+      <Section id="limits" icon="sliders" title="Autopilot limits" intro="How much of each account autopilot may use. Each account is measured against its own quota; a paired card waits until both have room.">
+        <div class="row-between">
+          <p class="note">
+            {#if s.perProviderLimits}
+              Claude and Codex each have limits of their own.
+            {:else}
+              The same limits apply to each account on its own.
+            {/if}
+          </p>
+          <Segmented options={[['shared', 'Same for both'], ['split', 'Per provider']] as const} value={s.perProviderLimits ? 'split' : 'shared'} label="Autopilot limits" onchange={setSplit} />
         </div>
+        {#if s.perProviderLimits}
+          <div class="ptabs" transition:slide={{ duration: dur(220) }}>
+            <Segmented options={PROVIDERS.map((p) => [p, PROVIDER_SHORT[p]] as const)} bind:value={limitTab} label="Limits of" size="sm" />
+          </div>
+          {#if limitTab === 'claude'}
+            <LimitsEditor bind:limits={s} id="lim-claude" windowName="5-hour window" current={currentOf('claude')} weekReset={usageOf('claude').week.resetsAt} />
+          {:else}
+            <LimitsEditor bind:limits={s.codexLimits} id="lim-codex" windowName="usage window" current={currentOf('codex')} weekReset={usageOf('codex').week.resetsAt} />
+          {/if}
+        {:else}
+          <LimitsEditor bind:limits={s} id="lim" windowName="usage window" current={{ window: fullest('window'), week: fullest('week') }} weekReset={sharedReset} />
+        {/if}
         <div class="zone tight">
-          <Toggle bind:checked={s.resumeOnWeeklyReset} label="Resume automatically after the weekly reset" hint="Off: a reached cap waits for you." />
+          <Toggle bind:checked={s.resumeOnWeeklyReset} label="Resume automatically after the weekly reset" hint="For both accounts. Off: a reached cap waits for you." />
         </div>
       </Section>
 
@@ -579,61 +612,73 @@
       </Section>
 
       <!-- 4 · Models -->
-      <Section id="models" icon="sparkle" title="Models" intro="The dial chooses from this list, cheapest first. Low picks from the start, Max from the end, and how big the prompt looks moves the pick within that band.">
-        {#if modelsError}
-          <p class="note warnline" role="status">
-            <Icon name="alert" size={14} />Couldn't load the list of models ({modelsError}). You can still type any model name.
-            <button type="button" class="btn btn-ghost btn-sm" onclick={loadModels} disabled={loadingModels} aria-busy={loadingModels || undefined}>Retry</button>
-          </p>
+      <Section id="models" icon="sparkle" title="Models" intro="Each provider has its own ladder of models and efforts, cheapest first. The dial and autopilot pick from the ladder of the provider a prompt or card runs on.">
+        <div class="ptabs first">
+          <Segmented options={PROVIDERS.map((p) => [p, `${PROVIDER_SHORT[p]} · ${(p === 'claude' ? s.ladder : s.codexLadder).length} steps`] as const)} bind:value={modelTab} label="Models of" size="sm" />
+        </div>
+        {#if modelTab === 'claude'}
+          <h3 class="sub">Claude ladder</h3>
+          <p class="note">Low picks from the start, Max from the end, and how big the prompt or card looks moves the pick within that band. A card can name any Claude model with a tag like <code>#opus max</code>.</p>
+          {#if modelsError}
+            <p class="note warnline mt" role="status">
+              <Icon name="alert" size={14} />Couldn't load the list of models ({modelsError}). You can still type any model name.
+              <button type="button" class="btn btn-ghost btn-sm" onclick={loadModels} disabled={loadingModels} aria-busy={loadingModels || undefined}>Retry</button>
+            </p>
+          {/if}
+          <div class="mt"><ModelLadder bind:ladder={s.ladder} models={claudeModels} efforts={EFFORTS} id="claude-ladder" name="Claude" /></div>
+          <div class="zone">
+            <h3 class="sub">Icebox ideas on Claude</h3>
+            <p class="note">Before a card starts, autopilot tops each project's Icebox up to 5 ideas of its own, on the account the card runs on. On Claude these runs always use this model and effort.</p>
+            <div class="mt"><RungPicker bind:rung={s.ideas} id="idea-claude" models={[...new Set([s.ideas.model, ...claudeModels])]} efforts={EFFORTS} label="Icebox ideas on Claude" /></div>
+          </div>
+        {:else}
+          <h3 class="sub">Codex ladder</h3>
+          <p class="note">“default” is the Codex CLI's own default model; enter any model your ChatGPT account offers. Codex has no “max” effort, so xhigh is its strongest.
+            {#if namedCodex}A card can pick a model on this ladder with a tag like <code>#{namedCodex} high</code>.{:else}Add the models you want here, and a card can pick one with a tag like <code>#model-name high</code>.{/if}</p>
+          <div class="mt"><ModelLadder bind:ladder={s.codexLadder} models={codexModels} efforts={CODEX_EFFORTS} id="codex-ladder" name="Codex" /></div>
+          <div class="zone">
+            <h3 class="sub">Icebox ideas on Codex</h3>
+            <p class="note">When the card about to start runs on Codex, its project's Icebox ideas come from this model and effort.</p>
+            <div class="mt"><RungPicker bind:rung={s.codexIdeas} id="idea-codex" models={codexModels} efforts={CODEX_EFFORTS} label="Icebox ideas on Codex" /></div>
+          </div>
         {/if}
-        <ModelLadder bind:ladder={s.ladder} {models} />
         <div class="zone">
-          <Field label="Note added to Low prompts" for="economy-note" hint="Appended to prompts sent in the Low region of the dial.">
-            <textarea id="economy-note" class="input" rows="3" bind:value={s.economyNote}></textarea>
-          </Field>
-        </div>
-        <div class="zone">
-          <h3 class="sub">Icebox ideas</h3>
-          <p class="note">Before a card starts, autopilot tops each project's Icebox up to 5 ideas of its own. These runs always use this model and effort.</p>
-          <div class="stack mt">
-            <Field label="Model" for="idea-model">
-              <input id="idea-model" class="input input-mono" list="idea-models" bind:value={s.ideas.model} spellcheck="false" />
-              <datalist id="idea-models">{#each ideaModels as m}<option value={m}></option>{/each}</datalist>
+          <h3 class="sub">For both providers</h3>
+          <div class="mt">
+            <Field label="Note added to Low prompts" for="economy-note" hint="Appended to prompts sent in the Low region of the dial, and to autopilot cards on Fast or Fastest, whichever provider runs them.">
+              <textarea id="economy-note" class="input" rows="3" bind:value={s.economyNote}></textarea>
             </Field>
-            <div class="field-like">
-              <span class="fl">Effort</span>
-              <div class="seg-wrap"><Segmented options={EFFORTS.map((e) => [e, e] as const)} bind:value={s.ideas.effort} label="Effort for Icebox ideas" size="sm" /></div>
-            </div>
           </div>
-        </div>
-        <div class="zone">
-          <h3 class="sub">Smart picks</h3>
-          <p class="note">How autopilot sizes up each card and spends your usage. A card's tag (<code>#opus max</code>) and a project's pinned model always win.</p>
-          <div class="toggles mt">
-            <Toggle bind:checked={s.calibrate} label="Learn from outcomes" hint="Move picks for each size of card up or down by how recent cards of that size turned out: blocked, retried, sent back, or clean." />
-            <Toggle bind:checked={s.escalate} label="Retry on a stronger option" hint="When a run errors or tests fail, retry on the next stronger model or effort, within what Auto would spend on the card." />
-            <Toggle bind:checked={s.pacing} label="Pace by the week" hint="Lean each card's effort a step up when the week is heading well short of its cap, or a step down when it is heading past it." />
-          </div>
-          <Field label="Run ahead" for="lookahead" hint="When the top card needs more than is left of the window budget, how many cards behind it autopilot may look at to start one that fits. Off keeps strict top-first order.">
-            <select id="lookahead" class="input lookahead" bind:value={s.lookahead}>
-              <option value={0}>Off</option>
-              <option value={1}>1 card</option>
-              <option value={2}>2 cards</option>
-              <option value={3}>3 cards</option>
-            </select>
-          </Field>
         </div>
       </Section>
 
-      <!-- 5 · Usage data -->
-      <Section id="usage-data" icon="chart" title="Usage data">
-        {#if u.source === 'api'}
+      <!-- 5 · Smart picks -->
+      <Section id="picks" icon="activity" title="Smart picks" intro="How autopilot sizes up each card and spends your usage, on whichever provider runs it. A card's tag (#opus max) and a project's pinned model always win.">
+        <div class="toggles">
+          <Toggle bind:checked={s.calibrate} label="Learn from outcomes" hint="Move picks for each size of card up or down by how recent cards of that size turned out: blocked, retried, sent back, or clean." />
+          <Toggle bind:checked={s.escalate} label="Retry on a stronger option" hint="When a run errors or tests fail, retry on the next stronger model or effort, within what Auto would spend on the card." />
+          <Toggle bind:checked={s.pacing} label="Pace by the week" hint="Lean each card's effort a step up when its account's week is heading well short of its cap, or a step down when it is heading past it." />
+        </div>
+        <Field label="Run ahead" for="lookahead" hint="When the top card needs more than is left of the window budget, how many cards behind it autopilot may look at to start one that fits. Off keeps strict top-first order.">
+          <select id="lookahead" class="input lookahead" bind:value={s.lookahead}>
+            <option value={0}>Off</option>
+            <option value={1}>1 card</option>
+            <option value={2}>2 cards</option>
+            <option value={3}>3 cards</option>
+          </select>
+        </Field>
+      </Section>
+
+      <!-- 6 · Usage data -->
+      <Section id="usage-data" icon="chart" title="Usage data" intro="Where each account's usage numbers come from.">
+        <h3 class="sub">Claude</h3>
+        {#if usageOf('claude').source === 'api'}
           <p class="note">With an API key Clauto adds up what each run costs, so there's nothing to calibrate.</p>
           <p class="spend tabular">
-            <strong>${u.spentUsd?.window.toFixed(2) ?? '0.00'}</strong> this 5-hour window · <strong>${u.spentUsd?.week.toFixed(2) ?? '0.00'}</strong> this week
+            <strong>${usageOf('claude').spentUsd?.window.toFixed(2) ?? '0.00'}</strong> this 5-hour window · <strong>${usageOf('claude').spentUsd?.week.toFixed(2) ?? '0.00'}</strong> this week
           </p>
         {:else}
-          <p class="status"><StatusDot tone={usageTone} /> <span>{usageText}</span></p>
+          <p class="status"><StatusDot tone={status('claude').tone} /> <span>{status('claude').text}</span></p>
           <p class="note">Clauto reads your real 5-hour and weekly percentages from Claude every few minutes and after every run. Until it can, it counts usage itself; enter what Claude's own usage screen shows to calibrate it.</p>
           <form class="calib" onsubmit={(e) => { e.preventDefault(); void calibrate(); }}>
             <Field label="5-hour window now" for="calib-window">
@@ -644,15 +689,23 @@
             </Field>
             <div class="calib-actions">
               <button class="btn btn-secondary" type="submit" disabled={!given(calib.window) && !given(calib.week)}>Calibrate</button>
-              <button class="btn btn-ghost" type="button" onclick={() => refreshUsage()} disabled={pending.usage} aria-busy={pending.usage || undefined}>
+              <button class="btn btn-ghost" type="button" onclick={() => refreshUsage('claude')} disabled={pending.usage} aria-busy={pending.usage || undefined}>
                 {#if pending.usage}<Spinner size={16} />{:else}<Icon name="refresh" size={16} />{/if}Check now
               </button>
             </div>
           </form>
         {/if}
+        <div class="zone">
+          <h3 class="sub">Codex</h3>
+          <p class="status"><StatusDot tone={status('codex').tone} /> <span>{status('codex').text}</span></p>
+          <p class="note">Codex reports its window and weekly quotas through the official <code>codex app-server</code>, read every five minutes and after each run without spending any, so there's nothing to calibrate. Clauto learns what Codex's tokens cost in quota from your runs.</p>
+          <button type="button" class="btn btn-ghost btn-sm mt" onclick={() => refreshUsage('codex')} disabled={pending.usage} aria-busy={pending.usage || undefined}>
+            {#if pending.usage}<Spinner size={16} />{:else}<Icon name="refresh" size={16} />{/if}Check now
+          </button>
+        </div>
       </Section>
 
-      <!-- 6 · Notifications -->
+      <!-- 7 · Notifications -->
       <Section id="notifications" icon="bell" title="Notifications">
         <div class="toggles">
           <Toggle bind:checked={s.notifications.desktop} label="Desktop notifications" hint="Shown on this PC via notify-send, even with no window open." />
@@ -680,7 +733,7 @@
         </div>
       </Section>
 
-      <!-- 7 · Access -->
+      <!-- 8 · Access -->
       <Section id="access" icon="lock" title="Access from other devices" intro="This computer and your Tailscale tailnet get in without a PIN. Other devices on your LAN enter the PIN once.">
         {#if systemError && !system}
           <ErrorState compact title="Couldn't load the addresses" description={systemError} onretry={loadSystem} retrying={loadingSystem} />
@@ -713,7 +766,7 @@
         </div>
       </Section>
 
-      <!-- 8 · Running 24/7 -->
+      <!-- 9 · Running 24/7 -->
       <Section id="service" icon="bolt" title="Running 24/7">
         {#if systemError && !system}
           <ErrorState compact title="Couldn't load the service status" description={systemError} onretry={loadSystem} retrying={loadingSystem} />
@@ -731,7 +784,7 @@
         {/if}
       </Section>
 
-      <!-- 9 · Appearance -->
+      <!-- 10 · Appearance -->
       <Section id="appearance" icon="sun" title="Appearance" intro="This device only. Applies immediately.">
         <div class="row-between">
           <span class="b-title" id="theme-l">Theme</span>
@@ -743,7 +796,7 @@
         </div>
       </Section>
 
-      <!-- 10 · Accessibility -->
+      <!-- 11 · Accessibility -->
       <Section id="accessibility" icon="accessibility" title="Accessibility" intro="This device only. Applies immediately.">
         <div class="arow">
           <div class="atext">
@@ -793,7 +846,7 @@
         </div>
       </Section>
 
-      <!-- 11 · Privacy & data -->
+      <!-- 12 · Privacy & data -->
       <Section
         id="privacy"
         icon="shield"
@@ -848,7 +901,7 @@
         </div>
       </Section>
 
-      <!-- 12 · About -->
+      <!-- 13 · About -->
       <Section id="about" icon="info" title="About">
         <div class="about-head">
           <BrandMark size={40} />
@@ -1063,26 +1116,75 @@
     gap: 12px 16px;
     max-width: 420px;
   }
+  /* Providers & billing: a card per provider, with how it stands. */
+  .provider-select {
+    max-width: 260px;
+  }
+  .pcards {
+    display: grid;
+    gap: 12px;
+    margin-top: 16px;
+  }
+  .pcard {
+    display: grid;
+    gap: 10px;
+    min-width: 0;
+    padding: 14px;
+    border-radius: var(--r-md);
+    background: var(--surface-2);
+    box-shadow: var(--e-well);
+  }
+  .pc-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 12px;
+  }
+  .pc-head .sub {
+    margin: 0;
+  }
+  .pc-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: calc(12.5px * var(--fs, 1));
+    line-height: calc(17px * var(--fs, 1));
+    color: var(--ink-2);
+  }
+  .pc-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+  }
+  .pc-api {
+    padding-top: 10px;
+    border-top: 1px solid var(--line-subtle);
+  }
+  .pcard .btnrow {
+    margin-top: 0;
+  }
+  /* Which provider's limits or models are open. */
+  .ptabs {
+    margin: 12px 0 4px;
+  }
+  .ptabs.first {
+    margin-top: 10px;
+    margin-bottom: 12px;
+  }
   .sub {
     font-size: calc(14px * var(--fs, 1));
     line-height: calc(20px * var(--fs, 1));
     font-weight: 600;
     margin-bottom: 2px;
   }
-  .field-like {
-    display: grid;
-    gap: 6px;
-    min-width: 0;
-  }
   .fl {
     font-size: calc(13px * var(--fs, 1));
     line-height: calc(19px * var(--fs, 1));
     font-weight: 550;
     color: var(--ink-1);
-  }
-  .seg-wrap {
-    max-width: 100%;
-    min-width: 0;
   }
   .hours {
     display: grid;

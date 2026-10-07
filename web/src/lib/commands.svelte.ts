@@ -6,7 +6,7 @@ import { tick } from 'svelte';
 import type { Project } from '../../../shared/types.ts';
 import { app, ui, toggleSidebar } from './store.svelte.ts';
 import { route, go } from './router.svelte.ts';
-import { autopilot, refreshUsage, stopRun } from './actions.ts';
+import { autopilot, refreshUsage, setAutopilotProvider, stopRun } from './actions.ts';
 import { PREF, setTheme, theme, writePref } from './prefs.svelte.ts';
 import { media } from './media.svelte.ts';
 
@@ -34,10 +34,11 @@ export const shell = $state({
 });
 
 export const SETTINGS_SECTIONS: [string, string][] = [
-  ['account', 'Account & billing'],
+  ['account', 'Providers & billing'],
   ['limits', 'Autopilot limits'],
   ['schedule', 'Active hours'],
   ['models', 'Models'],
+  ['picks', 'Smart picks'],
   ['usage-data', 'Usage data'],
   ['notifications', 'Notifications'],
   ['access', 'Access from other devices'],
@@ -121,10 +122,13 @@ export function buildCommands(query: string): Command[] {
     else add({ id: 'ap:pause', title: 'Pause autopilot', group: 'Autopilot', icon: 'pause', run: () => void autopilot('pause') });
     if (a.mode === 'working') add({ id: 'ap:pause-after', title: 'Pause after this task', group: 'Autopilot', icon: 'pause', run: () => void autopilot('pause-after') });
     if (working || (a.mode === 'paused' && a.current)) add({ id: 'ap:stop', title: 'Stop the running task now…', group: 'Autopilot', icon: 'stop', danger: true, keywords: 'kill cancel', run: () => openStatus(true) });
+    for (const [v, label] of [['project', 'each project’s own provider'], ['auto', 'Auto, whichever account has more room'], ['claude', 'Claude only'], ['codex', 'Codex only']] as const)
+      add({ id: `ap:provider:${v}`, title: `Autopilot runs on ${label}${a.provider === v ? ' (current)' : ''}`, group: 'Autopilot', icon: 'sparkle', keywords: 'provider account claude codex auto switch', run: () => void setAutopilotProvider(v) });
   }
 
   // Usage
-  add({ id: 'usage:refresh', title: 'Refresh usage from Claude', group: 'Usage', icon: 'refresh', keywords: 'limits check', run: () => void refreshUsage() });
+  add({ id: 'usage:refresh', title: 'Refresh usage from Claude', group: 'Usage', icon: 'refresh', keywords: 'limits check', run: () => void refreshUsage('claude') });
+  add({ id: 'usage:refresh-codex', title: 'Refresh usage from Codex', group: 'Usage', icon: 'refresh', keywords: 'limits check chatgpt', run: () => void refreshUsage('codex') });
 
   // Projects
   add({ id: 'project:add', title: 'Add project', group: 'Projects', icon: 'plus', keywords: 'new folder repo', run: () => go('/projects/new') });

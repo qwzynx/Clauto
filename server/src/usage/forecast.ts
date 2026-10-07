@@ -1,6 +1,7 @@
 import type { Db } from '../db.ts';
 import type { Forecast, Provider, Settings, UsageState } from '../../../shared/types.ts';
 import { pace, recentWeekRate, weekCourse } from './budget.ts';
+import { providerSettings } from '../providers.ts';
 
 const MIN_MS = 60_000;
 const DAY_MS = 86_400_000;
@@ -22,9 +23,10 @@ function slope(points: { t: number; y: number }[]): number | null {
  * Where a provider's usage is heading, from the readings Clauto stored. The window's pace is the slope
  * of its last 90 minutes of readings, and says when the budget (and the limit) would be reached if that
  * held, as long as that comes before the window resets. The week's pace is the same mix of its average
- * and last three days that pacing uses, projected to the weekly reset.
+ * and last three days that pacing uses, projected to the weekly reset. Budgets and caps are the provider's own.
  */
-export function forecast(db: Db, provider: Provider, state: UsageState, s: Settings, now: number): Forecast {
+export function forecast(db: Db, provider: Provider, state: UsageState, settings: Settings, now: number): Forecast {
+  const s = providerSettings(settings, provider);
   const resets = state.window.resetsAt;
   const used = state.window.usedPct;
   let ratePerHour: number | null = null;

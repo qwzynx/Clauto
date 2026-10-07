@@ -3,7 +3,7 @@
  * Each sets `pending` while in flight, toasts on failure (and where useful on success), and
  * resolves to true on success. They never throw.
  */
-import type { AutopilotEffort, Project } from '../../../shared/types.ts';
+import type { AutopilotEffort, AutopilotProvider, AutopilotStatus, Project } from '../../../shared/types.ts';
 import { api } from './api.ts';
 import { app, pending, toast } from './store.svelte.ts';
 
@@ -37,6 +37,19 @@ export async function setAutopilotEffort(effort: AutopilotEffort): Promise<boole
     return true;
   } catch (e) {
     toast('error', 'Could not change the autopilot effort', msg(e));
+    return false;
+  }
+}
+
+/** Which account autopilot runs cards on, from the next card on. */
+export async function setAutopilotProvider(provider: AutopilotProvider): Promise<boolean> {
+  try {
+    const status = await api.post<AutopilotStatus>('/autopilot/provider', { provider });
+    // Shown at once, not when the next state push arrives.
+    if (app.state) app.state.autopilot = status;
+    return true;
+  } catch (e) {
+    toast('error', 'Could not change the autopilot provider', msg(e));
     return false;
   }
 }

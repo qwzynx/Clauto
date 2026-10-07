@@ -1,8 +1,8 @@
-import type { Choice, Project, Rung } from '../../../shared/types.ts';
+import type { Choice, Project, Provider, Rung } from '../../../shared/types.ts';
 import type { Ctx, Outcome, TaskRunner } from './task.ts';
 import { stamp, tryJson } from './task.ts';
 import { features } from '../usage/estimator.ts';
-import { projectProvider, providerChoice, unknownEstimate } from '../providers.ts';
+import { providerSettings, unknownEstimate } from '../providers.ts';
 import { findLane, cards, cardId, cardTitle, findCard } from '../kanban/parser.ts';
 
 /** Autopilot keeps exactly this many of its own ideas in a project's Icebox before it starts a card. */
@@ -117,12 +117,11 @@ export class IdeaKeeper {
     return Math.max(0, IDEA_COUNT - have);
   }
 
-  /** Ask the AI for the missing ideas and add them to the bottom of the Icebox. */
-  async fill(p: Project, file: string, signal: AbortSignal): Promise<Outcome> {
+  /** Ask the AI on `provider` for the missing ideas, with that provider's model for them, and add them to the bottom of the Icebox. */
+  async fill(p: Project, file: string, signal: AbortSignal, provider: Provider): Promise<Outcome> {
     const n = this.missing(p, file);
     if (!n) return 'finished';
-    const provider = projectProvider(p);
-    const choice = provider === 'codex' ? providerChoice(this.c.settings(), provider, 0.5, 'Suggest ideas') : { ...ideaChoice(this.c.settings().ideas), provider };
+    const choice = { ...ideaChoice(providerSettings(this.c.settings(), provider).ideas), provider };
     const taken = this.titles(file);
     const prompt = ideasPrompt(n, taken);
     const feats = features(prompt, choice, 'ideas', p.id);

@@ -71,6 +71,7 @@ const TAG = new RegExp(
 const TRAILING_EFFORT = new RegExp(`^(.+)[-_](${EFFORT})$`, 'i');
 /** Any Claude model the CLI takes: an alias ("opus") or a full id ("claude-opus-5-5"), optionally with "[1m]". */
 const CLAUDE_MODEL = /^(?:claude-[\w.-]+|(?:haiku|sonnet|opus|opusplan|fable|mythos)(?:-[\w.-]+)?)(?:\[1m\])?$/i;
+export const isClaudeModel = (name: string) => CLAUDE_MODEL.test(name);
 
 /**
  * Finds a "#model [effort]" tag such as "#opus max" and removes it from the text. A model on the

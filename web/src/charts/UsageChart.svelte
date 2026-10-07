@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Settings, Stats } from '../../../shared/types.ts';
-  import { weekCapToday } from '../../../shared/limits.ts';
+  import { limitsFor, weekCapToday } from '../../../shared/limits.ts';
   import { linear } from './scale.ts';
   import ChartShell from './ChartShell.svelte';
   import ChartTip from './ChartTip.svelte';
@@ -22,8 +22,10 @@
   const t0 = $derived(Math.min(t1 - 24 * 3600_000, ...shown.map((p) => p.t)));
   const x = $derived(linear(t0, t1, m.left, Math.max(m.left + 1, width - m.right)));
   const y = $derived(linear(0, 100, height - m.bottom, m.top));
-  const limit = $derived(kind.value === 'window' ? settings.windowBudgetPct : weekCapToday(settings, new Date(t1), weekResetsAt));
-  const limitName = $derived(kind.value === 'window' ? 'budget' : settings.weeklyRamp ? 'today' : 'cap');
+  // The account's own limits, when Codex is limited apart from Claude.
+  const limits = $derived(limitsFor(settings, provider));
+  const limit = $derived(kind.value === 'window' ? limits.windowBudgetPct : weekCapToday(limits, new Date(t1), weekResetsAt));
+  const limitName = $derived(kind.value === 'window' ? 'budget' : limits.weeklyRamp ? 'today' : 'cap');
   const last = $derived(shown.at(-1) ?? null);
   const lastV = $derived(last ? (last[kind.value] as number) : null);
 

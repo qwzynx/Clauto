@@ -8,8 +8,9 @@
     label,
     hint,
     current,
+    currentLabel = 'now',
     valueText,
-  }: { value: number; id: string; label: string; hint: string; current: number | null; valueText: (v: number) => string } = $props();
+  }: { value: number; id: string; label: string; hint: string; current: number | null; currentLabel?: string; valueText: (v: number) => string } = $props();
 </script>
 
 <div class="lim">
@@ -17,7 +18,7 @@
     <span class="lbl" id="{id}-lbl">{label}</span>
     <p class="hint">{hint}</p>
   </div>
-  <Slider bind:value {id} {label} kind="limit" {current} {valueText} />
+  <Slider bind:value {id} {label} kind="limit" {current} {currentLabel} {valueText} />
 </div>
 
 <style>

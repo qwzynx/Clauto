@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import type { RunSummary } from '../../../shared/types.ts';
+  import { limitsFor } from '../../../shared/limits.ts';
   import { api, ApiError } from '../lib/api.ts';
   import { app, toast } from '../lib/store.svelte.ts';
   import { copyText } from '../lib/clipboard.ts';
@@ -143,7 +144,7 @@
         {/if}
       </dl>
       {#if run.provider === 'claude' && (run.estimate || run.actualWindow !== null)}
-        <div class="bar"><EstimateBar estimate={run.estimate} usage={barUsage} actual={run.actualWindow} /></div>
+        <div class="bar"><EstimateBar estimate={run.estimate} usage={barUsage} actual={run.actualWindow} budget={app.state ? limitsFor(app.state.settings, run.provider).windowBudgetPct : undefined} /></div>
       {/if}
       <div class="info tabular">
         <span><span class="k">Started</span> {dateTime(run.startedAt)}</span>
