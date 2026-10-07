@@ -31,7 +31,7 @@ import { branchNameProblem, branchNames, isRepo } from './autopilot/git.ts';
 import { MODELS, MODEL_OPTIONS } from './claude/claude.ts';
 import { fetchCodexModels } from './codex/models.ts';
 import { computeStats } from './stats.ts';
-import { apiKeyHint, setApiKey } from './billing.ts';
+import { apiKeyHint, billsApi, setApiKey } from './billing.ts';
 import { setStartOnBoot, serviceInstalled, serviceInfo } from './service.ts';
 import type {
   AppState,
@@ -72,7 +72,7 @@ export function createApp(opts: { db?: Db } = {}) {
     Date.now,
     () => {
       const s = settings();
-      return s.billing === 'api' ? { windowUsd: s.apiWindowUsd, weekUsd: s.apiWeekUsd } : null;
+      return billsApi(s, 'claude') ? { windowUsd: s.apiWindowUsd, weekUsd: s.apiWeekUsd } : null;
     },
     new LocalSpend(),
   );
@@ -181,6 +181,7 @@ export function createApp(opts: { db?: Db } = {}) {
       stats: computeStats(db, usage.ratio('window').value, usage.state().week.resetsAt),
       pinSet: auth.pinSet(),
       apiKeyHint: apiKeyHint(db),
+      codexApiKeyHint: apiKeyHint(db, 'codex'),
       version: VERSION,
       previews: previews.list(),
     };
@@ -280,11 +281,14 @@ export function createApp(opts: { db?: Db } = {}) {
   app.put('/api/api-key', async (c) => {
     // Same rule as the PIN: a LAN device can't swap which account gets billed.
     if (!trusted(c)) return c.json({ error: 'Set the API key from this computer or your tailnet.' }, 403);
-    const { key } = await c.req.json<{ key: string | null }>();
-    if (key && !/^sk-ant-[\w-]{10,}$/.test(key.trim())) return c.json({ error: 'That doesn\'t look like an Anthropic API key (sk-ant-…).' }, 400);
-    setApiKey(db, key);
+    const { key, provider = 'claude' } = await c.req.json<{ key: string | null; provider?: Provider }>();
+    if (provider !== 'claude' && provider !== 'codex') return c.json({ error: 'provider must be claude or codex' }, 400);
+    const k = key?.trim();
+    if (provider === 'claude' && k && !/^sk-ant-[\w-]{10,}$/.test(k)) return c.json({ error: 'That doesn\'t look like an Anthropic API key (sk-ant-…).' }, 400);
+    if (provider === 'codex' && k && (!/^sk-[\w-]{20,}$/.test(k) || k.startsWith('sk-ant-'))) return c.json({ error: 'That doesn\'t look like an OpenAI API key (sk-…).' }, 400);
+    setApiKey(db, key, provider);
     pushState();
-    return c.json({ apiKeyHint: apiKeyHint(db) });
+    return c.json({ apiKeyHint: apiKeyHint(db, provider) });
   });
 
   // state + events
@@ -335,7 +339,7 @@ export function createApp(opts: { db?: Db } = {}) {
     db.saveSettings(next);
     forecastCache = null;
     // Changing the limits is what lifts a reached weekly cap.
-    const limitsChanged = (['weeklyCapPct', 'weeklyRamp', 'weeklyDays', 'windowBudgetPct', 'perProviderLimits', 'codexLimits', 'billing', 'apiWindowUsd', 'apiWeekUsd'] as const).some(
+    const limitsChanged = (['weeklyCapPct', 'weeklyRamp', 'weeklyDays', 'windowBudgetPct', 'perProviderLimits', 'codexLimits', 'billing', 'apiWindowUsd', 'apiWeekUsd', 'codexBilling', 'codexApiWindowUsd', 'codexApiWeekUsd'] as const).some(
       (k) => JSON.stringify(next[k]) !== JSON.stringify(prev[k]),
     );
     if (limitsChanged) { usage.setWeeklyCapHit(false); runner.usageFor('codex').setWeeklyCapHit(false); }
@@ -343,6 +347,13 @@ export function createApp(opts: { db?: Db } = {}) {
     if (next.billing !== prev.billing) {
       usage.clearRateLimited();
       db.setMeta('limitHitUnknown', null);
+    }
+    if (next.codexBilling !== prev.codexBilling) {
+      runner.usageFor('codex').clearRateLimited();
+      db.setMeta('limitHitUnknown:codex', null);
+      db.setMeta('providerDown:codex', null);
+      // Whether Codex can run now rests on the login or on the key, so check again.
+      void runner.syncCodexUsage().then(pushState);
     }
     autopilot.wake(200);
     pushState();
@@ -963,6 +974,8 @@ function parseSettings(body: unknown, prev: Settings): Settings {
   }
   if (has(b, 'apiWindowUsd')) next.apiWindowUsd = clamp(number(b.apiWindowUsd, 'apiWindowUsd'), 0.1, 100_000);
   if (has(b, 'apiWeekUsd')) next.apiWeekUsd = clamp(number(b.apiWeekUsd, 'apiWeekUsd'), 0.1, 100_000);
+  if (has(b, 'codexApiWindowUsd')) next.codexApiWindowUsd = clamp(number(b.codexApiWindowUsd, 'codexApiWindowUsd'), 0.1, 100_000);
+  if (has(b, 'codexApiWeekUsd')) next.codexApiWeekUsd = clamp(number(b.codexApiWeekUsd, 'codexApiWeekUsd'), 0.1, 100_000);
   if (has(b, 'probeIntervalMin')) next.probeIntervalMin = clamp(Math.round(number(b.probeIntervalMin, 'probeIntervalMin')), 1, 120);
   if (has(b, 'retentionDays')) {
     const days = number(b.retentionDays, 'retentionDays');
@@ -974,6 +987,7 @@ function parseSettings(body: unknown, prev: Settings): Settings {
 
   if (has(b, 'defaultProvider')) next.defaultProvider = oneOf(b.defaultProvider, 'defaultProvider', ['claude', 'codex']);
   if (has(b, 'billing')) next.billing = oneOf(b.billing, 'billing', ['subscription', 'api']);
+  if (has(b, 'codexBilling')) next.codexBilling = oneOf(b.codexBilling, 'codexBilling', ['subscription', 'api']);
   if (has(b, 'economyNote')) next.economyNote = string(b.economyNote, 'economyNote', 2000);
 
   if (has(b, 'activeHours')) {

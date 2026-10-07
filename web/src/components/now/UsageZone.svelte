@@ -47,7 +47,7 @@
     {#snippet actions()}
       <div class="uz-tools">
         {#if usage.source === 'api'}
-          <a href="#/settings/account" class="src link" use:tooltip={'Billed to an Anthropic API key; % of the spending budgets set in Settings'}>API key · budgets</a>
+          <a href="#/settings/account" class="src link" use:tooltip={`Billed to ${provider === 'claude' ? 'an Anthropic' : 'an OpenAI'} API key; % of the spending budgets set in Settings`}>API key · budgets</a>
         {:else if usage.source === 'server'}
           <span class="src" use:tooltip={'Account usage reported by the provider, including use outside Clauto'}>
             <StatusDot tone="good" size="sm" ping={usage.updatedAt} />

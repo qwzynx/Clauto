@@ -264,9 +264,10 @@ export class Autopilot {
     return mode === 'auto' ? this.autoAccounts() : [mode];
   }
 
-  /** The accounts Auto may use: both, unless Codex can't be read at all (not installed, or not logged in). */
+  /** The accounts Auto may use: both, unless Codex isn't set up (not installed, not logged in, or no API key for API billing). */
   private autoAccounts(): Provider[] {
-    const codexMissing = !!this.c.runner.providerErrors.codex && this.c.runner.usageFor('codex').state().source === 'none';
+    const source = this.c.runner.usageFor('codex').state().source;
+    const codexMissing = !!this.c.runner.providerErrors.codex && (source === 'none' || source === 'api');
     return codexMissing ? ['claude'] : ['claude', 'codex'];
   }
 

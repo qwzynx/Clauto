@@ -6,10 +6,10 @@ import type { Choice, Estimate, Provider, RunSummary } from '../../shared/types.
 import type { RateInfo, RunResult } from './claude/types.ts';
 import { runClaude } from './claude/claude.ts';
 import { vaultDenyRules, vaultDenyPaths } from './kanban/links.ts';
-import { runCodex } from './codex/codex.ts';
+import { codexInstalled, runCodex } from './codex/codex.ts';
 import { fetchCodexUsage } from './codex/usage.ts';
 import { codexUnits, UsageTracker as Tracker } from './usage/limits.ts';
-import { apiKey } from './billing.ts';
+import { apiKey, billsApi } from './billing.ts';
 import { killChildrenOnExit, onLiveChildren, reapOrphans, type LiveChild } from './platform.ts';
 
 export interface ExecuteParams {
@@ -56,7 +56,16 @@ export class Runner {
     this.hub = hub;
     this.usage = usage;
     this.estimator = estimator;
-    this.codexUsage = new Tracker(db, Date.now, () => null, null, 'codex');
+    this.codexUsage = new Tracker(
+      db,
+      Date.now,
+      () => {
+        const s = db.getSettings();
+        return billsApi(s, 'codex') ? { windowUsd: s.codexApiWindowUsd, weekUsd: s.codexApiWeekUsd } : null;
+      },
+      null,
+      'codex',
+    );
     // A crash or kill -9 leaves the CLI of a running task behind, still editing the repo. Stop what the last
     // run recorded, then keep the list current and make sure children die with the server from now on.
     const stale = db.getMeta<LiveChild[]>('livePids', []);
@@ -83,17 +92,33 @@ export class Runner {
   async syncCodexUsage(fresh = false): Promise<boolean> {
     if (fresh && this.codexSync) await this.codexSync;
     if (this.codexSync) return this.codexSync;
-    this.codexSync = fetchCodexUsage().then(({ rate, error }) => {
+    const check = billsApi(this.db.getSettings(), 'codex') ? this.checkCodexApi() : fetchCodexUsage().then(({ rate, error }) => {
       this.providerErrors.codex = error;
       this.lastCodexRate = rate;
       if (rate) this.codexUsage.applyRate(rate);
       return !!rate;
-    }).catch(() => {
+    });
+    this.codexSync = check.catch(() => {
       this.lastCodexRate = null;
-      this.providerErrors.codex = 'Codex usage is unavailable. Check your CLI installation and ChatGPT login.';
+      this.providerErrors.codex = 'Codex is unavailable. Check your CLI installation and your ChatGPT login or API key.';
       return false;
     }).finally(() => { this.codexSync = null; });
     return this.codexSync;
+  }
+
+  /**
+   * With an API key there is no ChatGPT quota to read (spend is counted from each run), so a check only
+   * confirms what a run needs: a key, and a Codex CLI that answers.
+   */
+  private async checkCodexApi(): Promise<boolean> {
+    this.lastCodexRate = null;
+    const error = !apiKey(this.db, 'codex')
+      ? 'API billing is on but no OpenAI API key is set (Settings → Providers & billing).'
+      : !(await codexInstalled())
+        ? 'Codex CLI is unavailable. Install @openai/codex.'
+        : null;
+    this.providerErrors.codex = error;
+    return !error;
   }
 
   get activeCount() {
@@ -160,9 +185,10 @@ export class Runner {
     let result: RunResult;
     try {
       const codex = p.choice.provider === 'codex';
-      const api = !codex && this.db.getSettings().billing === 'api';
-      const key = api ? apiKey(this.db) : null;
-      if (api && !key) throw new Error('API billing is on but no API key is set (Settings → Claude account)');
+      const provider: Provider = codex ? 'codex' : 'claude';
+      const api = billsApi(this.db.getSettings(), provider);
+      const key = api ? apiKey(this.db, provider) : null;
+      if (api && !key) throw new Error(`API billing is on but no ${codex ? 'OpenAI' : 'Anthropic'} API key is set (Settings → Providers & billing)`);
       const invoke = codex ? runCodex : runClaude;
       result = await invoke({
         cwd: p.cwd,
@@ -217,8 +243,13 @@ export class Runner {
 
     const usage = this.usageFor(p.choice.provider);
     let actual: { window: number | null; week: number | null } = { window: null, week: null };
+    const codexApi = p.choice.provider === 'codex' && billsApi(this.db.getSettings(), 'codex');
     if (p.choice.provider !== 'codex') actual = usage.recordRun(result.costUnits, result.rate);
-    else if (!result.killed && !result.unavailable) {
+    else if (codexApi) {
+      // Billed per token: the run's tokens at list price are its spend, with no quota reading to set them against.
+      const units = codexUnits(result.tokens);
+      if (units > 0) actual = usage.recordRun(units, null);
+    } else if (!result.killed && !result.unavailable) {
       // Codex has no dollar cost, so the run's tokens become units and the quota reading taken right after it
       // is what they are set against: that is how its conversion to % is learned, as for Claude.
       const ok = await this.syncCodexUsage(true);
@@ -227,7 +258,8 @@ export class Runner {
     }
     if (result.rateLimited) {
       if (result.rate) usage.applyRate({ ...result.rate, status: 'rejected' });
-      else usage.markRateLimited(p.choice.provider === 'codex' ? usage.state().rateLimitedUntil ?? usage.state().window.resetsAt ?? Date.now() + 5 * 60_000 : null);
+      // An API key's limits are per minute: the tracker backs off a minute rather than waiting for a quota reset.
+      else usage.markRateLimited(p.choice.provider === 'codex' && !codexApi ? usage.state().rateLimitedUntil ?? usage.state().window.resetsAt ?? Date.now() + 5 * 60_000 : null);
     }
     if (result.error) line(result.error, 'error');
     for (const d of result.denials) line(`permission denied: ${d}`, 'error');

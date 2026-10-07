@@ -28,7 +28,7 @@
   // 1. Claude Code or Codex answered: usage read from the CLI (or an API key's spend). Anything less is only "check":
   //    Clauto can't tell a missing CLI from one it hasn't asked yet, so it never says "broken", only "look here".
   const NAMES: Record<Provider, string> = { claude: 'Claude Code', codex: 'Codex' };
-  const answered = (p: Provider) => s.providerUsage[p].source === 'server' || s.providerUsage[p].source === 'api';
+  const answered = (p: Provider) => s.providerUsage[p].source === 'server' || (s.providerUsage[p].source === 'api' && !s.providerErrors[p]);
   const connected = $derived((['claude', 'codex'] as Provider[]).filter(answered));
   const providerNote = $derived(s.providerErrors.claude || s.providerErrors.codex || '');
 

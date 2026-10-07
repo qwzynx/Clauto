@@ -71,7 +71,8 @@ const PRIOR_RATIO: Record<Provider, Record<Kind, number>> = { claude: { window: 
 /**
  * What a Codex run spent in units shaped like list prices ($1.25 per MTok of input, $0.125 cached, $10 output),
  * so its runs can be compared with one another and the % they moved learned like Claude's cost units.
- * Nothing is billed: ChatGPT plans have no dollar cost per run.
+ * On a ChatGPT plan nothing is billed per run; with an OpenAI API key they are Clauto's estimate of the spend,
+ * since Codex reports tokens but not what they cost.
  */
 export const codexUnits = (t: Pick<Tokens, 'input' | 'cacheRead' | 'output'>) => (t.input * 1.25 + t.cacheRead * 0.125 + t.output * 10) / 1e6;
 /** Plausible bounds, from a small plan (a few dollars per window) to the largest. */

@@ -8,7 +8,9 @@ const out = (d) => process.stdout.write(JSON.stringify(d) + '\n');
 const counter = process.env.FAKE_CODEX_COUNTER;
 const used = () => (counter && existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 12);
 const scale = Number(process.env.FAKE_CODEX_SCALE ?? 1);
-if (args[0] === 'app-server') {
+if (args[0] === '--version') {
+  out('codex-cli 0.0.0-fake');
+} else if (args[0] === 'app-server') {
   // A window that resets at a fixed moment, as the real one does, so readings of it line up.
   const reset = Math.floor(Date.now() / 7200000) * 7200 + 14400;
   createInterface({ input: process.stdin }).on('line', (line) => {
@@ -25,7 +27,7 @@ if (args[0] === 'app-server') {
   const prompt = readFileSync(0, 'utf8');
   const resume = args[1] === 'resume' ? args.at(-2) : null;
   const session = resume ?? randomUUID();
-  if (process.env.FAKE_CODEX_LOG) appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify({ args, prompt, resume, session, hasApiKey: !!(process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY || process.env.CODEX_ACCESS_TOKEN) }) + '\n');
+  if (process.env.FAKE_CODEX_LOG) appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify({ args, prompt, resume, session, hasApiKey: !!(process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY || process.env.CODEX_ACCESS_TOKEN), codexApiKey: process.env.CODEX_API_KEY ?? null, otherKeys: !!(process.env.OPENAI_API_KEY || process.env.CODEX_ACCESS_TOKEN) }) + '\n');
   if (counter) writeFileSync(counter, String(used() + 2));
   out({ type: 'thread.started', thread_id: session });
   if (prompt.includes('[slow-codex]')) await new Promise((r) => setTimeout(r, 5000));

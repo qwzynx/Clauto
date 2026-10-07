@@ -4,7 +4,10 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runCodex, codexArgs, strictSchema } from '../src/codex/codex.ts';
+import { runCodex, codexArgs, codexEnv, codexInstalled, strictSchema } from '../src/codex/codex.ts';
+import { Runner } from '../src/runner.ts';
+import type { Hub } from '../src/hub.ts';
+import { apiKey, setApiKey } from '../src/billing.ts';
 import { fetchCodexUsage, parseCodexRate } from '../src/codex/usage.ts';
 import { fetchCodexModels } from '../src/codex/models.ts';
 import { Db, DEFAULT_SETTINGS } from '../src/db.ts';
@@ -36,6 +39,60 @@ test('Codex streams results, tokens and its session; resumes without API keys', 
   const calls = readFileSync(process.env.FAKE_CODEX_LOG!, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.equal(calls.at(-1).hasApiKey, false);
   assert.equal(calls.at(-1).resume, r.sessionId);
+});
+
+test('Codex on API billing runs on the chosen key alone, with the API login forced', async () => {
+  process.env.OPENAI_API_KEY = 'sk-inherited';
+  process.env.CODEX_ACCESS_TOKEN = 'inherited-token';
+  const r = await runCodex({ ...options, apiKey: 'sk-proj-chosen' });
+  assert.equal(r.ok, true);
+  const call = readFileSync(process.env.FAKE_CODEX_LOG!, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).at(-1);
+  assert.equal(call.codexApiKey, 'sk-proj-chosen');
+  assert.equal(call.otherKeys, false);
+  assert.ok(call.args.includes('forced_login_method="api"'));
+  // Without a key it is the ChatGPT login, whatever the environment holds.
+  assert.ok(codexArgs(options).includes('forced_login_method="chatgpt"'));
+  assert.equal(codexEnv().CODEX_API_KEY, undefined);
+  assert.equal(await codexInstalled(), true);
+  const bin = process.env.CLAUTO_CODEX_BIN;
+  process.env.CLAUTO_CODEX_BIN = join(dir, 'missing-codex');
+  assert.equal(await codexInstalled(), false);
+  process.env.CLAUTO_CODEX_BIN = bin;
+});
+
+test('Codex on API billing counts its spend against the budgets and never reads the ChatGPT quota', async () => {
+  delete process.env.OPENAI_API_KEY;
+  delete process.env.CODEX_API_KEY;
+  const db = new Db(join(dir, 'codex-api.db'));
+  db.saveSettings({ ...DEFAULT_SETTINGS, codexBilling: 'api', codexApiWindowUsd: 2, codexApiWeekUsd: 10 });
+  const hub = { send() {} } as unknown as Hub;
+  const claude = new UsageTracker(db);
+  const runner = new Runner(db, hub, claude, new Estimator(db, claude));
+  const choice = { provider: 'codex' as const, model: 'default', effort: 'high' as const, appendNote: '', complexity: 0.5, preset: 'balanced' as const };
+  const params = { kind: 'prompt' as const, projectId: null, taskId: null, choice, prompt: 'Implement the card', append: '', cwd: dir, estimate: null, features: null };
+
+  // No key: the run says so, and a check does too.
+  const none = await runner.run(params);
+  assert.match(none.result.error ?? '', /no OpenAI API key/);
+  assert.equal(await runner.syncCodexUsage(), false);
+  assert.match(runner.providerErrors.codex ?? '', /no OpenAI API key/);
+
+  setApiKey(db, 'sk-proj-chosen', 'codex');
+  assert.equal(apiKey(db, 'codex'), 'sk-proj-chosen');
+  assert.equal(apiKey(db, 'claude'), process.env.ANTHROPIC_API_KEY ?? null);
+  assert.equal(await runner.syncCodexUsage(), true);
+  assert.equal(runner.providerErrors.codex, null);
+  const done = await runner.run(params);
+  assert.equal(done.result.ok, true);
+  const spent = codexUnits(done.result.tokens);
+  const u = runner.usageFor('codex').state();
+  assert.equal(u.source, 'api');
+  assert.ok(Math.abs(u.spentUsd!.window - spent) < 1e-12);
+  assert.equal(u.window.usedPct, Math.round((spent / 2) * 1000) / 10);
+  assert.ok(Math.abs(done.actual.window! - (spent / 2) * 100) < 1e-9);
+  // Claude's account is untouched.
+  assert.equal(claude.state().source, 'none');
+  db.sql.close();
 });
 
 test('permissions survive resume, protect vaults and never bypass the sandbox', () => {

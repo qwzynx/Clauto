@@ -20,8 +20,8 @@
   /** What the source of a reading is, in a word or two, and how much to trust it. */
   function source(p: Provider): { text: string; tone: 'good' | 'idle' | 'warning' | 'off'; tip: string } {
     const u = s.providerUsage[p];
-    if (s.providerErrors[p] && u.source === 'none') return { text: 'not set up', tone: 'off', tip: s.providerErrors[p]! };
-    if (u.source === 'api') return { text: 'API', tone: 'idle', tip: 'Billed to an Anthropic API key; % of the spending budgets set in Settings' };
+    if (s.providerErrors[p] && (u.source === 'none' || u.source === 'api')) return { text: 'not set up', tone: 'off', tip: s.providerErrors[p]! };
+    if (u.source === 'api') return { text: 'API', tone: 'idle', tip: `Billed to ${p === 'claude' ? 'an Anthropic' : 'an OpenAI'} API key; % of the spending budgets set in Settings` };
     if (u.source === 'server') return { text: ago(u.updatedAt, app.now), tone: 'good', tip: `Reported by ${PROVIDER_NAMES[p]}, including use outside Clauto` };
     if (u.source === 'local') return { text: 'estimated', tone: 'warning', tip: `${PROVIDER_NAMES[p]} hasn't reported its limits yet, so Clauto counts usage itself` };
     return { text: 'no data', tone: 'off', tip: 'Usage not reported yet. Refresh to check this account.' };

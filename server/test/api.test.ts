@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { hostname, networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ModelOptions, Settings } from '../../shared/types.ts';
+import type { AppState, ModelOptions, Settings } from '../../shared/types.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'clauto-api-'));
 process.env.CLAUTO_DATA_DIR = join(root, 'data');
@@ -400,6 +400,32 @@ test('settings: lifting a reached weekly cap and switching billing still have th
   assert.equal((await put(inst, { billing: 'api' })).status, 200);
   assert.equal(inst.db.getMeta('limitHitUnknown', 'unset'), null);
   assert.equal(inst.db.getSettings().billing, 'api');
+  // Codex's billing is its own, and so is its key.
+  inst.db.setMeta('limitHitUnknown:codex', 456);
+  assert.equal((await put(inst, { codexBilling: 'api', codexApiWindowUsd: 3, codexApiWeekUsd: 20 })).status, 200);
+  assert.equal(inst.db.getMeta('limitHitUnknown:codex', 'unset'), null);
+  assert.equal(inst.db.getMeta('limitHitUnknown', 'unset'), null);
+  const s = inst.db.getSettings();
+  assert.deepEqual([s.billing, s.codexBilling, s.codexApiWindowUsd, s.codexApiWeekUsd], ['api', 'api', 3, 20]);
+  assert.equal((await put(inst, { codexBilling: 'free' })).status, 400);
+});
+
+test('api keys: each provider keeps its own, in the shape its provider issues', async () => {
+  const inst = fixture();
+  const key = (json: object) => call(inst, '/api/api-key', { method: 'PUT', json });
+  assert.equal((await key({ key: 'sk-proj-not-an-anthropic-key-000', provider: 'claude' })).status, 400);
+  assert.equal((await key({ key: 'sk-ant-api03-SECRETKEYVALUE', provider: 'codex' })).status, 400);
+  assert.equal((await key({ key: 'sk-short', provider: 'codex' })).status, 400);
+  assert.equal((await key({ key: 'sk-proj-x', provider: 'gemini' })).status, 400);
+  const res = await key({ key: 'sk-proj-OPENAIKEYVALUE-1234', provider: 'codex' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { apiKeyHint: '…1234' });
+  const state = (await (await call(inst, '/api/state')).json()) as AppState;
+  assert.equal(state.codexApiKeyHint, '…1234');
+  assert.notEqual(state.apiKeyHint, '…1234');
+  assert.ok(!JSON.stringify(state).includes('OPENAIKEYVALUE'));
+  assert.equal((await key({ key: null, provider: 'codex' })).status, 200);
+  assert.equal(inst.db.getMeta('codexApiKey', 'unset'), null);
 });
 
 test('projects: every field is coerced to its type', async () => {

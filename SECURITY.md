@@ -27,4 +27,4 @@ Clauto controls AI coding tools on your computer. Some of what it does is powerf
 - **Never expose Clauto to the internet.** That includes `tailscale funnel`, ngrok, cloudflared and port forwarding. For HTTPS on your phone, use `tailscale serve`, which stays inside your tailnet.
 - **Browser protection.** The API accepts only JSON requests from its own origin and from known host names. This keeps web pages you visit from driving Clauto through your browser. If you reach Clauto under another host name, add it to `CLAUTO_ALLOWED_HOSTS`.
 - **Autopilot runs AI tools with your permissions** in the project folders you configure. It never pushes unless you allow it per project, and it never force-pushes. Review what it did before you merge.
-- **Secrets.** Your Anthropic API key, if you set one, is stored unencrypted in `clauto.db` in your data folder. It is readable only by your user account on Linux and macOS.
+- **Secrets.** Your Anthropic and OpenAI API keys, if you set them, are stored unencrypted in `clauto.db` in your data folder. It is readable only by your user account on Linux and macOS.

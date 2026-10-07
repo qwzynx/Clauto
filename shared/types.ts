@@ -107,6 +107,11 @@ export interface Settings extends Limits {
   /** With API billing, the spend (USD) that counts as 100% of a 5-hour window and of a week. */
   apiWindowUsd: number;
   apiWeekUsd: number;
+  /** 'subscription' runs on the ChatGPT plan that codex is logged in to; 'api' bills an OpenAI API key per token. */
+  codexBilling: Billing;
+  /** With Codex on API billing, the spend (USD) that counts as 100% of a 5-hour window and of a week. */
+  codexApiWindowUsd: number;
+  codexApiWeekUsd: number;
   /** Limit Codex on its own, with codexLimits; off, the top-level limits apply to both accounts. */
   perProviderLimits: boolean;
   codexLimits: Limits;
@@ -361,6 +366,8 @@ export interface AppState {
   pinSet: boolean;
   /** How the stored API key ends ("…a1b2"), 'env' when it comes from ANTHROPIC_API_KEY, null when there is none. */
   apiKeyHint: string | null;
+  /** The same for Codex's OpenAI API key, 'env' when it comes from CODEX_API_KEY or OPENAI_API_KEY. */
+  codexApiKeyHint: string | null;
   version: string;
   /** Card branches running for you to try, at most one per project. */
   previews: Preview[];

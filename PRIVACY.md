@@ -31,7 +31,7 @@ It contains:
   - autopilot tasks: card titles, branches, summaries and why a card was blocked;
   - a history of card moves on your boards;
   - snapshots of your Claude and Codex usage percentages;
-  - security data: a salted hash of your LAN PIN, a secret used to sign device cookies, and your Anthropic API key if you entered one. The API key is stored in this file unencrypted, protected only by your operating system's file permissions. It is never sent to the web interface.
+  - security data: a salted hash of your LAN PIN, a secret used to sign device cookies, and your Anthropic and OpenAI API keys if you entered them. The keys are stored in this file unencrypted, protected only by your operating system's file permissions. They are never sent to the web interface.
 - **`clauto.log`**, the server log.
 - **`previews/`**, separate checkouts of your repositories, made when you use **Try it** on a card.
 - **`scratch/`**, a working folder for prompts that aren't tied to a project.

@@ -77,7 +77,7 @@
               <li>a history of card moves on your boards;</li>
               <li>snapshots of your Claude and Codex usage percentages;</li>
               <li>
-                security data: a salted hash of your LAN PIN, a secret used to sign device cookies, and your Anthropic API key if you entered one. The API key is stored in this file unencrypted, protected only by your operating system’s file permissions. It is never sent to the web interface.
+                security data: a salted hash of your LAN PIN, a secret used to sign device cookies, and your Anthropic and OpenAI API keys if you entered them. The keys are stored in this file unencrypted, protected only by your operating system’s file permissions. They are never sent to the web interface.
               </li>
             </ul>
           </li>

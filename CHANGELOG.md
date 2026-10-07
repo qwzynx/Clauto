@@ -10,6 +10,7 @@
 - **Usage panel.** With every account in view, usage is a compact table: a row per account and their average on top, each with small window and week gauges, its limit and its reset.
 - **Model lists.** *Settings → Models* chooses each model from a list: Claude's models, and the ones Codex lists for your account. *Other model…* still takes any name.
 - **Cap by day.** Each day of the plan is a part of the week, and the days add up to the weekly cap: with an 80% cap they add up to 80%. Raising one day lowers the others in proportion, moving the cap scales them all, and plans saved before keep their proportions.
+- **Codex on an API key.** Codex can bill an OpenAI API key instead of your ChatGPT plan, set in *Providers & billing* as Claude's can. Its window and week become dollar budgets of its own. Codex reports tokens, not cost, so spend is estimated at list prices. The key is only ever passed to Codex runs, and no `codex login` is needed.
 - **Settings.** *Providers & billing* shows how each account stands. *Models* is split by provider, with what applies to both underneath, and *Smart picks* is a section of its own. *Usage data* covers Codex too.
 
 ## 1.0.0 (2026-10-04)

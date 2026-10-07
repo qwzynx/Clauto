@@ -518,17 +518,17 @@ The Autopilot panel's **Runs on** control overrides every project at once: **Per
 
 ```sh
 npm install -g @openai/codex
-codex login          # sign in with ChatGPT
+codex login          # sign in with ChatGPT (not needed to bill an OpenAI API key instead)
 ```
 
-Restart the service after installing a CLI so it sees the updated `PATH`. `CLAUTO_CODEX_BIN` can override the executable path.
+To bill an OpenAI API key rather than your ChatGPT plan, see [Subscription or API key](#-subscription-or-api-key). Restart the service after installing a CLI so it sees the updated `PATH`. `CLAUTO_CODEX_BIN` can override the executable path.
 
 - **Settings → Providers & billing** shows how each account stands and has the default provider.
 - **Settings → Models** has a ladder for each provider. Each step's model is chosen from a list: Claude's models, and the ones Codex lists for your ChatGPT account (read from the Codex CLI, which takes no usage). *Other model…* takes any name.
 - Codex's ladder starts as the CLI's default model at each of its efforts; add smaller models so small cards can run on them. Clauto runs Codex at efforts up to xhigh, so Max maps to xhigh.
 - A card can name a model on Codex's ladder with a tag, as with Claude.
 
-**Sandboxing.** Codex uses a controlled permission profile with project writes, read-only git metadata and no command network access. Idea runs are read-only. Configured vault paths are denied, as with Claude. This requires a current CLI with permission-profile support; older versions fail without falling back to unrestricted execution. Claude's tool allowlist and auto-permission toggle apply only to Claude. Codex does not load the user's config or exec-policy rules, and inherited OpenAI API keys are removed so ChatGPT login is used. Network-dependent setup commands may need to be run outside the Codex task first.
+**Sandboxing.** Codex uses a controlled permission profile with project writes, read-only git metadata and no command network access. Idea runs are read-only. Configured vault paths are denied, as with Claude. This requires a current CLI with permission-profile support; older versions fail without falling back to unrestricted execution. Claude's tool allowlist and auto-permission toggle apply only to Claude. Codex does not load the user's config or exec-policy rules, and inherited OpenAI API keys are removed, so runs use the ChatGPT login or the API key chosen in Settings and nothing else. Network-dependent setup commands may need to be run outside the Codex task first.
 
 Protocol references: [non-interactive Codex](https://learn.chatgpt.com/docs/non-interactive-mode), [account rate limits](https://learn.chatgpt.com/docs/app-server), and [permission profiles](https://learn.chatgpt.com/docs/permissions).
 
@@ -823,17 +823,17 @@ One app runs per project: trying another card stops the first. **Stop** ends it,
 
 ## 💳 Subscription or API key
 
-By default runs use the Claude plan that `claude` is logged in to. In **Settings → Providers & billing** you can switch to **API key**, and runs will bill an Anthropic API key per token instead. Everything still goes through Claude Code, so tools, permissions and resuming work the same way.
+By default runs use the plan each CLI is logged in to: your Claude plan for Claude, your ChatGPT plan for Codex. In **Settings → Providers & billing** each provider can switch to **API key** on its own, and its runs will bill an API key per token instead: an Anthropic key for Claude, an OpenAI key for Codex. Everything still goes through Claude Code or the Codex CLI, so tools, permissions, sandboxing and resuming work the same way.
 
 | | 🎟️ Subscription (default) | 🔑 API key |
 | :-- | :-- | :-- |
-| **Who pays** | The plan `claude` is logged in to | The Anthropic API key, per token |
-| **Limits** | 5-hour window and weekly limits from your plan | Dollar budgets you set (default $5 per window, $40 per week), counted as 100% |
+| **Who pays** | The plan `claude` or `codex` is logged in to | The Anthropic or OpenAI API key, per token |
+| **Limits** | 5-hour window and weekly limits from your plan | Dollar budgets you set for each provider (default $5 per window, $40 per week), counted as 100% |
 | **Estimates** | % of the window | Also shown in dollars |
 
-- The key is stored in `clauto.db` and never sent to the web UI. It can only be set from this computer or your tailnet. If you don't enter a key, Clauto uses `ANTHROPIC_API_KEY` from its own environment.
-- With the subscription selected, `ANTHROPIC_API_KEY` is removed from each run's environment so the plan is always the one that pays.
-- Spend is the cost Claude Code reports for each run.
+- Keys are stored in `clauto.db` and never sent to the web UI. They can only be set from this computer or your tailnet. If you don't enter a key, Clauto uses `ANTHROPIC_API_KEY` (Claude) or `CODEX_API_KEY` / `OPENAI_API_KEY` (Codex) from its own environment.
+- With the subscription selected, those variables are removed from each run's environment so the plan is always the one that pays. With an API key, Codex runs get the key as `CODEX_API_KEY` and are forced to API login, so a saved ChatGPT login is never used instead. Codex needs no `codex login` on an API key.
+- Claude's spend is the cost Claude Code reports for each run. Codex reports tokens but not their cost, so Clauto estimates each run's cost at list prices ($1.25 per million input tokens, $0.125 cached, $10 output). Check the OpenAI dashboard for the exact bill.
 - A 429 from the API is a per-minute rate limit, so autopilot waits a minute and continues.
 
 ---

@@ -28,6 +28,7 @@
   import LimitsEditor from '../components/settings/LimitsEditor.svelte';
   import ModelLadder from '../components/settings/ModelLadder.svelte';
   import RungPicker from '../components/settings/RungPicker.svelte';
+  import ApiBilling from '../components/settings/ApiBilling.svelte';
 
   const SECTIONS = [
     { id: 'account', label: 'Providers & billing' },
@@ -83,7 +84,7 @@
       blurb: 'All three of the above.',
       title: 'Delete everything Clauto recorded?',
       deletes: ['Every finished run, with its prompt, reply, log and numbers.', 'Every finished autopilot task and the history of card moves.', 'Every saved usage reading.'],
-      keeps: ['Anything still running or waiting.', 'Your projects, settings, PIN and API key.'],
+      keeps: ['Anything still running or waiting.', 'Your projects, settings, PIN and API keys.'],
       after: 'The charts and cost estimates start over.',
     },
   };
@@ -104,7 +105,6 @@
   let modelOptions = $state<Record<Provider, ModelOptions | null>>({ claude: null, codex: null });
   let pin = $state('');
   let pinDialog = $state(false);
-  let key = $state('');
   let savingKey = $state(false);
   // A number field that was cleared binds null, not '': both mean "not given".
   let calib = $state<{ window: number | string | null; week: number | string | null }>({ window: '', week: '' });
@@ -112,6 +112,7 @@
   let notifPerm = $state<string>(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported');
   // Confirm dialogs for the things that can't be taken back.
   let removeKeyOpen = $state(false);
+  let removeKeyFor = $state<Provider>('claude'); // whose key the dialog removes, kept while it animates away
   let prefsOpen = $state(false);
   let clearOpen = $state(false);
   let clearScope = $state<Scope>('runs'); // kept while the dialog animates away, so its text doesn't change under the exit
@@ -217,6 +218,10 @@
       if (!(Number(s.apiWindowUsd) >= 0.1)) out.push({ id: 'usd-window', label: 'Per 5-hour window', msg: 'Enter at least $0.10.' });
       if (!(Number(s.apiWeekUsd) >= 0.1)) out.push({ id: 'usd-week', label: 'Per week', msg: 'Enter at least $0.10.' });
     }
+    if (s.codexBilling === 'api') {
+      if (!(Number(s.codexApiWindowUsd) >= 0.1)) out.push({ id: 'codex-usd-window', label: 'Codex per 5-hour window', msg: 'Enter at least $0.10.' });
+      if (!(Number(s.codexApiWeekUsd) >= 0.1)) out.push({ id: 'codex-usd-week', label: 'Codex per week', msg: 'Enter at least $0.10.' });
+    }
     if (s.activeHours.enabled) {
       if (timeDraft.start !== null) out.push({ id: 'hours-start', label: 'Start', msg: 'Enter a time, like 23:00.' });
       if (timeDraft.end !== null) out.push({ id: 'hours-end', label: 'End', msg: 'Enter a time, like 23:00.' });
@@ -244,6 +249,10 @@
       if (body.billing !== 'api') {
         if (!(Number(body.apiWindowUsd) >= 0.1)) body.apiWindowUsd = saved.apiWindowUsd;
         if (!(Number(body.apiWeekUsd) >= 0.1)) body.apiWeekUsd = saved.apiWeekUsd;
+      }
+      if (body.codexBilling !== 'api') {
+        if (!(Number(body.codexApiWindowUsd) >= 0.1)) body.codexApiWindowUsd = saved.codexApiWindowUsd;
+        if (!(Number(body.codexApiWeekUsd) >= 0.1)) body.codexApiWeekUsd = saved.codexApiWeekUsd;
       }
       const r = await api.put<{ settings: Settings; message: string | null }>('/settings', body);
       const next = r.settings ?? body;
@@ -282,17 +291,22 @@
       toast('error', 'Could not set PIN', (e as Error).message);
     }
   }
-  async function saveKey(value: string | null) {
+  async function saveKey(value: string | null, provider: Provider): Promise<boolean> {
     savingKey = true;
     try {
-      await api.put('/api-key', { key: value });
-      key = '';
-      toast('info', value ? 'API key saved' : 'API key removed', '');
+      await api.put('/api-key', { key: value, provider });
+      toast('info', `${PROVIDER_SHORT[provider]} API key ${value ? 'saved' : 'removed'}`, '');
+      return true;
     } catch (e) {
       toast('error', 'Could not save the key', (e as Error).message);
+      return false;
     } finally {
       savingKey = false;
     }
+  }
+  function askRemoveKey(provider: Provider) {
+    removeKeyFor = provider;
+    removeKeyOpen = true;
   }
   const given = (v: unknown) => v !== null && v !== undefined && v !== '';
   async function calibrate() {
@@ -315,7 +329,7 @@
   }
   async function removeKey() {
     removeKeyOpen = false;
-    await saveKey(null);
+    await saveKey(null, removeKeyFor);
   }
 
   // ---- clear data (Privacy & data) ----------------------------------------------------
@@ -366,7 +380,7 @@
   function status(p: Provider): { tone: Tone; text: string } {
     const u = usageOf(p);
     const err = app.state!.providerErrors[p];
-    if (u.source === 'api') return { tone: 'good', text: 'API key · spend counted by Clauto' };
+    if (u.source === 'api') return err ? { tone: 'off', text: 'API key · not set up' } : { tone: 'good', text: 'API key · spend counted by Clauto' };
     if (err && u.source === 'none') return { tone: 'off', text: 'Not set up' };
     if (err) return { tone: 'warning', text: `Last check failed · read ${ago(u.updatedAt, app.now)}` };
     if (u.source === 'server') return { tone: 'good', text: `Connected · usage read ${ago(u.updatedAt, app.now)}` };
@@ -405,7 +419,6 @@
   const codexOptions = $derived(modelOptions.codex?.models.length ? modelOptions.codex.models : [{ id: 'default', label: 'Default' }]);
   // The strongest model on Codex's ladder that a tag can name ("default" is the CLI's own choice, not a name).
   const namedCodex = $derived(s.codexLadder.findLast((r) => r.model !== 'default')?.model ?? null);
-  const keyHint = $derived(app.state!.apiKeyHint);
   const trusted = $derived(system?.trusted ?? true); // until /system answers, assume yes; the server has the last word (403)
 
   // ---- section nav: scrollspy + deep links ----------------------------------------
@@ -497,50 +510,23 @@
               {/if}
             </p>
             <div class="pc-row">
-              <span class="fl" id="billing-l">Billing</span>
+              <span class="fl">Billing</span>
               <Segmented options={[['subscription', 'Subscription'], ['api', 'API key']] as const} bind:value={s.billing} label="Claude billing" size="sm" />
             </div>
             {#if s.billing === 'api'}
               <div class="stack pc-api" transition:slide={{ duration: dur(220) }}>
-                <div>
-                  {#if system?.trusted}
-                    <Field
-                      label="API key"
-                      for="api-key"
-                      hint={keyHint === 'env'
-                        ? "Using ANTHROPIC_API_KEY from Clauto's environment. Enter a key to use another one."
-                        : keyHint
-                          ? `Saved key ending ${keyHint}. Stored only in clauto.db on this computer.`
-                          : "No key yet. Create one in the Anthropic Console. It's stored only in clauto.db on this computer."}
-                    >
-                      <form class="inline" onsubmit={(e) => { e.preventDefault(); if (key.trim()) void saveKey(key); }}>
-                        <input id="api-key" class="input input-mono grow" type="password" autocomplete="off" placeholder="sk-ant-…" bind:value={key} />
-                        <button class="btn btn-secondary" type="submit" disabled={!key.trim() || savingKey}>Save key</button>
-                        {#if keyHint && keyHint !== 'env'}<button class="btn btn-danger" type="button" onclick={() => (removeKeyOpen = true)} disabled={savingKey}>Remove</button>{/if}
-                      </form>
-                    </Field>
-                  {:else}
-                    <p class="fl">API key</p>
-                    <p class="note mt-1">The key can only be changed from this computer or your tailnet.</p>
-                  {/if}
-                </div>
-                <div>
-                  <div class="pair">
-                    <Field label="Per 5-hour window" for="usd-window" error={problemFor('usd-window')}>
-                      <div class="input-group">
-                        <span class="input-adorn" aria-hidden="true">$</span>
-                        <input id="usd-window" class="input tabular" type="number" inputmode="decimal" min="0.1" step="0.5" bind:value={s.apiWindowUsd} />
-                      </div>
-                    </Field>
-                    <Field label="Per week" for="usd-week" error={problemFor('usd-week')}>
-                      <div class="input-group">
-                        <span class="input-adorn" aria-hidden="true">$</span>
-                        <input id="usd-week" class="input tabular" type="number" inputmode="decimal" min="0.1" step="1" bind:value={s.apiWeekUsd} />
-                      </div>
-                    </Field>
-                  </div>
-                  <p class="note mt-3">These count as 100%. Autopilot's budget and weekly cap are shares of them. Costs are Claude Code's list-price figures for each run.</p>
-                </div>
+                <ApiBilling
+                  provider="claude"
+                  hint={app.state!.apiKeyHint}
+                  trusted={!!system?.trusted}
+                  saving={savingKey}
+                  bind:windowUsd={s.apiWindowUsd}
+                  bind:weekUsd={s.apiWeekUsd}
+                  windowError={problemFor('usd-window')}
+                  weekError={problemFor('usd-week')}
+                  onsave={(k) => saveKey(k, 'claude')}
+                  onremove={() => askRemoveKey('claude')}
+                />
               </div>
             {/if}
           </section>
@@ -552,9 +538,33 @@
               <span class="pc-status"><StatusDot tone={status('codex').tone} size="sm" /><span>{status('codex').text}</span></span>
             </div>
             <p class="note">
-              Install the current Codex CLI with <code>npm install -g @openai/codex</code>, then run <code>codex login</code> on this computer and sign in with ChatGPT. Clauto uses that login for Codex runs, and reads its quotas without spending any.
+              {#if s.codexBilling === 'api'}
+                Install the current Codex CLI with <code>npm install -g @openai/codex</code>. Runs go through Codex but bill an OpenAI API key per token instead of your ChatGPT plan, so the 5-hour and weekly limits become spending budgets you set. No <code>codex login</code> is needed.
+              {:else}
+                Install the current Codex CLI with <code>npm install -g @openai/codex</code>, then run <code>codex login</code> on this computer and sign in with ChatGPT. Clauto uses that login for Codex runs, and reads its quotas without spending any.
+              {/if}
             </p>
             {#if app.state?.providerErrors.codex}<p class="note warnline"><Icon name="alert" size={14} />{app.state.providerErrors.codex}</p>{/if}
+            <div class="pc-row">
+              <span class="fl">Billing</span>
+              <Segmented options={[['subscription', 'Subscription'], ['api', 'API key']] as const} bind:value={s.codexBilling} label="Codex billing" size="sm" />
+            </div>
+            {#if s.codexBilling === 'api'}
+              <div class="stack pc-api" transition:slide={{ duration: dur(220) }}>
+                <ApiBilling
+                  provider="codex"
+                  hint={app.state!.codexApiKeyHint}
+                  trusted={!!system?.trusted}
+                  saving={savingKey}
+                  bind:windowUsd={s.codexApiWindowUsd}
+                  bind:weekUsd={s.codexApiWeekUsd}
+                  windowError={problemFor('codex-usd-window')}
+                  weekError={problemFor('codex-usd-week')}
+                  onsave={(k) => saveKey(k, 'codex')}
+                  onremove={() => askRemoveKey('codex')}
+                />
+              </div>
+            {/if}
             <div class="btnrow">
               <button type="button" class="btn btn-secondary btn-sm" onclick={() => refreshUsage('codex')} disabled={pending.usage} aria-busy={pending.usage || undefined}>
                 {#if pending.usage}<Spinner size={16} />{:else}<Icon name="refresh" size={16} />{/if}Check Codex usage
@@ -638,7 +648,7 @@
           </div>
         {:else}
           <h3 class="sub">Codex ladder</h3>
-          <p class="note">The models are the ones Codex lists for your ChatGPT account; “Default” is whichever the Codex CLI runs when none is named. Clauto runs Codex at efforts up to xhigh, so Max on the dial runs as xhigh.
+          <p class="note">The models are the ones Codex lists for your account; “Default” is whichever the Codex CLI runs when none is named. Clauto runs Codex at efforts up to xhigh, so Max on the dial runs as xhigh.
             {#if namedCodex}A card can pick a model on this ladder with a tag like <code>#{namedCodex} high</code>.{:else}Add the models you want here, and a card can pick one with a tag like <code>#model-name high</code>.{/if}</p>
           {#if loadingModels.codex && !modelOptions.codex}
             <p class="note mt loadline" role="status"><Spinner size={14} />Asking Codex which models your account has…</p>
@@ -710,11 +720,18 @@
         {/if}
         <div class="zone">
           <h3 class="sub">Codex</h3>
-          <p class="status"><StatusDot tone={status('codex').tone} /> <span>{status('codex').text}</span></p>
-          <p class="note">Codex reports its window and weekly quotas through the official <code>codex app-server</code>, read every five minutes and after each run without spending any, so there's nothing to calibrate. Clauto learns what Codex's tokens cost in quota from your runs.</p>
-          <button type="button" class="btn btn-ghost btn-sm mt" onclick={() => refreshUsage('codex')} disabled={pending.usage} aria-busy={pending.usage || undefined}>
-            {#if pending.usage}<Spinner size={16} />{:else}<Icon name="refresh" size={16} />{/if}Check now
-          </button>
+          {#if usageOf('codex').source === 'api'}
+            <p class="note">With an API key Clauto adds up what each run's tokens cost at list prices, so there's nothing to calibrate.</p>
+            <p class="spend tabular">
+              <strong>${usageOf('codex').spentUsd?.window.toFixed(2) ?? '0.00'}</strong> this 5-hour window · <strong>${usageOf('codex').spentUsd?.week.toFixed(2) ?? '0.00'}</strong> this week
+            </p>
+          {:else}
+            <p class="status"><StatusDot tone={status('codex').tone} /> <span>{status('codex').text}</span></p>
+            <p class="note">Codex reports its window and weekly quotas through the official <code>codex app-server</code>, read every five minutes and after each run without spending any, so there's nothing to calibrate. Clauto learns what Codex's tokens cost in quota from your runs.</p>
+            <button type="button" class="btn btn-ghost btn-sm mt" onclick={() => refreshUsage('codex')} disabled={pending.usage} aria-busy={pending.usage || undefined}>
+              {#if pending.usage}<Spinner size={16} />{:else}<Icon name="refresh" size={16} />{/if}Check now
+            </button>
+          {/if}
         </div>
       </Section>
 
@@ -880,7 +897,7 @@
 
         <div class="zone">
           <h3 class="sub">Export</h3>
-          <p class="note">A JSON file with your settings, projects, runs, tasks and board history. Secrets (your PIN, API key and login tokens) are never in it. Run logs can be large and list the files and commands the AI used.</p>
+          <p class="note">A JSON file with your settings, projects, runs, tasks and board history. Secrets (your PIN, API keys and login tokens) are never in it. Run logs can be large and list the files and commands the AI used.</p>
           <div class="btnrow">
             <a class="btn btn-secondary" href="/api/export" download><Icon name="download" size={16} />Export data</a>
             <a class="btn btn-secondary" href="/api/export?logs=1" download><Icon name="download" size={16} />Export with run logs</a>
@@ -967,8 +984,8 @@
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={removeKeyOpen} title="Remove the saved API key?" description="Clauto deletes the key it stored in clauto.db on this computer." size="sm">
-  <p class="note">Runs can't bill this key any more, and you'll need to enter a key again to use API billing. The key itself stays valid in the Anthropic Console.</p>
+<Dialog bind:open={removeKeyOpen} title="Remove the saved {PROVIDER_SHORT[removeKeyFor]} API key?" description="Clauto deletes the key it stored in clauto.db on this computer." size="sm">
+  <p class="note">{PROVIDER_SHORT[removeKeyFor]} runs can't bill this key any more, and you'll need to enter a key again to use API billing. The key itself stays valid in {removeKeyFor === 'claude' ? 'the Anthropic Console' : 'your OpenAI account'}.</p>
   {#snippet footer()}
     <button class="btn btn-ghost" onclick={() => (removeKeyOpen = false)}>Cancel</button>
     <button class="btn btn-danger-solid" onclick={removeKey}>Remove key</button>
@@ -1048,9 +1065,6 @@
   .mt-1 {
     margin-top: 4px;
   }
-  .mt-3 {
-    margin-top: 12px;
-  }
   .stack {
     display: grid;
     gap: 16px;
@@ -1121,19 +1135,9 @@
     flex-wrap: wrap;
     gap: 8px;
   }
-  .inline .grow {
-    flex: 1 1 200px;
-    min-width: 0;
-  }
   .pin {
     width: 160px;
     max-width: 100%;
-  }
-  .pair {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-    gap: 12px 16px;
-    max-width: 420px;
   }
   /* Providers & billing: a card per provider, with how it stands. */
   .provider-select {

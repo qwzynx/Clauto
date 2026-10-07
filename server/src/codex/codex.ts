@@ -1,14 +1,20 @@
+import spawn from 'cross-spawn';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnJsonLines } from '../claude/spawn.ts';
+import { killTree } from '../platform.ts';
 import { emptyTokens, OUTAGE_RE, RATE_LIMIT_RE, type RunOptions, type RunResult } from '../claude/types.ts';
 
 export const codexBin = () => process.env.CLAUTO_CODEX_BIN ?? 'codex';
 
-/** Saved ChatGPT authentication only; inherited API keys must not change who pays. */
-export function codexEnv(): NodeJS.ProcessEnv {
+/**
+ * Inherited keys and tokens must not change who pays: without `apiKey` Codex runs on its saved ChatGPT login,
+ * with it on that API key alone (CODEX_API_KEY, which `codex exec` reads).
+ */
+export function codexEnv(apiKey?: string | null): NodeJS.ProcessEnv {
   const { OPENAI_API_KEY: _openai, CODEX_API_KEY: _codex, CODEX_ACCESS_TOKEN: _token, ...env } = process.env;
+  if (apiKey) env.CODEX_API_KEY = apiKey;
   return env;
 }
 
@@ -35,7 +41,7 @@ export function codexArgs(opts: RunOptions & { readOnly?: boolean; deniedPaths?:
   const args = ['exec'];
   if (opts.resumeId) args.push('resume');
   args.push('--json', '--skip-git-repo-check', '--ignore-user-config', '--ignore-rules', '--strict-config',
-    '-c', 'forced_login_method="chatgpt"', '-c', 'approval_policy="never"',
+    '-c', `forced_login_method=${opts.apiKey ? '"api"' : '"chatgpt"'}`, '-c', 'approval_policy="never"',
     '-c', 'default_permissions="clauto"', '-c', `permissions.clauto=${permissions}`,
     '-c', `model_reasoning_effort=${JSON.stringify(opts.effort === 'max' ? 'xhigh' : opts.effort)}`);
   if (opts.model && opts.model !== 'default') args.push('--model', opts.model);
@@ -54,7 +60,7 @@ export async function runCodex(opts: RunOptions & { readOnly?: boolean; deniedPa
     const schemaFile = temp ? join(temp, 'schema.json') : undefined;
     if (schemaFile) writeFileSync(schemaFile, JSON.stringify(strictSchema(opts.jsonSchema)));
     const out = await spawnJsonLines({
-      bin: codexBin(), args: codexArgs(opts, schemaFile), cwd: opts.cwd, env: codexEnv(), signal: opts.signal,
+      bin: codexBin(), args: codexArgs(opts, schemaFile), cwd: opts.cwd, env: codexEnv(opts.apiKey), signal: opts.signal,
       stdin: opts.prompt + (opts.append ? `\n\nClauto instructions:\n${opts.append}` : ''),
       onJson: (d: any) => {
         if (d.type === 'thread.started' && typeof d.thread_id === 'string') {
@@ -95,4 +101,23 @@ export async function runCodex(opts: RunOptions & { readOnly?: boolean; deniedPa
   } finally {
     if (temp) rmSync(temp, { recursive: true, force: true });
   }
+}
+
+/** Whether the Codex CLI is installed and answers (`codex --version`). Reads nothing from any account. */
+export function codexInstalled(timeoutMs = 10_000): Promise<boolean> {
+  return new Promise((resolve) => {
+    const child = spawn(codexBin(), ['--version'], { env: codexEnv(), stdio: 'ignore', windowsHide: true });
+    const timer = setTimeout(() => {
+      killTree(child);
+      resolve(false);
+    }, timeoutMs);
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve(false);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve(code === 0);
+    });
+  });
 }
