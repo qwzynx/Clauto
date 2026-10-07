@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 430" width="1200" height="430" role="img" aria-labelledby="t d">
+  <title id="t">Budgets and caps</title>
+  <desc id="d">Left: a 5-hour window gauge, 42% used, with autopilot's budget at 60%. The next card's estimated range fits, so it starts; a card that does not fit waits for the next window or lets a smaller card run ahead. Right: the weekly cap of 80% split into seven daily shares of about 11% each, starting at the weekly reset, with the remaining 20% left for you.</desc>
+  <defs>
+    <style>
+      .sans { font-family: Inter, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: "JetBrains Mono", SFMono-Regular, Consolas, "Liberation Mono", monospace; }
+      .ink1 { fill: #f2f1ec; } .ink2 { fill: #a9a8a2; } .ink3 { fill: #6f6e69; }
+    </style>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#161615"/><stop offset="1" stop-color="#0d0d0c"/></linearGradient>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.1" fill="#ffffff" fill-opacity="0.05"/></pattern>
+  </defs>
+
+  <rect width="1200" height="430" rx="22" fill="url(#bg)"/>
+  <rect width="1200" height="430" rx="22" fill="url(#dots)"/>
+  <rect x="0.5" y="0.5" width="1199" height="429" rx="21.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+
+  <!-- ===== LEFT: 5-hour window ===== -->
+  <g transform="translate(48 0)">
+    <text x="0" y="58" class="sans ink1" font-size="20" font-weight="700">5-hour window</text>
+    <text x="0" y="82" class="sans ink2" font-size="13.5">Budget per window: 60% (default)</text>
+
+    <!-- semicircle gauge, centre (230,300), r 150. angle maps 0%→180°, 100%→0° -->
+    <g transform="translate(230 300)" fill="none" stroke-linecap="round">
+      <path d="M -150 0 A 150 150 0 0 1 150 0" stroke="#ffffff" stroke-opacity="0.07" stroke-width="26"/>
+      <!-- used 0→42% : end angle 180-75.6=104.4° -->
+      <path d="M -150 0 A 150 150 0 0 1 -37.3 -145.3" stroke="#3987e5" stroke-width="26"/>
+      <!-- estimate 42→48% (p75 top of range) : 104.4° → 93.6° -->
+      <path d="M -37.3 -145.3 A 150 150 0 0 1 -9.4 -149.7" stroke="#7fb0ee" stroke-width="26" stroke-opacity="0.9" stroke-linecap="butt"/>
+      <!-- budget tick at 60% : 72° -->
+      <line x1="39.6" y1="-121.7" x2="53.2" y2="-163.6" stroke="#f2f1ec" stroke-width="3.5"/>
+    </g>
+    <g class="sans" text-anchor="middle">
+      <text x="230" y="270" class="ink1" font-size="44" font-weight="700">42%</text>
+      <text x="230" y="296" class="ink3" font-size="13">used · resets 16:40</text>
+      <text x="300" y="120" class="ink1" font-size="12.5" font-weight="600" text-anchor="start">budget 60%</text>
+      <text x="80" y="336" class="ink3" font-size="12">0%</text>
+      <text x="380" y="336" class="ink3" font-size="12">100%</text>
+    </g>
+
+    <!-- legend & rule -->
+    <g transform="translate(0 366)" class="sans" font-size="12.5">
+      <rect y="-10" width="12" height="12" rx="3" fill="#3987e5"/><text x="20" y="1" class="ink2">used</text>
+      <rect x="70" y="-10" width="12" height="12" rx="3" fill="#7fb0ee"/><text x="90" y="1" class="ink2">next card, top of its estimate</text>
+      <text x="0" y="30" class="ink2"><tspan class="ink1" font-weight="600">42% + 6% ≤ 60%</tspan>  → the card starts</text>
+      <text x="0" y="50" class="ink3">Doesn't fit? It waits for the next window, or a smaller card runs ahead.</text>
+    </g>
+  </g>
+
+  <line x1="560" y1="40" x2="560" y2="390" stroke="#ffffff" stroke-opacity="0.07"/>
+
+  <!-- ===== RIGHT: week ===== -->
+  <g transform="translate(600 0)">
+    <text x="0" y="58" class="sans ink1" font-size="20" font-weight="700">The week</text>
+    <text x="0" y="82" class="sans ink2" font-size="13.5">Weekly cap 80%, planned by day from the weekly reset (Thu 09:00)</text>
+
+    <!-- stacked bar of the week, 0-100% over 552px -->
+    <g transform="translate(0 120)">
+      <rect width="552" height="44" rx="10" fill="#ffffff" fill-opacity="0.05"/>
+      <!-- 7 segments of 11.43% = 63.1px each -->
+      <g stroke="#0d0d0c" stroke-width="2">
+        <rect x="0"     width="63.1" height="44" rx="0" fill="#eb6834"/>
+        <rect x="63.1"  width="63.1" height="44" fill="#eb6834"/>
+        <rect x="126.2" width="63.1" height="44" fill="#eb6834" fill-opacity="0.8"/>
+        <rect x="189.3" width="63.1" height="44" fill="#3987e5"/>
+        <rect x="252.4" width="63.1" height="44" fill="#ffffff" fill-opacity="0.14"/>
+        <rect x="315.5" width="63.1" height="44" fill="#ffffff" fill-opacity="0.11"/>
+        <rect x="378.6" width="63.1" height="44" fill="#ffffff" fill-opacity="0.08"/>
+      </g>
+      <rect x="0" width="12" height="44" fill="#eb6834"/>
+      <rect x="441.7" y="-8" width="3" height="60" rx="1.5" fill="#f2f1ec"/>
+      <g class="sans" font-size="11.5" text-anchor="middle">
+        <text x="31.5"  y="27" fill="#1a1a19" font-weight="700">Thu</text>
+        <text x="94.6"  y="27" fill="#1a1a19" font-weight="700">Fri</text>
+        <text x="157.7" y="27" fill="#1a1a19" font-weight="700">Sat</text>
+        <text x="220.8" y="27" fill="#ffffff" font-weight="700">Sun</text>
+        <text x="283.9" y="27" class="ink2">Mon</text>
+        <text x="347"   y="27" class="ink2">Tue</text>
+        <text x="410.1" y="27" class="ink2">Wed</text>
+        <text x="497"   y="27" class="ink3">yours</text>
+      </g>
+      <text x="443" y="74" text-anchor="middle" class="sans ink1" font-size="12.5" font-weight="600">cap 80%</text>
+      <text x="0" y="74" class="sans ink3" font-size="12">0%</text>
+      <text x="552" y="74" text-anchor="end" class="sans ink3" font-size="12">100%</text>
+    </g>
+
+    <g transform="translate(0 232)" class="sans" font-size="13">
+      <text x="0" y="0" class="ink2"><tspan class="ink1" font-weight="600">≈ 11.4% a day</tspan> when spread evenly · the days always add up to the cap</text>
+      <text x="0" y="26" class="ink2">Raise one day and the others shrink in proportion; move the cap and they all scale.</text>
+      <text x="0" y="52" class="ink2">A used-up day waits for the next day <tspan class="ink1">from the reset</tspan>, not for midnight.</text>
+      <g transform="translate(0 88)">
+        <rect width="552" height="46" rx="10" fill="#3987e5" fill-opacity="0.1" stroke="#3987e5" stroke-opacity="0.35"/>
+        <text x="16" y="28" class="mono" fill="#9cc2f2" font-size="12.5">On pace for ~58% by Thu 09:00 (cap 80%) · leaning up one step</text>
+      </g>
+    </g>
+  </g>
+</svg>
