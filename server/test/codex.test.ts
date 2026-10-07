@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runCodex, codexArgs, strictSchema } from '../src/codex/codex.ts';
 import { fetchCodexUsage, parseCodexRate } from '../src/codex/usage.ts';
+import { fetchCodexModels } from '../src/codex/models.ts';
 import { Db, DEFAULT_SETTINGS } from '../src/db.ts';
 import { codexUnits, UsageTracker } from '../src/usage/limits.ts';
 import { Estimator, features } from '../src/usage/estimator.ts';
@@ -78,6 +79,20 @@ test('usage RPC initializes then reads quotas without inference', async () => {
   assert.equal(rate?.weekPct, null);
   assert.equal(rate?.status, 'rejected');
   assert.equal(rate?.windowResetsAt, 100000);
+});
+
+test("Codex's models come from its own list: default first, named after the model it runs, hidden ones left out", async () => {
+  const r = await fetchCodexModels();
+  assert.equal(r.error, null);
+  assert.deepEqual(r.models.map((m) => [m.id, m.label]), [['default', 'Default (GPT-Fake-Large)'], ['gpt-fake-large', 'GPT-Fake-Large'], ['gpt-fake-mini', 'GPT-Fake-Mini']]);
+  assert.equal(r.models[1].description, 'For hard work.');
+  assert.equal(r.models[2].description, undefined);
+  const bin = process.env.CLAUTO_CODEX_BIN;
+  process.env.CLAUTO_CODEX_BIN = join(dir, 'missing-codex');
+  const missing = await fetchCodexModels();
+  process.env.CLAUTO_CODEX_BIN = bin;
+  assert.deepEqual(missing.models.map((m) => m.id), ['default']);
+  assert.match(missing.error ?? '', /not installed/);
 });
 
 test('provider data stays separate across SQLite reopen and default Claude behavior stays intact', () => {

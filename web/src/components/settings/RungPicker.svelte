@@ -1,22 +1,24 @@
 <script lang="ts">
-  import type { Effort, Rung } from '../../../../shared/types.ts';
+  import type { Effort, ModelOption, Rung } from '../../../../shared/types.ts';
   import Field from '../../ui/Field.svelte';
   import Segmented from '../Segmented.svelte';
+  import ModelSelect from './ModelSelect.svelte';
 
-  // One model and effort, e.g. what a provider fills a project's Icebox with: a model field with suggestions, then the effort.
+  // One model and effort, e.g. what a provider fills a project's Icebox with: the model from the provider's list, then the effort.
   let {
     rung = $bindable(),
     id,
-    models,
+    options,
     efforts,
     label,
-  }: { rung: Rung; id: string; models: string[]; efforts: readonly Effort[]; label: string } = $props();
+  }: { rung: Rung; id: string; options: ModelOption[]; efforts: readonly Effort[]; label: string } = $props();
+
+  const about = $derived(options.find((o) => o.id === rung.model)?.description);
 </script>
 
 <div class="rp">
-  <Field label="Model" for="{id}-model">
-    <input id="{id}-model" class="input input-mono" list="{id}-models" bind:value={rung.model} spellcheck="false" />
-    <datalist id="{id}-models">{#each models as m (m)}<option value={m}></option>{/each}</datalist>
+  <Field label="Model" for="{id}-model" hint={about}>
+    <ModelSelect bind:value={rung.model} {options} id="{id}-model" label="Model for {label}" />
   </Field>
   <div class="field-like">
     <span class="fl">Effort</span>
@@ -28,6 +30,10 @@
   .rp {
     display: grid;
     gap: 16px;
+  }
+  .rp :global(select.input),
+  .rp :global(.input-mono) {
+    max-width: 360px;
   }
   .field-like {
     display: grid;

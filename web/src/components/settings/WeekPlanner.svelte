@@ -1,15 +1,17 @@
 <script lang="ts">
-  import { EVEN_WEEK, WEEKDAYS } from '../../../../shared/limits.ts';
+  import { untrack } from 'svelte';
+  import { EVEN_WEEK, WEEKDAYS, setDayShare } from '../../../../shared/limits.ts';
   import { pct } from '../../lib/format.ts';
 
   // Seven draggable columns: each day's share (%) of the weekly cap. Pointer drag or keyboard per column.
+  // The shares always add up to 100: setting one day's spreads the difference over the others in proportion.
   let {
     days = $bindable(),
     cap,
     today,
     todayCap,
   }: {
-    /** Monday..Sunday, % of the cap each day may use. */
+    /** Monday..Sunday, % of the cap each day may use; adds up to 100. */
     days: number[];
     /** The weekly cap, % of the week. */
     cap: number;
@@ -18,10 +20,6 @@
     /** What today's limit works out to, % of the week. */
     todayCap: number;
   } = $props();
-
-  // The visual scale is fixed per mount so a drag never rescales under the pointer.
-  const top = Math.max(50, Math.ceil(Math.max(...days, 0) / 10) * 10);
-  const total = $derived(days.reduce((a, b) => a + b, 0));
 
   const hits: HTMLElement[] = [];
   let rect: DOMRect | null = null;
@@ -32,9 +30,24 @@
   let lastY = 0;
   const shown = $derived(dragging ?? focused ?? hover ?? today);
 
+  // The scale fits the tallest day, at least 50%. It holds still during a drag, so nothing rescales under the
+  // pointer: dragging above the top keeps raising the day, and the scale catches up on release.
+  const fit = (d: number[]) => Math.min(100, Math.max(50, Math.ceil(Math.max(...d, 0) / 10) * 10));
+  let top = $state(untrack(() => fit(days)));
+  $effect(() => {
+    const next = fit(days);
+    if (dragging === null) top = next;
+  });
+
+  // The other days scale from where they were when this day was taken hold of, so dragging up and back down, or
+  // pressing up then down, puts them back as they were instead of wearing them away to rounding. Days changed some
+  // other way since (Spread evenly, Discard) are taken hold of afresh.
+  let from: { i: number; days: number[]; set: number[] } | null = null;
   function set(i: number, n: number) {
-    const v = Math.max(0, Math.min(top, Math.round(n)));
-    if (v !== days[i]) days[i] = v;
+    if (from?.i !== i || from.set.some((v, j) => v !== days[j])) from = { i, days: [...days], set: [...days] };
+    const next = setDayShare(from.days, i, n);
+    from.set = next;
+    if (next.some((v, j) => v !== days[j])) days = next;
   }
   function fromY(i: number, y: number) {
     if (!rect) return;
@@ -44,6 +57,7 @@
     if (e.button !== 0) return;
     rect = hits[i].getBoundingClientRect();
     dragging = i;
+    from = null;
     hits[i].setPointerCapture(e.pointerId);
     hits[i].focus({ preventScroll: true });
     fromY(i, e.clientY);
@@ -70,14 +84,13 @@
     else if (k === 'PageUp') set(i, v + 10);
     else if (k === 'PageDown') set(i, v - 10);
     else if (k === 'Home') set(i, 0);
-    else if (k === 'End') set(i, top);
+    else if (k === 'End') set(i, 100);
     else return;
     e.preventDefault();
   }
   $effect(() => () => cancelAnimationFrame(frame));
 
   const weekShare = (i: number) => pct((days[i] * cap) / 100);
-  const off = $derived(total === 100 ? '' : total < 100 ? 'so the week ends below the cap' : 'so the cap is reached before Sunday');
 </script>
 
 <div class="wp">
@@ -92,7 +105,7 @@
           aria-orientation="vertical"
           aria-label={day}
           aria-valuemin={0}
-          aria-valuemax={top}
+          aria-valuemax={100}
           aria-valuenow={days[i]}
           aria-valuetext="{days[i]}% of the cap, {weekShare(i)} of the week{i === today ? ', today' : ''}"
           bind:this={hits[i]}
@@ -103,11 +116,14 @@
           onpointerenter={() => (hover = i)}
           onpointerleave={() => (hover = null)}
           onfocus={() => (focused = i)}
-          onblur={() => (focused = null)}
+          onblur={() => {
+            focused = null;
+            from = null;
+          }}
           onkeydown={(e) => key(e, i)}
         >
-          <div class="fill" style="transform: scaleY({days[i] / top})"></div>
-          <div class="clip"><div class="rail" style="transform: translateY({(1 - days[i] / top) * 100}%)"><span class="cap"></span></div></div>
+          <div class="fill" style="transform: scaleY({Math.min(1, days[i] / top)})"></div>
+          <div class="clip"><div class="rail" style="transform: translateY({Math.max(0, 1 - days[i] / top) * 100}%)"><span class="cap"></span></div></div>
         </div>
         <span class="dow" aria-hidden="true">{day.slice(0, 3)}</span>
         <span class="mark" aria-hidden="true">{i === today ? 'today' : ''}</span>
@@ -122,7 +138,7 @@
 
   <div class="foot">
     <p class="total">
-      <span class="tabular num" class:bad={total !== 100}>{total}%</span> of the cap{#if off}, {off}{/if}.
+      The days share the whole cap, so raising one lowers the others in proportion.
       Today up to <span class="tabular num">{todayCap}%</span> of the week.
     </p>
     <button type="button" class="btn btn-secondary btn-sm" onclick={() => (days = [...EVEN_WEEK])}>Spread evenly</button>
@@ -264,9 +280,6 @@
   .num {
     font-weight: 600;
     color: var(--ink-1);
-  }
-  .num.bad {
-    color: var(--warning-ink);
   }
   @media (min-width: 480px) {
     .cols {

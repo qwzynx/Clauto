@@ -28,7 +28,8 @@ import { Shipper } from './autopilot/ship.ts';
 import { Previewer } from './autopilot/preview.ts';
 import { ACTIVE_STATES, allowedToolsFor, DEFAULT_CLAUDE_TOOLS } from './autopilot/task.ts';
 import { branchNameProblem, branchNames, isRepo } from './autopilot/git.ts';
-import { MODELS } from './claude/claude.ts';
+import { MODELS, MODEL_OPTIONS } from './claude/claude.ts';
+import { fetchCodexModels } from './codex/models.ts';
 import { computeStats } from './stats.ts';
 import { apiKeyHint, setApiKey } from './billing.ts';
 import { setStartOnBoot, serviceInstalled, serviceInfo } from './service.ts';
@@ -42,6 +43,7 @@ import type {
   Forecast,
   Limits,
   ManualOverride,
+  ModelOptions,
   ModelShare,
   Project,
   ProjectConfig,
@@ -51,6 +53,7 @@ import type {
   Settings,
 } from '../../shared/types.ts';
 import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, CODEX_EFFORTS, EFFORTS } from '../../shared/types.ts';
+import { normalizeDays } from '../../shared/limits.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const USAGE_POLL_MS = 5 * 60_000;
@@ -382,6 +385,18 @@ export function createApp(opts: { db?: Db } = {}) {
   });
   app.get('/api/models', async (c) => {
     return c.json(c.req.query('provider') === 'codex' ? [...new Set(['default', ...settings().codexLadder.map((r) => r.model)])] : MODELS);
+  });
+  // Every model a provider offers, to choose from in Settings. Codex is asked for its list (a few seconds), at most
+  // every 10 minutes unless ?refresh=1; a failed read is tried again on the next request.
+  let codexModels: { at: number; list: Promise<ModelOptions> } | null = null;
+  app.get('/api/models/options', async (c) => {
+    if (c.req.query('provider') !== 'codex') return c.json({ models: MODEL_OPTIONS, error: null } satisfies ModelOptions);
+    if (!codexModels || c.req.query('refresh') === '1' || Date.now() - codexModels.at > 10 * 60_000) {
+      const entry = { at: Date.now(), list: fetchCodexModels() };
+      codexModels = entry;
+      void entry.list.then((r) => { if (r.error) entry.at = 0; });
+    }
+    return c.json(await codexModels.list);
   });
 
   // prompt mode
@@ -930,11 +945,12 @@ function parseSettings(body: unknown, prev: Settings): Settings {
     if (has(o, 'weeklyDays')) {
       const days = o.weeklyDays;
       if (!Array.isArray(days) || days.length !== 7) throw new BadRequest(`${at}weeklyDays must be 7 numbers, Monday to Sunday`);
-      into.weeklyDays = days.map((d) => {
+      // Shares of the cap: kept in proportion, as whole percentages that add up to 100.
+      into.weeklyDays = normalizeDays(days.map((d) => {
         const n = number(d, `${at}weeklyDays`);
         if (n < 0) throw new BadRequest(`${at}weeklyDays must not be negative`);
-        return clamp(Math.round(n), 0, 100);
-      });
+        return n;
+      }));
     }
   };
 

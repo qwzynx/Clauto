@@ -23,6 +23,18 @@ export interface Rung {
   effort: Effort;
 }
 
+/** A model a provider offers, to choose from a list: the name it runs by and how it reads. */
+export interface ModelOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+/** GET /api/models/options: a provider's models, and why its list couldn't be read (the list then holds what is known). */
+export interface ModelOptions {
+  models: ModelOption[];
+  error: string | null;
+}
+
 export interface ProjectConfig {
   provider: ProviderMode;
   /** In paired autopilot, this provider implements and the other reviews and fixes. */

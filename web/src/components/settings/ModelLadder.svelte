@@ -3,22 +3,23 @@
   import { fly } from 'svelte/transition';
   import { flip } from 'svelte/animate';
   import { cubicOut } from 'svelte/easing';
-  import { EFFORTS, type Effort, type Rung } from '../../../../shared/types.ts';
+  import { EFFORTS, type Effort, type ModelOption, type Rung } from '../../../../shared/types.ts';
   import Icon from '../Icon.svelte';
+  import ModelSelect from './ModelSelect.svelte';
   import { tooltip } from '../../lib/tooltip.ts';
   import { dur, fadeDur } from '../../lib/motion.svelte.ts';
 
-  // The models the dial chooses from, cheapest first. Rows: model (with suggestions), effort, move, remove.
-  // `efforts` are the ones the provider has (Codex has no "max"); `id` keeps two ladders' suggestion lists apart.
+  // The models the dial chooses from, cheapest first. Rows: model (from the provider's list), effort, move, remove.
+  // `efforts` are the ones Clauto runs the provider at (Codex up to xhigh).
   let {
     ladder = $bindable(),
-    models = [],
+    options = [],
     efforts = EFFORTS,
-    id = 'ladder',
     name = '',
-  }: { ladder: Rung[]; models?: string[]; efforts?: readonly Effort[]; id?: string; name?: string } = $props();
+  }: { ladder: Rung[]; options?: ModelOption[]; efforts?: readonly Effort[]; name?: string } = $props();
 
-  const suggestions = $derived([...new Set([...ladder.map((r) => r.model), ...models])]);
+  // The provider's models, then any other name a step already uses, so it can be picked on the other steps too.
+  const choices = $derived([...options, ...[...new Set(ladder.map((r) => r.model))].filter((m) => m && !options.some((o) => o.id === m)).map((m) => ({ id: m, label: m }))]);
 
   // Rungs slide into their new places when moved and grow in or out when added or removed. When the whole list is
   // swapped at once (Discard puts back the saved one), nothing should animate: `still` holds the transitions at 0.
@@ -43,7 +44,7 @@
     {#each ladder as r, i (r)}
       <li class="rung" animate:flip={{ duration: dur(220) }} in:fly={{ y: -8, duration: still ? 0 : dur(200), easing: cubicOut, opacity: 0 }} out:fly={{ y: -8, ...fx(), opacity: 0 }}>
         <span class="n tabular" aria-hidden="true">{i + 1}</span>
-        <input class="input input-mono model" list="{id}-models" bind:value={r.model} aria-label={`${name ? `${name} model` : 'Model'} for step ${i + 1}`} spellcheck="false" />
+        <span class="model"><ModelSelect bind:value={r.model} options={choices} label={`${name ? `${name} model` : 'Model'} for step ${i + 1}`} /></span>
         <select class="input effort" bind:value={r.effort} aria-label={`${name ? `${name} effort` : 'Effort'} for step ${i + 1}`}>
           {#each efforts as e}<option value={e}>{e}</option>{/each}
         </select>
@@ -55,7 +56,6 @@
       </li>
     {/each}
   </ol>
-  <datalist id="{id}-models">{#each suggestions as m}<option value={m}></option>{/each}</datalist>
   <button type="button" class="btn btn-ghost btn-sm add" onclick={() => void act(() => ladder.push({ ...(ladder.at(-1) as Rung) }))}><Icon name="plus" size={16} />Add step</button>
 </div>
 
@@ -91,14 +91,17 @@
   }
   .model {
     grid-area: model;
+    display: grid;
     min-width: 0;
+  }
+  .model :global(.input),
+  .effort {
     background: var(--surface-1);
   }
   .effort {
     grid-area: effort;
     width: 100%;
     max-width: 140px;
-    background: var(--surface-1);
   }
   .acts {
     grid-area: acts;

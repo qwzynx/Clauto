@@ -1,4 +1,5 @@
 import type { RunOptions, RunResult, RateInfo } from './types.ts';
+import type { ModelOption } from '../../../shared/types.ts';
 import { emptyTokens, RATE_LIMIT_RE, OUTAGE_RE } from './types.ts';
 import { spawnJsonLines } from './spawn.ts';
 
@@ -20,6 +21,8 @@ export function parseClaudeRate(info: Record<string, any>): RateInfo {
 }
 
 export const MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
+/** The CLI's model aliases, to choose from a list: each runs the latest model of its family. */
+export const MODEL_OPTIONS: ModelOption[] = MODELS.map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1), description: `The latest ${id[0].toUpperCase() + id.slice(1)} model` }));
 
 export async function runClaude(opts: RunOptions): Promise<RunResult> {
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--model', opts.model, '--effort', opts.effort];

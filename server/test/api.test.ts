@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { hostname, networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { ModelOptions, Settings } from '../../shared/types.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'clauto-api-'));
 process.env.CLAUTO_DATA_DIR = join(root, 'data');
@@ -361,6 +362,31 @@ test("settings: Codex's one model from before it had a ladder becomes its ladder
   // Until Codex is limited on its own, its limits start as the shared ones.
   assert.equal(s.perProviderLimits, false);
   assert.equal(s.codexLimits.windowBudgetPct, 40);
+});
+
+test("settings: the days' shares of the weekly cap always add up to 100, in the proportions given", async () => {
+  const inst = fixture();
+  const res = await put(inst, { weeklyDays: [20, 20, 20, 20, 20, 20, 20], codexLimits: { weeklyDays: [0, 0, 0, 0, 0, 30, 10] } });
+  assert.equal(res.status, 200);
+  const { settings } = (await res.json()) as { settings: Settings };
+  assert.deepEqual(settings.weeklyDays, [14, 14, 14, 14, 14, 15, 15]);
+  assert.deepEqual(settings.codexLimits.weeklyDays, [0, 0, 0, 0, 0, 75, 25]);
+  // Nothing at all is spread evenly.
+  assert.deepEqual(((await (await put(inst, { weeklyDays: [0, 0, 0, 0, 0, 0, 0] })).json()) as { settings: Settings }).settings.weeklyDays, [14, 14, 14, 14, 14, 15, 15]);
+  // Shares saved before they had to add up to 100 keep their proportions.
+  inst.db.setMeta('settings', { weeklyDays: [10, 10, 15, 15, 15, 20, 15], codexLimits: { weeklyDays: [60, 60, 0, 0, 0, 0, 0] } });
+  assert.deepEqual(inst.db.getSettings().weeklyDays, [10, 10, 15, 15, 15, 20, 15]);
+  assert.deepEqual(inst.db.getSettings().codexLimits.weeklyDays, [50, 50, 0, 0, 0, 0, 0]);
+  inst.db.setMeta('settings', { weeklyDays: [10, 10, 10] });
+  assert.deepEqual(inst.db.getSettings().weeklyDays, [14, 14, 14, 14, 14, 15, 15]);
+});
+
+test("models to choose from: Claude's aliases, each with a name to read", async () => {
+  const inst = fixture();
+  const r = (await (await call(inst, '/api/models/options?provider=claude')).json()) as ModelOptions;
+  assert.equal(r.error, null);
+  assert.deepEqual(r.models.map((m) => m.id), ['haiku', 'sonnet', 'opus', 'fable']);
+  assert.equal(r.models[1].label, 'Sonnet');
 });
 
 test('settings: lifting a reached weekly cap and switching billing still have their side effects', async () => {

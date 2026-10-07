@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { slide } from 'svelte/transition';
-  import { CODEX_EFFORTS, EFFORTS, PROVIDERS, PROVIDER_NAMES, PROVIDER_SHORT, type Provider, type Settings } from '../../../shared/types.ts';
+  import { CODEX_EFFORTS, EFFORTS, PROVIDERS, PROVIDER_NAMES, PROVIDER_SHORT, type ModelOption, type ModelOptions, type Provider, type Rung, type Settings } from '../../../shared/types.ts';
   import { api, ApiError } from '../lib/api.ts';
   import { ago, plural } from '../lib/format.ts';
   import { app, pending, toast } from '../lib/store.svelte.ts';
@@ -100,7 +100,8 @@
     port: number;
     trusted: boolean;
   } | null>(null);
-  let models = $state<string[]>([]);
+  // Each provider's models, as /models/options lists them; null until it has answered.
+  let modelOptions = $state<Record<Provider, ModelOptions | null>>({ claude: null, codex: null });
   let pin = $state('');
   let pinDialog = $state(false);
   let key = $state('');
@@ -119,11 +120,10 @@
   // Why the server refused the last save (400): shown in the SaveBar until the form changes.
   let saveError = $state('');
 
-  // What /system and /models answered; a failure is shown (with Retry) where the missing data would leave a blank.
+  // What /system and /models/options answered; a failure is shown (with Retry) where the missing data would leave a blank.
   let systemError = $state('');
-  let modelsError = $state('');
   let loadingSystem = $state(false);
-  let loadingModels = $state(false);
+  let loadingModels = $state<Record<Provider, boolean>>({ claude: false, codex: false });
   async function loadSystem() {
     loadingSystem = true;
     try {
@@ -135,20 +135,20 @@
       loadingSystem = false;
     }
   }
-  async function loadModels() {
-    loadingModels = true;
+  /** A provider's models. Codex is asked for its list, which takes a few seconds; `fresh` asks it again now. */
+  async function loadModels(p: Provider, fresh = false) {
+    loadingModels[p] = true;
     try {
-      models = await api.get<string[]>('/models');
-      modelsError = '';
+      modelOptions[p] = await api.get<ModelOptions>(`/models/options?provider=${p}${fresh ? '&refresh=1' : ''}`);
     } catch (e) {
-      modelsError = e instanceof Error ? e.message : 'Request failed';
+      modelOptions[p] = { models: modelOptions[p]?.models ?? [], error: e instanceof Error ? e.message : 'Request failed' };
     } finally {
-      loadingModels = false;
+      loadingModels[p] = false;
     }
   }
   onMount(() => {
     void loadSystem();
-    void loadModels();
+    for (const p of PROVIDERS) void loadModels(p);
   });
 
   // ---- dirty tracking: the form vs the settings the server has ------------------
@@ -396,8 +396,13 @@
     s.codexLimits = { windowBudgetPct: from.windowBudgetPct, weeklyCapPct: from.weeklyCapPct, weeklyRamp: from.weeklyRamp, weeklyDays: [...from.weeklyDays] };
     s.perProviderLimits = on;
   }
-  const claudeModels = $derived([...new Set([...s.ladder.map((r) => r.model), ...models])]);
-  const codexModels = $derived([...new Set(['default', ...s.codexLadder.map((r) => r.model), s.codexIdeas.model])]);
+  /** A provider's models, then any other name its ladder already uses, to choose its Icebox model from. */
+  const withLadder = (options: ModelOption[], ladder: Rung[]): ModelOption[] => [
+    ...options,
+    ...[...new Set(ladder.map((r) => r.model))].filter((m) => !options.some((o) => o.id === m)).map((m) => ({ id: m, label: m })),
+  ];
+  const claudeOptions = $derived(modelOptions.claude?.models ?? []);
+  const codexOptions = $derived(modelOptions.codex?.models.length ? modelOptions.codex.models : [{ id: 'default', label: 'Default' }]);
   // The strongest model on Codex's ladder that a tag can name ("default" is the CLI's own choice, not a name).
   const namedCodex = $derived(s.codexLadder.findLast((r) => r.model !== 'default')?.model ?? null);
   const keyHint = $derived(app.state!.apiKeyHint);
@@ -619,27 +624,35 @@
         {#if modelTab === 'claude'}
           <h3 class="sub">Claude ladder</h3>
           <p class="note">Low picks from the start, Max from the end, and how big the prompt or card looks moves the pick within that band. A card can name any Claude model with a tag like <code>#opus max</code>.</p>
-          {#if modelsError}
+          {#if modelOptions.claude?.error}
             <p class="note warnline mt" role="status">
-              <Icon name="alert" size={14} />Couldn't load the list of models ({modelsError}). You can still type any model name.
-              <button type="button" class="btn btn-ghost btn-sm" onclick={loadModels} disabled={loadingModels} aria-busy={loadingModels || undefined}>Retry</button>
+              <Icon name="alert" size={14} />Couldn't load the list of models ({modelOptions.claude.error}). Choose “Other model…” to type a name.
+              <button type="button" class="btn btn-ghost btn-sm" onclick={() => loadModels('claude')} disabled={loadingModels.claude} aria-busy={loadingModels.claude || undefined}>Retry</button>
             </p>
           {/if}
-          <div class="mt"><ModelLadder bind:ladder={s.ladder} models={claudeModels} efforts={EFFORTS} id="claude-ladder" name="Claude" /></div>
+          <div class="mt"><ModelLadder bind:ladder={s.ladder} options={claudeOptions} efforts={EFFORTS} name="Claude" /></div>
           <div class="zone">
             <h3 class="sub">Icebox ideas on Claude</h3>
             <p class="note">Before a card starts, autopilot tops each project's Icebox up to 5 ideas of its own, on the account the card runs on. On Claude these runs always use this model and effort.</p>
-            <div class="mt"><RungPicker bind:rung={s.ideas} id="idea-claude" models={[...new Set([s.ideas.model, ...claudeModels])]} efforts={EFFORTS} label="Icebox ideas on Claude" /></div>
+            <div class="mt"><RungPicker bind:rung={s.ideas} id="idea-claude" options={withLadder(claudeOptions, s.ladder)} efforts={EFFORTS} label="Icebox ideas on Claude" /></div>
           </div>
         {:else}
           <h3 class="sub">Codex ladder</h3>
-          <p class="note">“default” is the Codex CLI's own default model; enter any model your ChatGPT account offers. Codex has no “max” effort, so xhigh is its strongest.
+          <p class="note">The models are the ones Codex lists for your ChatGPT account; “Default” is whichever the Codex CLI runs when none is named. Clauto runs Codex at efforts up to xhigh, so Max on the dial runs as xhigh.
             {#if namedCodex}A card can pick a model on this ladder with a tag like <code>#{namedCodex} high</code>.{:else}Add the models you want here, and a card can pick one with a tag like <code>#model-name high</code>.{/if}</p>
-          <div class="mt"><ModelLadder bind:ladder={s.codexLadder} models={codexModels} efforts={CODEX_EFFORTS} id="codex-ladder" name="Codex" /></div>
+          {#if loadingModels.codex && !modelOptions.codex}
+            <p class="note mt loadline" role="status"><Spinner size={14} />Asking Codex which models your account has…</p>
+          {:else if modelOptions.codex?.error}
+            <p class="note warnline mt" role="status">
+              <Icon name="alert" size={14} />Couldn't read Codex's models: {modelOptions.codex.error} Choose “Other model…” to type a name.
+              <button type="button" class="btn btn-ghost btn-sm" onclick={() => loadModels('codex', true)} disabled={loadingModels.codex} aria-busy={loadingModels.codex || undefined}>Retry</button>
+            </p>
+          {/if}
+          <div class="mt"><ModelLadder bind:ladder={s.codexLadder} options={codexOptions} efforts={CODEX_EFFORTS} name="Codex" /></div>
           <div class="zone">
             <h3 class="sub">Icebox ideas on Codex</h3>
             <p class="note">When the card about to start runs on Codex, its project's Icebox ideas come from this model and effort.</p>
-            <div class="mt"><RungPicker bind:rung={s.codexIdeas} id="idea-codex" models={codexModels} efforts={CODEX_EFFORTS} label="Icebox ideas on Codex" /></div>
+            <div class="mt"><RungPicker bind:rung={s.codexIdeas} id="idea-codex" options={withLadder(codexOptions, s.codexLadder)} efforts={CODEX_EFFORTS} label="Icebox ideas on Codex" /></div>
           </div>
         {/if}
         <div class="zone">
@@ -1088,6 +1101,12 @@
     padding-block: 5px;
     white-space: normal;
     text-align: center;
+  }
+  .loadline {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
   }
   .warnline {
     display: flex;

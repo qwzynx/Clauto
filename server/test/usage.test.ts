@@ -15,7 +15,7 @@ import { LocalSpend, messageUnits } from '../src/usage/spend.ts';
 import { Calibrator } from '../src/usage/calibrate.ts';
 import { AUTOPILOT_EFFORTS, type AutopilotEffort, type CardView, type Effort, type Project, type Rung, type Settings } from '../../shared/types.ts';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
-import { weekCapToday } from '../../shared/limits.ts';
+import { apportion, setDayShare, weekCapToday } from '../../shared/limits.ts';
 import { parseUsage } from '../src/claude/usage-api.ts';
 import type { RateInfo } from '../src/claude/types.ts';
 
@@ -455,6 +455,28 @@ test('active hours wrap past midnight', () => {
   assert.equal(inActiveHours(ah, at(12)), false);
   assert.equal(inActiveHours({ ...ah, enabled: false }, at(12)), true);
   assert.equal(new Date(nextActiveStart(ah, at(12))).getHours(), 23);
+});
+
+test("setting one day's share of the cap moves the others in proportion, so the week still adds up to 100", () => {
+  const week = [10, 10, 15, 15, 15, 20, 15];
+  const sum = (d: number[]) => d.reduce((a, b) => a + b, 0);
+  // Monday to 30: the 90 the others had becomes 70, each keeping its part of it.
+  const up = setDayShare(week, 0, 30);
+  assert.deepEqual(up, [30, 8, 11, 12, 12, 15, 12]);
+  assert.equal(sum(up), 100);
+  // A day with no share keeps none.
+  assert.deepEqual(setDayShare([0, 0, 0, 0, 0, 50, 50], 5, 80), [0, 0, 0, 0, 0, 80, 20]);
+  // All of it on one day, then back: with nothing left between them, the others split it evenly.
+  assert.deepEqual(setDayShare(week, 2, 100), [0, 0, 100, 0, 0, 0, 0]);
+  assert.deepEqual(setDayShare([0, 0, 100, 0, 0, 0, 0], 2, 40), [10, 10, 40, 10, 10, 10, 10]);
+  // Clamped to whole percentages from 0 to 100.
+  assert.deepEqual(setDayShare(week, 6, 140), [0, 0, 0, 0, 0, 0, 100]);
+  assert.equal(sum(setDayShare(week, 3, -5)), 100);
+  assert.equal(setDayShare(week, 3, 22.6)[3], 23);
+  // Whole numbers that add up exactly, with ties going to the later days.
+  assert.deepEqual(apportion([1, 1, 1, 1, 1, 1, 1], 100), [14, 14, 14, 14, 14, 15, 15]);
+  assert.deepEqual(apportion([0, 0, 0], 10), [3, 3, 4]);
+  assert.deepEqual(apportion([5, 0, 5], 0), [0, 0, 0]);
 });
 
 test("planned by day, the weekly cap allows each day's share plus what earlier days left", () => {

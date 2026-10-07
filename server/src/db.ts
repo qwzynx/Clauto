@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Project, ProjectConfig, Settings } from '../../shared/types.ts';
-import { EVEN_WEEK } from '../../shared/limits.ts';
+import { EVEN_WEEK, normalizeDays } from '../../shared/limits.ts';
 import { codexLadderOf } from './providers.ts';
 
 /** ~/.local/share/clauto on Linux, ~/Library/Application Support/Clauto on macOS, %LOCALAPPDATA%\Clauto on Windows. */
@@ -234,6 +234,10 @@ export class Db {
   getSettings(): Settings {
     // Before Codex had a ladder, one model ran at each of its efforts.
     const { codexModel, ...stored } = this.getMeta<Partial<Settings> & { codexModel?: string }>('settings', {});
+    // Days' shares saved before they had to add up to 100 keep their proportions.
+    for (const l of [stored, stored.codexLimits]) {
+      if (l?.weeklyDays) l.weeklyDays = l.weeklyDays.length === 7 ? normalizeDays(l.weeklyDays) : [...EVEN_WEEK];
+    }
     return {
       ...DEFAULT_SETTINGS,
       ...stored,

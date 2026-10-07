@@ -14,6 +14,11 @@ if (args[0] === 'app-server') {
   createInterface({ input: process.stdin }).on('line', (line) => {
     const d = JSON.parse(line);
     if (d.method === 'initialize') out({ id: d.id, result: {} });
+    if (d.method === 'model/list') out({ id: d.id, result: { data: [
+      { id: 'gpt-fake-large', model: 'gpt-fake-large', displayName: 'GPT-Fake-Large', description: 'For hard work.', hidden: false, isDefault: true },
+      { id: 'gpt-fake-mini', model: 'gpt-fake-mini', displayName: 'GPT-Fake-Mini', description: '', hidden: false, isDefault: false },
+      { id: 'gpt-fake-internal', model: 'gpt-fake-internal', displayName: 'Internal', hidden: true, isDefault: false },
+    ], nextCursor: null } });
     if (d.method === 'account/rateLimits/read') out({ id: d.id, result: { rateLimits: { primary: { usedPercent: used(), windowDurationMins: 300, resetsAt: counter ? reset : Math.floor(Date.now() / 1000) + 7200 }, secondary: { usedPercent: counter ? used() / 4 : 8, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 86400 } } } });
   });
 } else {

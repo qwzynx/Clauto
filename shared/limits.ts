@@ -4,6 +4,41 @@ export const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday',
 /** Each day's share (%) of the weekly cap when it's spread evenly; adds up to 100. */
 export const EVEN_WEEK = [14, 14, 14, 14, 14, 15, 15];
 
+/**
+ * Whole numbers that add up to exactly `total`, in proportion to `weights` (largest remainder, a tie going to the
+ * later day so an even week puts its extra on the weekend, as EVEN_WEEK does). A zero weight gets nothing; with no
+ * weight at all, `total` is spread evenly.
+ */
+export function apportion(weights: readonly number[], total: number): number[] {
+  const sum = weights.reduce((a, b) => a + Math.max(0, b), 0);
+  const w = sum > 0 ? weights.map((x) => Math.max(0, x)) : weights.map(() => 1);
+  const exact = w.map((x) => (x * total) / (sum > 0 ? sum : w.length));
+  const out = exact.map(Math.floor);
+  let left = total - out.reduce((a, b) => a + b, 0);
+  const order = exact.map((x, i) => ({ i, r: x - Math.floor(x) })).filter(({ i }) => w[i] > 0).sort((a, b) => b.r - a.r || b.i - a.i);
+  for (const { i } of order) {
+    if (left <= 0) break;
+    out[i]++;
+    left--;
+  }
+  return out;
+}
+
+/** The days' shares of the weekly cap as they must be: whole percentages that add up to 100. */
+export const normalizeDays = (days: readonly number[]): number[] => apportion(days, 100);
+
+/**
+ * Day `i` takes `share` (%) of the weekly cap and the other days split what is left in the proportions they have in
+ * `from`, so the week still adds up to 100. Other days that have nothing between them split it evenly.
+ */
+export function setDayShare(from: readonly number[], i: number, share: number): number[] {
+  const v = Math.max(0, Math.min(100, Math.round(share)));
+  const rest = from.map((d, j) => (j === i ? 0 : d));
+  const out = apportion(rest.some((d) => d > 0) ? rest : from.map((_, j) => (j === i ? 0 : 1)), 100 - v);
+  out[i] = v;
+  return out;
+}
+
 /** The fields of Limits, for copying one set to another. */
 export const LIMIT_KEYS = ['windowBudgetPct', 'weeklyCapPct', 'weeklyRamp', 'weeklyDays'] as const satisfies readonly (keyof Limits)[];
 
