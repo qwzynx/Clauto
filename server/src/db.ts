@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Project, ProjectConfig, Settings } from '../../shared/types.ts';
-import { EVEN_WEEK, normalizeDays } from '../../shared/limits.ts';
+import { evenWeek, planDays } from '../../shared/limits.ts';
 import { codexLadderOf } from './providers.ts';
 
 /** ~/.local/share/clauto on Linux, ~/Library/Application Support/Clauto on macOS, %LOCALAPPDATA%\Clauto on Windows. */
@@ -107,9 +107,9 @@ export const DEFAULT_SETTINGS: Settings = {
   windowBudgetPct: 60,
   weeklyCapPct: 80,
   weeklyRamp: false,
-  weeklyDays: [...EVEN_WEEK],
+  weeklyDays: evenWeek(80),
   perProviderLimits: false,
-  codexLimits: { windowBudgetPct: 60, weeklyCapPct: 80, weeklyRamp: false, weeklyDays: [...EVEN_WEEK] },
+  codexLimits: { windowBudgetPct: 60, weeklyCapPct: 80, weeklyRamp: false, weeklyDays: evenWeek(80) },
   resumeOnWeeklyReset: false,
   activeHours: { enabled: false, start: '23:00', end: '07:00' },
   notifications: { desktop: true, blocked: true, testing: true, done: false, limits: true, errors: true },
@@ -234,11 +234,7 @@ export class Db {
   getSettings(): Settings {
     // Before Codex had a ladder, one model ran at each of its efforts.
     const { codexModel, ...stored } = this.getMeta<Partial<Settings> & { codexModel?: string }>('settings', {});
-    // Days' shares saved before they had to add up to 100 keep their proportions.
-    for (const l of [stored, stored.codexLimits]) {
-      if (l?.weeklyDays) l.weeklyDays = l.weeklyDays.length === 7 ? normalizeDays(l.weeklyDays) : [...EVEN_WEEK];
-    }
-    return {
+    const out: Settings = {
       ...DEFAULT_SETTINGS,
       ...stored,
       activeHours: { ...DEFAULT_SETTINGS.activeHours, ...stored.activeHours },
@@ -250,6 +246,9 @@ export class Db {
       // Until Codex is limited on its own, its limits start as copies of the shared ones.
       codexLimits: { ...DEFAULT_SETTINGS.codexLimits, ...(stored.perProviderLimits ? {} : pickLimits(stored)), ...stored.codexLimits },
     };
+    // The days add up to the weekly cap. Days saved as shares of the cap (adding up to 100) keep their proportions.
+    for (const l of [out, out.codexLimits]) l.weeklyDays = planDays(Array.isArray(l.weeklyDays) ? l.weeklyDays : [], l.weeklyCapPct);
+    return out;
   }
 
   saveSettings(s: Settings) {

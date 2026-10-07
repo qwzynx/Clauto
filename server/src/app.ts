@@ -53,7 +53,7 @@ import type {
   Settings,
 } from '../../shared/types.ts';
 import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, CODEX_EFFORTS, EFFORTS } from '../../shared/types.ts';
-import { normalizeDays } from '../../shared/limits.ts';
+import { planDays } from '../../shared/limits.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const USAGE_POLL_MS = 5 * 60_000;
@@ -940,18 +940,19 @@ function parseSettings(body: unknown, prev: Settings): Settings {
   };
   const limits = (o: Record<string, unknown>, into: Limits, at: string) => {
     if (has(o, 'windowBudgetPct')) into.windowBudgetPct = clamp(number(o.windowBudgetPct, `${at}windowBudgetPct`), 1, 100);
-    if (has(o, 'weeklyCapPct')) into.weeklyCapPct = clamp(number(o.weeklyCapPct, `${at}weeklyCapPct`), 1, 100);
+    if (has(o, 'weeklyCapPct')) into.weeklyCapPct = clamp(Math.round(number(o.weeklyCapPct, `${at}weeklyCapPct`)), 1, 100);
     if (has(o, 'weeklyRamp')) into.weeklyRamp = boolField(o.weeklyRamp, into.weeklyRamp);
     if (has(o, 'weeklyDays')) {
       const days = o.weeklyDays;
       if (!Array.isArray(days) || days.length !== 7) throw new BadRequest(`${at}weeklyDays must be 7 numbers, Monday to Sunday`);
-      // Shares of the cap: kept in proportion, as whole percentages that add up to 100.
-      into.weeklyDays = normalizeDays(days.map((d) => {
+      into.weeklyDays = days.map((d) => {
         const n = number(d, `${at}weeklyDays`);
         if (n < 0) throw new BadRequest(`${at}weeklyDays must not be negative`);
         return n;
-      }));
+      });
     }
+    // The days are whole percentages of the week adding up to the cap, in the proportions given: a new cap takes them with it.
+    into.weeklyDays = planDays(into.weeklyDays, into.weeklyCapPct);
   };
 
   limits(b, next, '');

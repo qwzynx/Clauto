@@ -89,9 +89,9 @@ export interface Limits {
   windowBudgetPct: number;
   /** Autopilot stops completely once weekly usage reaches this %. */
   weeklyCapPct: number;
-  /** Plan the weekly cap by day, with the shares in weeklyDays (see weekCapToday). */
+  /** Plan the weekly cap by day, with the days in weeklyDays (see weekCapToday). */
   weeklyRamp: boolean;
-  /** Monday to Sunday: the % of the weekly cap each day may spend. Unused shares carry over to later days. */
+  /** Monday to Sunday: the % of the week each day may use, adding up to weeklyCapPct. What a day leaves carries over to later days. */
   weeklyDays: number[];
 }
 

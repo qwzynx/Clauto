@@ -1,7 +1,8 @@
 <script lang="ts" generics="L extends Limits">
+  import { untrack } from 'svelte';
   import { slide } from 'svelte/transition';
   import type { Limits } from '../../../../shared/types.ts';
-  import { planWeekday, weekCapToday } from '../../../../shared/limits.ts';
+  import { planDays, planWeekday, weekCapToday } from '../../../../shared/limits.ts';
   import { app } from '../../lib/store.svelte.ts';
   import { dur } from '../../lib/motion.svelte.ts';
   import Toggle from '../Toggle.svelte';
@@ -28,6 +29,24 @@
 
   const today = $derived(planWeekday(new Date(app.now), weekReset));
   const todayCap = $derived(weekCapToday(limits, new Date(app.now), weekReset));
+
+  // The days add up to the weekly cap, so moving the cap scales them. They scale from the plan as it was last set
+  // (by day, or as loaded), not from the last scaling, so a cap moved down and back gives the same plan back.
+  const same = (a: number[], b: number[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+  let shape: number[] = [];
+  let scaled: number[] | null = null;
+  $effect(() => {
+    const cap = Math.round(limits.weeklyCapPct);
+    const days = [...limits.weeklyDays];
+    untrack(() => {
+      if (days.reduce((a, b) => a + b, 0) === cap) {
+        if (!scaled || !same(days, scaled)) shape = days;
+        return;
+      }
+      scaled = planDays(shape.length ? shape : days, cap);
+      if (!same(scaled, days)) limits.weeklyDays = scaled;
+    });
+  });
 </script>
 
 <LimitRow
@@ -52,7 +71,7 @@
   <Toggle
     bind:checked={limits.weeklyRamp}
     label="Plan the cap by day"
-    hint="Choose how much of the weekly cap each day may use. What a day leaves unused carries over; once today's share is used, autopilot waits for the next day. Days start at the time of day the weekly limit resets once Clauto knows it, otherwise at midnight."
+    hint="Split the weekly cap over the days: each day may use its part of the week, and the days add up to the cap. What a day leaves unused carries over; once today's share is used, autopilot waits for the next day. Days start at the time of day the weekly limit resets once Clauto knows it, otherwise at midnight."
   />
   {#if limits.weeklyRamp}
     <div transition:slide={{ duration: dur(220) }}>

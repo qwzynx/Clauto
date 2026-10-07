@@ -347,7 +347,8 @@ test('settings: a partial update merges with what is stored, numbers are clamped
   assert.deepEqual(inst.db.getSettings(), settings);
   // untouched fields stay
   assert.equal(settings.billing, prev.billing);
-  assert.deepEqual(settings.weeklyDays, prev.weeklyDays);
+  // the days of the plan follow the clamped cap
+  assert.deepEqual(settings.weeklyDays, [0, 0, 0, 0, 0, 0, 1]);
   // the whole object the UI sends back round-trips
   assert.equal((await put(inst, settings)).status, 200);
 });
@@ -364,21 +365,21 @@ test("settings: Codex's one model from before it had a ladder becomes its ladder
   assert.equal(s.codexLimits.windowBudgetPct, 40);
 });
 
-test("settings: the days' shares of the weekly cap always add up to 100, in the proportions given", async () => {
+test("settings: the days of the plan add up to the weekly cap, in the proportions given, and follow the cap", async () => {
   const inst = fixture();
-  const res = await put(inst, { weeklyDays: [20, 20, 20, 20, 20, 20, 20], codexLimits: { weeklyDays: [0, 0, 0, 0, 0, 30, 10] } });
-  assert.equal(res.status, 200);
-  const { settings } = (await res.json()) as { settings: Settings };
-  assert.deepEqual(settings.weeklyDays, [14, 14, 14, 14, 14, 15, 15]);
-  assert.deepEqual(settings.codexLimits.weeklyDays, [0, 0, 0, 0, 0, 75, 25]);
-  // Nothing at all is spread evenly.
-  assert.deepEqual(((await (await put(inst, { weeklyDays: [0, 0, 0, 0, 0, 0, 0] })).json()) as { settings: Settings }).settings.weeklyDays, [14, 14, 14, 14, 14, 15, 15]);
-  // Shares saved before they had to add up to 100 keep their proportions.
-  inst.db.setMeta('settings', { weeklyDays: [10, 10, 15, 15, 15, 20, 15], codexLimits: { weeklyDays: [60, 60, 0, 0, 0, 0, 0] } });
-  assert.deepEqual(inst.db.getSettings().weeklyDays, [10, 10, 15, 15, 15, 20, 15]);
-  assert.deepEqual(inst.db.getSettings().codexLimits.weeklyDays, [50, 50, 0, 0, 0, 0, 0]);
+  const body = async (json: unknown) => ((await (await put(inst, json)).json()) as { settings: Settings }).settings;
+  const s = await body({ weeklyCapPct: 70, weeklyDays: [20, 20, 20, 20, 20, 20, 20], codexLimits: { weeklyDays: [0, 0, 0, 0, 0, 30, 10] } });
+  assert.deepEqual(s.weeklyDays, [10, 10, 10, 10, 10, 10, 10]);
+  assert.deepEqual(s.codexLimits.weeklyDays, [0, 0, 0, 0, 0, 60, 20]);
+  // A new cap takes the days with it; nothing at all is spread evenly.
+  assert.deepEqual((await body({ weeklyCapPct: 35 })).weeklyDays, [5, 5, 5, 5, 5, 5, 5]);
+  assert.deepEqual((await body({ weeklyDays: [0, 0, 0, 0, 0, 0, 0] })).weeklyDays, [5, 5, 5, 5, 5, 5, 5]);
+  // Days saved as shares of the cap (adding up to 100) keep their proportions of it.
+  inst.db.setMeta('settings', { weeklyCapPct: 80, weeklyDays: [10, 10, 15, 15, 15, 20, 15], codexLimits: { weeklyCapPct: 50, weeklyDays: [60, 60, 0, 0, 0, 0, 0] } });
+  assert.deepEqual(inst.db.getSettings().weeklyDays, [8, 8, 12, 12, 12, 16, 12]);
+  assert.deepEqual(inst.db.getSettings().codexLimits.weeklyDays, [25, 25, 0, 0, 0, 0, 0]);
   inst.db.setMeta('settings', { weeklyDays: [10, 10, 10] });
-  assert.deepEqual(inst.db.getSettings().weeklyDays, [14, 14, 14, 14, 14, 15, 15]);
+  assert.deepEqual(inst.db.getSettings().weeklyDays, [11, 11, 11, 11, 12, 12, 12]);
 });
 
 test("models to choose from: Claude's aliases, each with a name to read", async () => {

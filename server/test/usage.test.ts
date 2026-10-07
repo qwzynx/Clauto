@@ -15,7 +15,7 @@ import { LocalSpend, messageUnits } from '../src/usage/spend.ts';
 import { Calibrator } from '../src/usage/calibrate.ts';
 import { AUTOPILOT_EFFORTS, type AutopilotEffort, type CardView, type Effort, type Project, type Rung, type Settings } from '../../shared/types.ts';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
-import { apportion, setDayShare, weekCapToday } from '../../shared/limits.ts';
+import { apportion, evenWeek, planDays, setDayShare, weekCapToday } from '../../shared/limits.ts';
 import { parseUsage } from '../src/claude/usage-api.ts';
 import type { RateInfo } from '../src/claude/types.ts';
 
@@ -457,22 +457,27 @@ test('active hours wrap past midnight', () => {
   assert.equal(new Date(nextActiveStart(ah, at(12))).getHours(), 23);
 });
 
-test("setting one day's share of the cap moves the others in proportion, so the week still adds up to 100", () => {
-  const week = [10, 10, 15, 15, 15, 20, 15];
+test("the days of the plan add up to the weekly cap: setting one moves the others in proportion", () => {
+  const week = [10, 10, 10, 10, 10, 15, 15]; // % of the week, adding up to an 80% cap
   const sum = (d: number[]) => d.reduce((a, b) => a + b, 0);
-  // Monday to 30: the 90 the others had becomes 70, each keeping its part of it.
-  const up = setDayShare(week, 0, 30);
-  assert.deepEqual(up, [30, 8, 11, 12, 12, 15, 12]);
-  assert.equal(sum(up), 100);
-  // A day with no share keeps none.
-  assert.deepEqual(setDayShare([0, 0, 0, 0, 0, 50, 50], 5, 80), [0, 0, 0, 0, 0, 80, 20]);
+  // Monday to 24%: the 70 the others had becomes 56, each keeping its part of it.
+  const up = setDayShare(week, 0, 24, 80);
+  assert.deepEqual(up, [24, 8, 8, 8, 8, 12, 12]);
+  assert.equal(sum(up), 80);
+  // A day with nothing keeps nothing.
+  assert.deepEqual(setDayShare([0, 0, 0, 0, 0, 40, 40], 5, 60, 80), [0, 0, 0, 0, 0, 60, 20]);
   // All of it on one day, then back: with nothing left between them, the others split it evenly.
-  assert.deepEqual(setDayShare(week, 2, 100), [0, 0, 100, 0, 0, 0, 0]);
-  assert.deepEqual(setDayShare([0, 0, 100, 0, 0, 0, 0], 2, 40), [10, 10, 40, 10, 10, 10, 10]);
-  // Clamped to whole percentages from 0 to 100.
-  assert.deepEqual(setDayShare(week, 6, 140), [0, 0, 0, 0, 0, 0, 100]);
-  assert.equal(sum(setDayShare(week, 3, -5)), 100);
-  assert.equal(setDayShare(week, 3, 22.6)[3], 23);
+  assert.deepEqual(setDayShare(week, 2, 80, 80), [0, 0, 80, 0, 0, 0, 0]);
+  assert.deepEqual(setDayShare([0, 0, 80, 0, 0, 0, 0], 2, 38, 80), [7, 7, 38, 7, 7, 7, 7]);
+  // Whole percentages, from none to the whole cap.
+  assert.deepEqual(setDayShare(week, 6, 95, 80), [0, 0, 0, 0, 0, 0, 80]);
+  assert.equal(sum(setDayShare(week, 3, -5, 80)), 80);
+  assert.equal(setDayShare(week, 3, 22.6, 80)[3], 23);
+  // A plan fitted to its cap keeps its proportions: days given as shares of the cap (adding up to 100) included.
+  assert.deepEqual(evenWeek(80), [11, 11, 11, 11, 12, 12, 12]);
+  assert.deepEqual(planDays([10, 10, 15, 15, 15, 20, 15], 80), [8, 8, 12, 12, 12, 16, 12]);
+  assert.deepEqual(planDays(week, 80), week);
+  assert.deepEqual(planDays([1, 2], 50), evenWeek(50));
   // Whole numbers that add up exactly, with ties going to the later days.
   assert.deepEqual(apportion([1, 1, 1, 1, 1, 1, 1], 100), [14, 14, 14, 14, 14, 15, 15]);
   assert.deepEqual(apportion([0, 0, 0], 10), [3, 3, 4]);
@@ -484,7 +489,9 @@ test("planned by day, the weekly cap allows each day's share plus what earlier d
   const s = { weeklyCapPct: 80, weeklyRamp: true, weeklyDays: [10, 10, 15, 15, 15, 20, 15] };
   assert.deepEqual([1, 2, 3, 4, 5, 6, 7].map((d) => weekCapToday(s, day(d))), [8, 16, 28, 40, 52, 68, 80]);
   assert.equal(weekCapToday({ ...s, weeklyRamp: false }, day(1)), 80);
-  // A day with no share adds nothing; shares past 100% never lift the cap itself.
+  // Days as % of the week, adding up to the cap, are the limit as they are.
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7].map((d) => weekCapToday({ ...s, weeklyDays: [10, 10, 10, 10, 10, 15, 15] }, day(d))), [10, 20, 30, 40, 50, 65, 80]);
+  // A day with no share adds nothing; days that don't add up to the cap count as their proportions of it.
   assert.equal(weekCapToday({ ...s, weeklyDays: [0, 0, 0, 0, 0, 50, 50] }, day(3)), 0);
   assert.equal(weekCapToday({ ...s, weeklyDays: [60, 60, 0, 0, 0, 0, 0] }, day(2)), 80);
   const mid = new Date(nextMidnight(day(1)));

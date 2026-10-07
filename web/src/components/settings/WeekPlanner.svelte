@@ -1,17 +1,16 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { EVEN_WEEK, WEEKDAYS, setDayShare } from '../../../../shared/limits.ts';
-  import { pct } from '../../lib/format.ts';
+  import { WEEKDAYS, evenWeek, setDayShare } from '../../../../shared/limits.ts';
 
-  // Seven draggable columns: each day's share (%) of the weekly cap. Pointer drag or keyboard per column.
-  // The shares always add up to 100: setting one day's spreads the difference over the others in proportion.
+  // Seven draggable columns: how much of the week (%) each day may use. Pointer drag or keyboard per column.
+  // The days always add up to the weekly cap: setting one day spreads the difference over the others in proportion.
   let {
     days = $bindable(),
     cap,
     today,
     todayCap,
   }: {
-    /** Monday..Sunday, % of the cap each day may use; adds up to 100. */
+    /** Monday..Sunday, % of the week each day may use; adds up to the cap. */
     days: number[];
     /** The weekly cap, % of the week. */
     cap: number;
@@ -30,9 +29,10 @@
   let lastY = 0;
   const shown = $derived(dragging ?? focused ?? hover ?? today);
 
-  // The scale fits the tallest day, at least 50%. It holds still during a drag, so nothing rescales under the
-  // pointer: dragging above the top keeps raising the day, and the scale catches up on release.
-  const fit = (d: number[]) => Math.min(100, Math.max(50, Math.ceil(Math.max(...d, 0) / 10) * 10));
+  // The scale fits the tallest day, at least 30% of the week, at most the cap. It holds still during a drag, so nothing
+  // rescales under the pointer: dragging above the top keeps raising the day, and the scale catches up on release.
+  const most = $derived(Math.max(1, Math.round(cap)));
+  const fit = (d: number[]) => Math.min(most, Math.max(30, Math.ceil(Math.max(...d, 0) / 10) * 10));
   let top = $state(untrack(() => fit(days)));
   $effect(() => {
     const next = fit(days);
@@ -45,7 +45,7 @@
   let from: { i: number; days: number[]; set: number[] } | null = null;
   function set(i: number, n: number) {
     if (from?.i !== i || from.set.some((v, j) => v !== days[j])) from = { i, days: [...days], set: [...days] };
-    const next = setDayShare(from.days, i, n);
+    const next = setDayShare(from.days, i, n, most);
     from.set = next;
     if (next.some((v, j) => v !== days[j])) days = next;
   }
@@ -84,17 +84,15 @@
     else if (k === 'PageUp') set(i, v + 10);
     else if (k === 'PageDown') set(i, v - 10);
     else if (k === 'Home') set(i, 0);
-    else if (k === 'End') set(i, 100);
+    else if (k === 'End') set(i, most);
     else return;
     e.preventDefault();
   }
   $effect(() => () => cancelAnimationFrame(frame));
-
-  const weekShare = (i: number) => pct((days[i] * cap) / 100);
 </script>
 
 <div class="wp">
-  <div class="cols" role="group" aria-label="Share of the weekly cap for each day">
+  <div class="cols" role="group" aria-label="How much of the week each day may use">
     {#each WEEKDAYS as day, i}
       <div class="col" class:today={i === today} class:live={shown === i} class:drag={dragging === i}>
         <span class="val tabular" aria-hidden="true">{days[i]}%</span>
@@ -105,9 +103,9 @@
           aria-orientation="vertical"
           aria-label={day}
           aria-valuemin={0}
-          aria-valuemax={100}
+          aria-valuemax={most}
           aria-valuenow={days[i]}
-          aria-valuetext="{days[i]}% of the cap, {weekShare(i)} of the week{i === today ? ', today' : ''}"
+          aria-valuetext="{days[i]}% of the week{i === today ? ', today' : ''}"
           bind:this={hits[i]}
           onpointerdown={(e) => down(e, i)}
           onpointermove={(e) => move(e, i)}
@@ -133,15 +131,15 @@
 
   <p class="cap-line">
     <strong>{WEEKDAYS[shown]}</strong>
-    <span class="tabular">{days[shown]}% of the cap</span> = <span class="tabular">{weekShare(shown)}</span> of the week
+    up to <span class="tabular">{days[shown]}%</span> of the week
   </p>
 
   <div class="foot">
     <p class="total">
-      The days share the whole cap, so raising one lowers the others in proportion.
-      Today up to <span class="tabular num">{todayCap}%</span> of the week.
+      The days add up to the weekly cap, <span class="tabular num">{most}%</span> of the week, so raising one lowers the others in proportion.
+      Today up to <span class="tabular num">{todayCap}%</span>, with what earlier days left.
     </p>
-    <button type="button" class="btn btn-secondary btn-sm" onclick={() => (days = [...EVEN_WEEK])}>Spread evenly</button>
+    <button type="button" class="btn btn-secondary btn-sm" onclick={() => (days = evenWeek(most))}>Spread evenly</button>
   </div>
 </div>
 

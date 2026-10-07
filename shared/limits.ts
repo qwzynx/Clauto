@@ -1,15 +1,14 @@
 import type { Limits, Provider, Settings } from './types.ts';
 
 export const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-/** Each day's share (%) of the weekly cap when it's spread evenly; adds up to 100. */
-export const EVEN_WEEK = [14, 14, 14, 14, 14, 15, 15];
 
 /**
- * Whole numbers that add up to exactly `total`, in proportion to `weights` (largest remainder, a tie going to the
- * later day so an even week puts its extra on the weekend, as EVEN_WEEK does). A zero weight gets nothing; with no
- * weight at all, `total` is spread evenly.
+ * Whole numbers that add up to exactly `total` (rounded), in proportion to `weights` (largest remainder, a tie going
+ * to the later day, so an even week puts its extra on the weekend). A zero weight gets nothing; with no weight at
+ * all, `total` is spread evenly.
  */
-export function apportion(weights: readonly number[], total: number): number[] {
+export function apportion(weights: readonly number[], rawTotal: number): number[] {
+  const total = Math.max(0, Math.round(rawTotal));
   const sum = weights.reduce((a, b) => a + Math.max(0, b), 0);
   const w = sum > 0 ? weights.map((x) => Math.max(0, x)) : weights.map(() => 1);
   const exact = w.map((x) => (x * total) / (sum > 0 ? sum : w.length));
@@ -24,17 +23,24 @@ export function apportion(weights: readonly number[], total: number): number[] {
   return out;
 }
 
-/** The days' shares of the weekly cap as they must be: whole percentages that add up to 100. */
-export const normalizeDays = (days: readonly number[]): number[] => apportion(days, 100);
+/** A weekly cap (% of the week) spread over the seven days as evenly as whole percentages go. */
+export const evenWeek = (cap: number): number[] => apportion([1, 1, 1, 1, 1, 1, 1], cap);
 
 /**
- * Day `i` takes `share` (%) of the weekly cap and the other days split what is left in the proportions they have in
- * `from`, so the week still adds up to 100. Other days that have nothing between them split it evenly.
+ * The days of a plan as they must be: whole percentages of the week that add up to the weekly cap, in the
+ * proportions `days` has, so a cap that moves takes the days with it.
  */
-export function setDayShare(from: readonly number[], i: number, share: number): number[] {
-  const v = Math.max(0, Math.min(100, Math.round(share)));
+export const planDays = (days: readonly number[], cap: number): number[] => (days.length === 7 ? apportion(days, cap) : evenWeek(cap));
+
+/**
+ * Day `i` may use `pct` (% of the week) and the other days split the rest of the weekly cap `cap` in the proportions
+ * they have in `from`, so the days still add up to the cap. Other days that have nothing between them split it evenly.
+ */
+export function setDayShare(from: readonly number[], i: number, pct: number, cap: number): number[] {
+  const total = Math.max(0, Math.round(cap));
+  const v = Math.max(0, Math.min(total, Math.round(pct)));
   const rest = from.map((d, j) => (j === i ? 0 : d));
-  const out = apportion(rest.some((d) => d > 0) ? rest : from.map((_, j) => (j === i ? 0 : 1)), 100 - v);
+  const out = apportion(rest.some((d) => d > 0) ? rest : from.map((_, j) => (j === i ? 0 : 1)), total - v);
   out[i] = v;
   return out;
 }
@@ -80,15 +86,18 @@ export function nextPlanDay(at: Date, resetsAt?: number | null): number {
 }
 
 /**
- * The weekly cap in force today. Planned by day, each day may spend its share of the cap
- * and whatever earlier days left unused, so the limit is the cap times the shares so far.
- * Shares are listed Monday first; with the weekly reset known, the plan's first day is the
- * reset's weekday, so the shares are rotated to start there.
+ * The weekly cap in force today. Planned by day, each day may use its part of the week and
+ * whatever earlier days left unused, so the limit is the days so far added up. The days add up
+ * to the cap (see planDays); days that don't count as their proportions of it.
+ * Days are listed Monday first; with the weekly reset known, the plan's first day is the
+ * reset's weekday, so the days are rotated to start there.
  */
 export function weekCapToday(s: Pick<Limits, 'weeklyCapPct' | 'weeklyRamp' | 'weeklyDays'>, at = new Date(), resetsAt?: number | null): number {
   if (!s.weeklyRamp) return s.weeklyCapPct;
+  const total = s.weeklyDays.reduce((a, b) => a + b, 0);
+  if (total <= 0) return s.weeklyCapPct;
   const first = resetsAt == null ? 0 : weekdayIndex(new Date(resetsAt));
   const days = [...s.weeklyDays.slice(first), ...s.weeklyDays.slice(0, first)];
   const sofar = days.slice(0, planDay(at, resetsAt) + 1).reduce((a, b) => a + b, 0);
-  return Math.min(s.weeklyCapPct, Math.round((s.weeklyCapPct * sofar) / 100));
+  return Math.min(s.weeklyCapPct, Math.round((s.weeklyCapPct * sofar) / total));
 }
