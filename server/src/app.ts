@@ -28,6 +28,7 @@ import { Shipper } from './autopilot/ship.ts';
 import { projectReport } from './autopilot/report.ts';
 import { Previewer } from './autopilot/preview.ts';
 import { DesktopWidget, electronLauncher, type WidgetLauncher } from './widget.ts';
+import { openAppWindow } from './platform.ts';
 import { ACTIVE_STATES, allowedToolsFor, DEFAULT_CLAUDE_TOOLS } from './autopilot/task.ts';
 import { branchNameProblem, branchNames, isRepo } from './autopilot/git.ts';
 import { MODELS, MODEL_OPTIONS } from './claude/claude.ts';
@@ -58,15 +59,22 @@ import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, CODEX_EFFORTS, EFFORTS, PROVIDE
 import { planDays } from '../../shared/limits.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+/** How often usage is read: every minute while someone is looking (a Clauto page or the desktop widget is open), else every 5. */
 const USAGE_POLL_MS = 5 * 60_000;
+const USAGE_WATCHED_MS = 60_000;
+/** How often to look whether a read is due. */
+const USAGE_TICK_MS = 15_000;
 const FORECAST_TTL_MS = 20_000;
 
 
 /**
  * `installed`: which provider CLIs are on this computer, to settle which providers a first start adds (see Db.settleProviders).
  * `port`: where `serve` listens, for the desktop widget to load the UI from. `widget`: stands in for Electron in the tests.
+ * `openWindow`: opens Clauto's app window at a URL on this computer (the tests stand in for it).
  */
-export function createApp(opts: { db?: Db; installed?: (p: Provider) => boolean; port?: number; widget?: WidgetLauncher } = {}) {
+export function createApp(
+  opts: { db?: Db; installed?: (p: Provider) => boolean; port?: number; widget?: WidgetLauncher; openWindow?: (url: string) => void } = {},
+) {
   const db = opts.db ?? new Db();
   if (opts.installed) db.settleProviders(opts.installed);
   const hub = new Hub();
@@ -130,10 +138,29 @@ export function createApp(opts: { db?: Db; installed?: (p: Provider) => boolean;
     if (e.type === 'run-done' || e.type === 'board' || (e.type === 'ship' && e.job.state !== 'running')) pushState();
   });
 
-  async function syncUsage(): Promise<boolean> {
-    const results = await Promise.allSettled(settings().providers.map((p) => autopilot.syncUsage(p)));
+  /** The pages and widgets connected right now: while there are any, usage is read every minute. */
+  let viewers = 0;
+  /**
+   * When each provider's usage was last read, and whether that worked. A read is due a minute after the last
+   * while someone is looking, else after 5; a read that failed (logged out, offline, turned away for asking
+   * too often) waits the 5 minutes either way.
+   */
+  const lastRead = new Map<Provider, { at: number; ok: boolean }>();
+  async function pollUsage() {
+    const now = Date.now();
+    const due = settings().providers.filter((p) => {
+      const last = lastRead.get(p);
+      return !last || now - last.at >= (last.ok && viewers > 0 ? USAGE_WATCHED_MS : USAGE_POLL_MS);
+    });
+    if (!due.length) return;
+    // Taken now, so a read still running isn't started again by the next tick.
+    for (const p of due) lastRead.set(p, { at: now, ok: lastRead.get(p)?.ok ?? true });
+    const results = await Promise.allSettled(due.map((p) => autopilot.syncUsage(p)));
+    due.forEach((p, i) => {
+      const r = results[i];
+      lastRead.set(p, { at: now, ok: r.status === 'fulfilled' && r.value });
+    });
     pushState();
-    return results.some((r) => r.status === 'fulfilled' && r.value);
   }
 
   /** A board just connected to a project: a plain list's tasks that are already ticked off go into its Done section. */
@@ -320,9 +347,11 @@ export function createApp(opts: { db?: Db; installed?: (p: Provider) => boolean;
       const send = (data: unknown) => void stream.writeSSE({ data: JSON.stringify(data) });
       send({ type: 'state', data: appState() });
       const off = hub.subscribe(send);
+      viewers++;
       const ping = setInterval(() => void stream.writeSSE({ event: 'ping', data: '' }), 25_000);
       await new Promise<void>((res) => stream.onAbort(() => res()));
       clearInterval(ping);
+      viewers--;
       off();
     }),
   );
@@ -758,6 +787,17 @@ export function createApp(opts: { db?: Db; installed?: (p: Provider) => boolean;
     return c.json(autopilot.status);
   });
 
+  // Clauto as its own app window on this computer, the way `clauto open` and the launcher open it (the desktop
+  // widget's "Open Clauto"). Only for a page on this computer: it opens a window here, not where the request came from.
+  const openWindow = opts.openWindow ?? openAppWindow;
+  app.post('/api/open-window', (c) => {
+    if (!isLoopback(clientAddr(c))) return c.json({ error: 'Clauto opens its window only for this computer' }, 403);
+    // The address the page itself is on (in development, the Vite server), so the window shows the same UI.
+    const host = c.req.header('host') ?? `localhost:${opts.port ?? 4711}`;
+    openWindow(`http://${host}`);
+    return c.json({ ok: true });
+  });
+
   // The desktop widget. Answers at once: installing its runtime the first time can take a minute, and the state push follows it.
   app.post('/api/widget', async (c) => {
     const { on } = await c.req.json<{ on?: unknown }>();
@@ -886,9 +926,9 @@ export function createApp(opts: { db?: Db; installed?: (p: Provider) => boolean;
       console.error('[calibrate]', e);
     }
     autopilot.boot();
-    // Claude's usage report is free to read: keep the limits current, including use from outside Clauto.
-    void syncUsage();
-    usageTimer = setInterval(() => void syncUsage(), USAGE_POLL_MS);
+    // The usage reports are free to read: keep the limits current, including use from outside Clauto.
+    void pollUsage();
+    usageTimer = setInterval(() => void pollUsage(), USAGE_TICK_MS);
     usageTimer.unref();
     // Once shortly after start (a server that restarts often would never reach a daily timer), then daily.
     const safePrune = () => {

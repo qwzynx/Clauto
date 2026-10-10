@@ -1,7 +1,7 @@
 // Small OS helpers so the rest of the server doesn't branch on process.platform everywhere.
 import { spawn, spawnSync, execFileSync, type ChildProcess } from 'node:child_process';
-import { constants } from 'node:os';
-import { statSync } from 'node:fs';
+import { constants, homedir } from 'node:os';
+import { existsSync, statSync } from 'node:fs';
 import { delimiter, dirname, extname, join } from 'node:path';
 
 export const isWin = process.platform === 'win32';
@@ -166,4 +166,29 @@ export function reapOrphans(recorded: LiveChild[]): number {
 /** Blocking sleep for the few synchronous CLI paths that need to wait a moment. */
 export function sleepSync(ms: number) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** How to open `url` as an app window of its own (Chrome, Edge, Brave or Chromium), or in the default browser without one. */
+export function browserCommand(url: string): [string, string[]] {
+  if (isMac) {
+    const apps = ['Google Chrome', 'Microsoft Edge', 'Brave Browser', 'Chromium'].flatMap((n) => ['/Applications', join(homedir(), 'Applications')].map((d) => join(d, `${n}.app`)));
+    const app = apps.find((a) => existsSync(a));
+    return app ? ['open', ['-na', app, '--args', `--app=${url}`]] : ['open', [url]];
+  }
+  if (isWin) {
+    const roots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter((r): r is string => !!r);
+    const rels = ['Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe', 'BraveSoftware/Brave-Browser/Application/brave.exe', 'Chromium/Application/chrome.exe'];
+    const exe = rels.flatMap((rel) => roots.map((r) => join(r, rel))).find((p) => existsSync(p));
+    return exe ? [exe, [`--app=${url}`]] : ['rundll32', ['url.dll,FileProtocolHandler', url]];
+  }
+  const chrome = ['google-chrome-stable', 'google-chrome', 'chromium', 'chromium-browser', 'brave', 'microsoft-edge-stable'].map((c) => which(c)).find(Boolean);
+  return chrome ? [chrome, [`--app=${url}`, '--class=clauto']] : ['xdg-open', [url]];
+}
+
+/** Open Clauto at `url` as its own app window (see browserCommand), left running on its own. */
+export function openAppWindow(url: string) {
+  const [cmd, args] = browserCommand(url);
+  spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true })
+    .on('error', (e) => console.error('[open]', e))
+    .unref();
 }

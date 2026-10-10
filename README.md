@@ -365,7 +365,7 @@ flowchart LR
   Loop <-->|"cards · notes"| Vault[("🗂️ Obsidian vault<br/>Kanban board .md")]
   Loop <--> DB[("💾 clauto.db<br/>SQLite")]
   Est <--> DB
-  Est -.->|"every 5 min<br/>no usage"| Limits["📊 Plan usage<br/>limits"]
+  Est -.->|"every 1–5 min<br/>no usage"| Limits["📊 Plan usage<br/>limits"]
   Loop -->|"headless run"| Claude["claude CLI"]
   Loop -->|"headless run"| Codex["codex CLI<br/>+ app-server"]
 
@@ -810,7 +810,7 @@ The budgets and caps are each account's own with *Per provider* limits, or the s
 
 - **Before a card starts**, Clauto checks that the whole task fits what is left: the top of its first run's estimated range (the p75 once the estimate has learned from 12 or more of your runs, else the p90), plus what the later runs a task usually needs, learned from your finished tasks (fix runs, the review). A card that doesn't fit waits for the next window, or lets a smaller one [run ahead](#️-running-ahead). In a fresh window (5% used or less) a card starts regardless, or nothing big would ever run. In paired mode the second provider's run is checked against its own account.
 - **With the cap planned by day**, each day gets a part of the week and the days add up to the weekly cap (with an 80% cap, about 11% a day when spread evenly). Raising one day lowers the others in proportion, and moving the cap scales them all. The days count from the weekly reset once Clauto knows it: a Thursday 09:00 reset starts the first day on Thursday at 09:00, and the shares are read from Thursday on.
-- **Resets.** Clauto remembers the 5-hour and weekly reset times, checks the clock every minute while it waits, and continues once a reset has passed. If a limit is hit and the reset time is unknown, Claude's usage report (read every 5 minutes) shows when it's lifted. Without the report, Clauto waits 5 hours, the longest a window lasts, and then checks.
+- **Resets.** Clauto remembers the 5-hour and weekly reset times, checks the clock every minute while it waits, and continues once a reset has passed. If a limit is hit and the reset time is unknown, Claude's usage report (read every few minutes) shows when it's lifted. Without the report, Clauto waits 5 hours, the longest a window lasts, and then checks.
 
 ### 💾 Crash safety
 
@@ -879,7 +879,7 @@ By default runs use the plan each CLI is logged in to: your Claude plan for Clau
 
 ```mermaid
 flowchart LR
-  E["/usage endpoint<br/>(Claude Code's login)"] -- "every 5 min · costs no usage" --> M["Utilization<br/>5h + week"]
+  E["/usage endpoint<br/>(Claude Code's login)"] -- "every 1–5 min · costs no usage" --> M["Utilization<br/>5h + week"]
   S["claude -p stream-json"] -- "after every run" --> M
   T["~/.claude/projects<br/>transcripts"] -- "your own sessions" --> C["Cost units → %<br/>conversion"]
   M --> C
@@ -892,7 +892,7 @@ flowchart LR
 
 <br />
 
-Clauto reads the 5-hour and weekly utilization **every 5 minutes** from the same endpoint Claude Code's `/usage` screen uses, signed in with Claude Code's own login (`~/.claude/.credentials.json`, or the Keychain on macOS). This costs no usage and includes use from outside Clauto. `claude -p --output-format stream-json` also reports the numbers after every run.
+Clauto reads the 5-hour and weekly utilization **every minute** while Clauto is open in a browser or the desktop widget is on, and every 5 minutes otherwise, from the same endpoint Claude Code's `/usage` screen uses, signed in with Claude Code's own login (`~/.claude/.credentials.json`, or the Keychain on macOS). This costs no usage and includes use from outside Clauto. When a reading fails (the login has expired, you're offline, or the endpoint turns Clauto away for asking too often), the next try waits the 5 minutes either way. Codex's numbers are read on the same schedule, from its own CLI. `claude -p --output-format stream-json` also reports the numbers after every run.
 
 Clauto shows them as they are, and learns how cost units convert to % from how they move. Those numbers also move with your own Claude Code sessions, so Clauto compares each move with everything Claude Code spent on this machine, read from its transcripts (`~/.claude/projects`, priced at list price like a run). Your own sessions then teach the conversion too, instead of making Clauto's runs look far more expensive than they are. Only use from elsewhere (claude.ai, another computer) still inflates a measurement, and Clauto takes a low quantile of them so that doesn't skew it either.
 

@@ -15,7 +15,7 @@ import {
   installService, uninstallService, serviceInstalled, serviceSupported, serviceKind, installedPort, repoRoot, cliPath, setStartOnBoot,
   startService, stopService, restartService, killPidFile, clearPidFile, writeHiddenLauncher, pidFile, logFile, UNIT,
 } from './service.ts';
-import { isMac, isWin, npmEnv, which } from './platform.ts';
+import { isMac, isWin, npmEnv, openAppWindow, which } from './platform.ts';
 import { VERSION } from './version.ts';
 import { desktopStale, stopDesktopProcesses } from './widget.ts';
 
@@ -188,24 +188,7 @@ export async function supervise(port: number): Promise<void> {
 /** Start if needed, then open the dashboard as an app window (Chrome, Edge, Brave, Chromium) or in the default browser. */
 export async function open(port: number): Promise<void> {
   await start(port);
-  const [cmd, args] = browserCommand(`http://localhost:${port}`);
-  spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-}
-
-export function browserCommand(url: string): [string, string[]] {
-  if (isMac) {
-    const apps = ['Google Chrome', 'Microsoft Edge', 'Brave Browser', 'Chromium'].flatMap((n) => ['/Applications', join(homedir(), 'Applications')].map((d) => join(d, `${n}.app`)));
-    const app = apps.find((a) => existsSync(a));
-    return app ? ['open', ['-na', app, '--args', `--app=${url}`]] : ['open', [url]];
-  }
-  if (isWin) {
-    const roots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter((r): r is string => !!r);
-    const rels = ['Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe', 'BraveSoftware/Brave-Browser/Application/brave.exe', 'Chromium/Application/chrome.exe'];
-    const exe = rels.flatMap((rel) => roots.map((r) => join(r, rel))).find((p) => existsSync(p));
-    return exe ? [exe, [`--app=${url}`]] : ['rundll32', ['url.dll,FileProtocolHandler', url]];
-  }
-  const chrome = ['google-chrome-stable', 'google-chrome', 'chromium', 'chromium-browser', 'brave', 'microsoft-edge-stable'].map(has).find(Boolean);
-  return chrome ? [chrome, [`--app=${url}`, '--class=clauto']] : ['xdg-open', [url]];
+  openAppWindow(`http://localhost:${port}`);
 }
 
 // --- install / uninstall ---------------------------------------------------

@@ -29,6 +29,7 @@
   import { PROVIDER_NAMES, PROVIDER_SHORT, type Provider } from '../../../shared/types.ts';
   import { app, providers } from '../lib/store.svelte.ts';
   import { setDesktopWidget } from '../lib/actions.ts';
+  import { api } from '../lib/api.ts';
   import { countdownShort, pct } from '../lib/format.ts';
   import { dur } from '../lib/motion.svelte.ts';
   import { averageGauges, gauges, type GaugeView } from '../shell/status.svelte.ts';
@@ -327,7 +328,15 @@
     `opacity: ${content}; transform: translateX(${(1 - content) * 14 * (edge === 'right' ? 1 : -1)}px); visibility: ${content > 0.01 ? 'visible' : 'hidden'};`,
   );
   const idle = $derived(!open && t === 0 && !hovering && !press);
-  const openApp = () => (bridge ? void bridge.openApp() : window.open('/', '_blank'));
+  // Clauto's own app window, as the launcher opens it; a browser tab only if that can't be done.
+  async function openApp() {
+    try {
+      await api.post('/open-window');
+    } catch {
+      if (bridge) void bridge.openApp();
+      else window.open('/', '_blank');
+    }
+  }
 </script>
 
 <svelte:window onkeydown={key} onmousemove={track} onmouseout={(e) => !e.relatedTarget && left()} />

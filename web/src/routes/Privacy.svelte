@@ -9,7 +9,7 @@
   // `standalone`: shown before sign-in (no app shell, no data), where the Settings links can't be followed yet.
   let { standalone = false }: { standalone?: boolean } = $props();
 
-  const EFFECTIVE = 'October 4, 2026';
+  const EFFECTIVE = 'October 10, 2026';
   const MAIL = 'mahan207gh@gmail.com';
 
   onMount(() => {
@@ -131,7 +131,7 @@
               <tr>
                 <th scope="row"><strong>Anthropic’s usage endpoint</strong> (<code>api.anthropic.com</code>)</th>
                 <td>Claude Code’s login token. No prompts or content.</td>
-                <td>Every 5 minutes, and before autopilot starts a card, to read your 5-hour and weekly usage</td>
+                <td>Every minute while Clauto is open in a browser or the desktop widget is on, otherwise every 5 minutes, and before autopilot starts a card, to read your 5-hour and weekly usage</td>
               </tr>
               <tr>
                 <th scope="row"><strong>Your git remotes</strong></th>

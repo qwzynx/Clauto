@@ -602,6 +602,19 @@ test('the desktop widget is off until turned on, installs once, survives a setti
   assert.equal((await state()).settings.desktopWidget, false);
 });
 
+test("Open Clauto opens the app window on this computer, at the address the page is on, and only for this computer", async () => {
+  const opened: string[] = [];
+  const inst = createApp({ db: new Db(join(root, `c${++n}.db`)), openWindow: (url) => opened.push(url) });
+  live.push(inst);
+  const res = await call(inst, '/api/open-window', { json: {}, headers: { host: 'localhost:5174' } });
+  assert.equal(res.status, 200);
+  assert.deepEqual(opened, ['http://localhost:5174']);
+  // Trusted from the tailnet, but the window would open here, not on that device.
+  const far = await call(inst, '/api/open-window', { json: {}, addr: '100.101.102.103', local: '100.64.0.1' });
+  assert.equal(far.status, 403);
+  assert.equal(opened.length, 1);
+});
+
 test('a new board is named after the project, without anything a file name cannot hold', async () => {
   const inst = fixture();
   for (const [name, file] of [['a/b:c*?"<>|d', 'abcd.md'], ['..', 'Project Board.md'], ['  . My Board. ', 'My Board.md'], ['CON', 'CON Board.md'], ['Ctrl\u0001Chars', 'CtrlChars.md']]) {
