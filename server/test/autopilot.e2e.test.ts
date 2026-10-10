@@ -74,6 +74,8 @@ function fixture(cardsInThisWeek: string[], opts: { boardInRepo?: boolean | stri
   const log = join(base, 'fake.log');
   process.env.FAKE_LOG = log;
   const db = new Db(join(base, 'c.db'));
+  // Most tests count the CLI's calls one by one; the self-check has tests of its own that turn it back on.
+  db.saveSettings({ ...db.getSettings(), selfCheck: false });
   const inst = createApp({ db });
   const f = { base, repo, vault, boardFile, remote, log, db, inst };
   live.push(f);
@@ -323,6 +325,68 @@ test('failing tests get one fix attempt in the same session, then pass', async (
   assert.match(calls[1].prompt, /`node -e [^`]*FAIL[^`]*` failed\. This is attempt 2 of 2, the last one/);
   assert.match(calls[1].prompt, /Card: \[fail-tests\] Flaky thing/);
   assert.match(calls[1].prompt, /never weaken, skip or delete tests/);
+});
+
+const selfChecking = (f: ReturnType<typeof fixture>) => f.db.saveSettings({ ...f.db.getSettings(), selfCheck: true });
+
+test('a finished card gets one check of its own work in the same session before Clauto takes it', async () => {
+  assert.equal(DEFAULT_SETTINGS.selfCheck, true, 'on by default');
+  const f = fixture(['Add a thing everywhere']);
+  selfChecking(f);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
+  stop(f);
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].resume, calls[0].session, 'the check continues the card\'s own session');
+  assert.match(calls[1].prompt, /^Before Clauto takes your work/);
+  assert.match(calls[1].prompt, /git diff/);
+  assert.match(calls[1].prompt, /Card:\nAdd a thing everywhere\n/);
+  assert.match(rulesOf(calls[1]), /running unattended for Clauto/, 'with the same rules as the work itself');
+  const t = f.db.sql.prepare('SELECT * FROM tasks').get() as any;
+  assert.equal(t.reviewed, 1);
+  assert.equal(t.state, 'testing');
+  // Its changes are committed with the card's.
+  assert.equal(sh(f.repo, 'show', `${t.branch}:work.txt`).split('\n').length, 2);
+});
+
+test('the self-check comes before the tests, and a test fix is not checked again', async () => {
+  const f = fixture(['[fail-tests] Flaky thing']);
+  selfChecking(f);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
+  stop(f);
+  const calls = fakeCalls(f.log);
+  assert.deepEqual(calls.map((c) => /^Before Clauto takes your work/.test(c.prompt) ? 'check' : /failed\. This is attempt/.test(c.prompt) ? 'fix' : 'work'), ['work', 'check', 'fix']);
+});
+
+test('no self-check on Fast, or when it is turned off', async () => {
+  const fast = fixture(['Add a thing']);
+  selfChecking(fast);
+  addProject(fast);
+  fast.inst.autopilot.setEffort('fast');
+  start(fast);
+  await until(() => lanes(fast.boardFile).Testing.length === 1, 15000, 'Testing on Fast');
+  stop(fast);
+  assert.equal(fakeCalls(fast.log).length, 1);
+
+  const off = fixture(['Add a thing']);
+  start(off);
+  await until(() => lanes(off.boardFile).Testing.length === 1, 15000, 'Testing with the check off');
+  stop(off);
+  assert.equal(fakeCalls(off.log).length, 1);
+});
+
+test('a self-check that errors leaves the finished work as it was', async () => {
+  const f = fixture(['[lose-session] Add a thing']);
+  selfChecking(f);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
+  stop(f);
+  assert.equal(fakeCalls(f.log).length, 2);
+  const t = f.db.sql.prepare('SELECT * FROM tasks').get() as any;
+  assert.equal(t.summary, 'made the change');
+  assert.ok(sh(f.repo, 'show', `${t.branch}:work.txt`));
 });
 
 test('tests failing twice → Blocked, WIP committed on the branch, tree clean', async () => {

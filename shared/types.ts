@@ -179,6 +179,8 @@ export interface Settings extends Limits {
   calibrate: boolean;
   /** When a run errors or the tests fail, retry on the next stronger option (within what Auto would spend) instead of the same one. */
   escalate: boolean;
+  /** Once a card is done, resume its session for one pass over its own changes against the card, as a person would ask for before trying it. Not on Fast, Fastest, the economy note or paired cards (the other provider reviews those). */
+  selfCheck: boolean;
   /** Show the window's rate left as a small always-on-top widget on this computer's desktop (see server/src/widget.ts). */
   desktopWidget: boolean;
 }

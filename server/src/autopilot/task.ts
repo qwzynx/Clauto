@@ -107,6 +107,14 @@ export const RESULT_SCHEMA = {
   required: ['status', 'summary'],
 };
 
+/** What a finished card's own session is asked before Clauto takes its work (see TaskRunner.selfCheck). */
+export const SELF_CHECK = [
+  'Before Clauto takes your work, go over it the way the user will when they try it.',
+  'Run `git status` and `git diff` to see everything you changed (new files only show in the status). Then reread the card below and go through it requirement by requirement: is each one fully done, everywhere it applies (every list, screen, command or caller)? Look for bugs, unhandled edge cases, places you missed, leftovers (debug output, dead code, TODOs) and anything that doesn\'t match the code around it.',
+  'Fix every concrete problem you find, then build or type-check and run the tests again. Don\'t start unrelated refactoring.',
+  'Return the result again: status "done" with a summary of the whole card and commits covering all of its changes. Only use "needs_input" if the card truly can\'t be finished without the user.',
+].join('\n');
+
 /** 'paused': the user paused autopilot mid-run; the task stays unfinished and continues on resume. */
 export type Outcome = 'finished' | 'blocked' | 'rate-limited' | 'unavailable' | 'paused' | 'budget-wait';
 
@@ -743,6 +751,9 @@ export class TaskRunner {
       }
       skipRun = false;
 
+      const checked = await this.selfCheck(this.get(task.id), p, file, choice, signal);
+      if (checked) return checked;
+
       // Save the handoff before starting it. A crash, pause or quota wait resumes the reviewer,
       // never the implementer's session in a different CLI.
       const reviewTask = this.get(task.id);
@@ -798,6 +809,49 @@ export class TaskRunner {
   /** The card as the AI was first given it, read from the board again (a resumed task doesn't keep its prompt). */
   private cardPrompt(file: string, task: TaskRow): string {
     return this.cardParts(file, task)?.prompt ?? task.title;
+  }
+
+  /**
+   * By hand, a person reads what the AI did and asks for what it missed before trying it; unattended, nobody does.
+   * So once a card is done, its own session gets one pass over its changes against the card (see SELF_CHECK).
+   * Only before any test failure (a test fix is checked by the tests), never on a paired card (the other
+   * provider reviews it), and not when the card runs economically (Fast, Fastest, the economy note).
+   * A check that fails to run leaves the work as it was: it was finished before the check started.
+   */
+  private async selfCheck(task: TaskRow, p: Project, file: string, choice: Choice, signal: AbortSignal): Promise<Outcome | null> {
+    if (!this.c.settings().selfCheck || task.workflow === 'both' || task.reviewed || task.test_fails > 0) return null;
+    if (task.stop === 'fast' || task.stop === 'fastest' || choice.appendNote) return null;
+    // 'verifying' with reviewed unset: a crash or a wait during the check comes back here, not to a new implementer run.
+    this.step(task, 'verifying', 'checking its own work');
+    const exec = await this.c.runner.run({
+      kind: 'task', projectId: p.id, taskId: task.id, choice, cwd: p.dir,
+      prompt: `${SELF_CHECK}\n\nCard:\n${this.cardPrompt(file, task)}`,
+      append: taskInstructions(p, choice), allowedTools: allowedToolsFor(p), disallowedTools: GIT_WRITE_TOOLS, autoPermissions: p.autoPermissions,
+      jsonSchema: RESULT_SCHEMA, resumeId: task.session_id, estimate: null, features: null, signal,
+      onSession: (id) => this.update(task.id, { session_id: id }),
+    });
+    const r = exec.result;
+    if ((choice.provider ?? 'claude') === 'claude') this.update(task.id, { usage_pct: this.get(task.id).usage_pct + (exec.actual.window || 0) });
+    if (r.killed) return this.halt(p, file, task, signal);
+    if (r.rateLimited) {
+      this.onStep(this.get(task.id), 'waiting for usage limit reset');
+      return 'rate-limited';
+    }
+    if (r.unavailable) {
+      this.unavailableError = r.error;
+      this.onStep(this.get(task.id), `waiting for ${choice.provider ?? 'claude'} to come back`);
+      return 'unavailable';
+    }
+    const result = r.ok ? (r.structured ?? tryJson(r.text)) : null;
+    if (result?.status === 'needs_input') return this.block(p, file, this.get(task.id), `Needs input: ${String(result.question || result.summary || 'The AI needs input.')}`);
+    const done = result?.status === 'done';
+    const plan = done ? parsePlan(result.commits) : null;
+    this.step(this.get(task.id), 'verifying', p.testCommand ? 'running tests' : 'finishing', {
+      reviewed: 1,
+      ...(done && result.summary ? { summary: String(result.summary) } : {}),
+      ...(plan ? { commit_plan: JSON.stringify(plan) } : {}),
+    });
+    return null;
   }
 
   private async review(task: TaskRow, p: Project, file: string, signal: AbortSignal): Promise<Outcome | null> {

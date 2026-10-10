@@ -149,6 +149,7 @@ export const DEFAULT_SETTINGS: Settings = {
   pacing: true,
   calibrate: true,
   escalate: true,
+  selfCheck: true,
   desktopWidget: false,
 };
 

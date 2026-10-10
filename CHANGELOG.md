@@ -18,6 +18,7 @@ Clauto has no tagged release yet. The installer and `clauto update` follow the `
 - **Card sizing.** Cards are sized from what they ask for: the first verb, steps, criteria, file names and how far the change reaches. The size picks a rung on the model ladder, and every card explains how its model was picked.
 - **Effort dial.** Five stops, *Fastest* to *Max*, spend less or more than Auto on each card, keeping its model where possible and moving the effort.
 - **Learning from outcomes.** For each project and card size, Clauto learns how cards turned out (clean, retried, blocked, or sent back by you) and moves future picks up or down by up to two rungs.
+- **Self-check.** When the AI says a card is done, its session goes over its own changes against the card once more and fixes what it missed, the follow-up you'd ask for by hand. Skipped on Fast and Fastest and on paired cards; can be turned off in Settings.
 - **Retries.** A failed run or test gets one more attempt on the next stronger option, within what Auto would spend. Run errors and test failures are counted separately.
 - **Budgets.** A budget per 5-hour window and a weekly cap, optionally planned by day from your account's real weekly reset. Budget checks cover the whole task, including the fix and review runs it usually needs. When the top card doesn't fit, a smaller card behind it may run first.
 - **Pacing.** Effort leans one step up when the week is heading well short of its cap, or one step down when it is heading past it.

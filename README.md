@@ -56,6 +56,7 @@ Know what a prompt costs before you send it, and let autopilot work through your
 - [Picking the model](#picking-the-model)
 - [Effort dial](#effort-dial)
 - [Learning from outcomes](#learning-from-outcomes)
+- [Self-check](#self-check)
 - [Retries](#retries)
 - [Budgets](#budgets)
 - [Running ahead](#running-ahead)
@@ -461,7 +462,8 @@ flowchart LR
   B -- yes --> BR["🌿 New branch<br/>clauto/#lt;slug#gt;"]
   BR --> D["🔨 Move to Doing"]
   D --> AI["🤖 Headless run<br/>with allowlist"]
-  AI --> TC{"🧪 Test<br/>command"}
+  AI --> SC["🔍 Checks its own<br/>work against the card"]
+  SC --> TC{"🧪 Test<br/>command"}
   TC -- fail --> FX["One fix attempt on<br/>the next stronger option"]
   FX --> TC
   TC -- pass --> CM["📝 Commit as you"]
@@ -471,7 +473,7 @@ flowchart LR
 
 1. **Branch.** Each new card gets its own `clauto/<slug>` branch from the configured base branch, including related cards. Branch names get a numeric suffix when needed. If the configured base is missing, the card is blocked with an explanation.
 2. **Doing.** The card moves to Doing.
-3. **Run.** The AI runs headless with the project's allowlist. It is told to do everything the card asks, in every place it applies, to build UI changes on the app's existing theme, styles and components, and to build and run the project's tests before it reports done.
+3. **Run.** The AI runs headless with the project's allowlist. It is told to do everything the card asks, in every place it applies, to build UI changes on the app's existing theme, styles and components, and to build and run the project's tests before it reports done. Then it goes over its own changes against the card once more in the same session (see [Self-check](#self-check)).
 4. **Test.** The test command runs (through `sh`, or `cmd.exe` on Windows). If it fails, the AI gets one fix attempt in the same session, on the next stronger option (see [Retries](#retries)).
 5. **Commit.** Changes are committed on the branch, split the way the AI proposes (usually one commit, more only for independent changes). Anything it didn't assign goes into the last commit, so there are no stray extra commits. Then the branch it started from is checked out again.
 6. **Testing.** The card moves to **Testing** (or **Done** if *auto-Done* is on and tests pass).
@@ -578,11 +580,17 @@ For each project and size of card (small, medium, big), Clauto marks how its fin
 - Tags and pins are your call and teach nothing. A failure under Fast or Fastest, or a success under Thorough or Max, counts half.
 - A card whose last round failed or was sent back starts its next round **a rung above** what that round ran on.
 
-This, [retries](#retries), [pacing](#pacing) and [running ahead](#running-ahead) are switched in **Settings → Smart picks**:
+This, [retries](#retries), the [self-check](#self-check), [pacing](#pacing) and [running ahead](#running-ahead) are switched in **Settings → Smart picks**:
 
 <p align="center">
   <img src="docs/screenshots/smart-picks.png" alt="Settings → Smart picks: switches for Learn from outcomes, Retry on a stronger option and Pace by the week, and Run ahead set to 2 cards" width="640" />
 </p>
+
+### Self-check
+
+When you prompt by hand, you read what the AI did and ask for what it missed before you try it. Unattended, nobody does, so once the AI says a card is done, autopilot continues the **same session** once: it reads its own `git diff` against the card, requirement by requirement, fixes what it missed, builds and runs the tests again, and proposes the commits for the whole card. Only then do the project's tests run.
+
+It costs a little more per card. It is skipped on Fast and Fastest, under the "work economically" note, after a test fix (the tests check that), and on paired cards, where the other provider reviews instead. Turn it off with *Check its own work* in Settings.
 
 ### Retries
 

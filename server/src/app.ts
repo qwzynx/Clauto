@@ -1088,7 +1088,7 @@ function parseSettings(body: unknown, prev: Settings): Settings {
     next.retentionDays = days;
   }
   if (has(b, 'lookahead')) next.lookahead = clamp(Math.round(number(b.lookahead, 'lookahead')), 0, 3);
-  for (const k of ['perProviderLimits', 'resumeOnWeeklyReset', 'startOnBoot', 'pacing', 'calibrate', 'escalate'] as const) if (has(b, k)) next[k] = boolField(b[k], prev[k]);
+  for (const k of ['perProviderLimits', 'resumeOnWeeklyReset', 'startOnBoot', 'pacing', 'calibrate', 'escalate', 'selfCheck'] as const) if (has(b, k)) next[k] = boolField(b[k], prev[k]);
 
   if (has(b, 'providers')) {
     if (!Array.isArray(b.providers) || !b.providers.length || !b.providers.every(isProvider)) throw new BadRequest(`providers must list at least one of ${PROVIDERS.join(', ')}`);
