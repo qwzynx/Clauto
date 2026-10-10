@@ -1,51 +1,107 @@
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:111110,45:16263b,80:3987e5,100:eb6834&height=190&section=header&text=Clauto&fontSize=68&fontColor=ffffff&fontAlignY=36&desc=Usage-aware%20prompting%20%C2%B7%20Obsidian%20Kanban%20autopilot&descAlignY=58&descSize=18" alt="Clauto" width="100%" />
+<img src="web/public/icon.svg" width="72" height="72" alt="Clauto logo" />
 
-<img src="web/public/icon.svg" width="84" height="84" alt="Clauto logo" />
+# Clauto
 
-<br />
-
-<a href="#-how-autopilot-works">
-  <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=500&size=19&pause=1300&color=3987E5&center=true&vCenter=true&width=640&lines=Know+what+a+prompt+costs+before+you+send+it;Autopilot+your+Obsidian+Kanban+board;Claude+Code+and+Codex%2C+side+by+side;Stays+inside+your+5-hour+and+weekly+limits;One+Node+process.+One+SQLite+file.+No+telemetry." alt="What Clauto does" />
-</a>
-
-<br />
-
-<img src="https://img.shields.io/badge/Claude_Code-CLI-D97757?style=for-the-badge&logo=claude&logoColor=white" alt="Claude Code" />
-<img src="https://img.shields.io/badge/Codex-ChatGPT-10A37F?style=for-the-badge&logo=openai&logoColor=white" alt="Codex (ChatGPT)" />
-<img src="https://img.shields.io/badge/Obsidian-Kanban-7C3AED?style=for-the-badge&logo=obsidian&logoColor=white" alt="Obsidian Kanban" />
-
-<br />
+**Usage-aware prompting and Obsidian Kanban autopilot for Claude Code and Codex.**<br />
+Know what a prompt costs before you send it, and let autopilot work through your board without eating your whole plan.
 
 <img src="https://img.shields.io/badge/status-pre--release-eb6834?style=flat-square" alt="Pre-release: no tagged release yet" />
+<img src="https://img.shields.io/badge/Claude_Code-CLI-D97757?style=flat-square&logo=claude&logoColor=white" alt="Claude Code" />
+<img src="https://img.shields.io/badge/Codex-ChatGPT-10A37F?style=flat-square&logo=openai&logoColor=white" alt="Codex (ChatGPT)" />
+<img src="https://img.shields.io/badge/Obsidian-Kanban-7C3AED?style=flat-square&logo=obsidian&logoColor=white" alt="Obsidian Kanban" />
 <img src="https://img.shields.io/badge/Node-%E2%89%A5%2024.12-5FA04E?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node 24.12 or later" />
-<img src="https://img.shields.io/badge/TypeScript-no_build_step-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
-<img src="https://img.shields.io/badge/Svelte-5-FF3E00?style=flat-square&logo=svelte&logoColor=white" alt="Svelte 5" />
-<img src="https://img.shields.io/badge/Tailwind-v4-38BDF8?style=flat-square&logo=tailwindcss&logoColor=white" alt="Tailwind CSS v4" />
-<img src="https://img.shields.io/badge/Hono-4-E36002?style=flat-square&logo=hono&logoColor=white" alt="Hono 4" />
-<img src="https://img.shields.io/badge/SQLite-node%3Asqlite-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite" />
-<br />
 <img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-informational?style=flat-square" alt="Linux, macOS and Windows" />
 <img src="https://img.shields.io/badge/telemetry-none-2ea44f?style=flat-square" alt="No telemetry" />
-<img src="https://img.shields.io/badge/runs-100%25_local-2ea44f?style=flat-square" alt="Runs locally" />
 <img src="https://img.shields.io/badge/license-personal_use-lightgrey?style=flat-square" alt="Personal-use license" />
-
-<br /><br />
-
-**[Install](#-install)** · **[Prompt mode](#-prompt-mode)** · **[Autopilot](#-how-autopilot-works)** · **[Claude & Codex](#-claude-codex-or-both)** · **[Review & push](#-review--push)** · **[Privacy](#️-data-and-privacy)** · **[Development](#️-development)**
 
 </div>
 
-<br />
+## Contents
 
-<p align="center">
-  <img src="docs/assets/hero.svg" alt="Clauto: a prompt composer with a usage estimate and a Low / Balanced / Max dial, next to a Kanban board that autopilot works through, with 5-hour and weekly usage gauges" width="100%" />
-</p>
+<table>
+<tr>
+<td valign="top" width="25%">
+
+**[🧭 Overview](#-overview)**
+- [What is Clauto?](#what-is-clauto)
+- [Highlights](#highlights)
+
+**[🚀 Getting started](#-getting-started)**
+- [Requirements](#requirements)
+- [Install](#install)
+- [First steps](#first-steps)
+
+</td>
+<td valign="top" width="25%">
+
+**[💻 Using Clauto](#-using-clauto)**
+- [Everyday commands](#everyday-commands)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Prompt mode](#prompt-mode)
+- [Projects](#projects)
+- [Plain Markdown lists](#plain-markdown-lists)
+- [Desktop widget](#desktop-widget)
+- [Phone access](#phone-access)
+
+</td>
+<td valign="top" width="25%">
+
+**[🤖 Autopilot](#-autopilot)**
+- [The life of a card](#the-life-of-a-card)
+- [Icebox ideas](#icebox-ideas)
+- [Linked notes](#linked-notes)
+- [Card notes](#card-notes)
+- [Picking the model](#picking-the-model)
+- [Effort dial](#effort-dial)
+- [Learning from outcomes](#learning-from-outcomes)
+- [Retries](#retries)
+- [Budgets](#budgets)
+- [Running ahead](#running-ahead)
+- [Pacing](#pacing)
+- [Controls](#controls)
+- [Git safety](#git-safety)
+- [Crash safety](#crash-safety)
+- [Review & push](#review--push)
+- [Trying a card](#trying-a-card)
+
+</td>
+<td valign="top" width="25%">
+
+**[🔀 Providers and usage](#-providers-and-usage)**
+- [Claude, Codex, or both](#claude-codex-or-both)
+- [Setting up Codex](#setting-up-codex)
+- [Subscription or API key](#subscription-or-api-key)
+- [Where the usage numbers come from](#where-the-usage-numbers-come-from)
+
+**[🔒 Security and privacy](#-security-and-privacy)**
+- [Permissions](#permissions)
+- [Data and privacy](#data-and-privacy)
+
+**[📚 Reference](#-reference)**
+- [Accessibility](#accessibility)
+- [Troubleshooting](#troubleshooting)
+- [How it fits together](#how-it-fits-together)
+- [Development](#development)
+
+**[📜 License](#-license)**
+
+</td>
+</tr>
+</table>
 
 ---
 
-## 🧭 What is Clauto?
+## 🧭 Overview
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/dashboard-light.png" />
+  <img src="docs/screenshots/dashboard-dark.png" alt="The Clauto dashboard: Claude and Codex usage gauges for the 5-hour window and the week, the autopilot panel with its effort dial and project lanes, the prompt composer with a usage estimate, and a chart of usage over time" width="100%" />
+</picture>
+
+### What is Clauto?
 
 Clauto sits between you and the AI coding CLIs you already use, **Claude Code** and **Codex (ChatGPT)**, and does two things:
 
@@ -53,7 +109,7 @@ Clauto sits between you and the AI coding CLIs you already use, **Claude Code** 
 <tr>
 <td width="50%" valign="top">
 
-### 💬 Prompt mode
+**💬 Prompt mode**
 
 Choose Claude or Codex, then type a prompt. Before you send it, Claude shows an **estimated usage range**, such as `~2–4% of 5h window`. Codex records tokens and reads your ChatGPT quotas separately.
 
@@ -64,7 +120,7 @@ After each Claude run, Clauto compares actual usage with the estimate and uses t
 </td>
 <td width="50%" valign="top">
 
-### 🤖 Autopilot
+**🤖 Autopilot**
 
 Clauto takes the top card of ***This week*** on each project's board and moves it **This week → Doing → Testing**, or to **Blocked** with the reason written on the card.
 
@@ -78,160 +134,56 @@ It stays within a **budget per 5-hour window** and a **weekly cap**, so there is
 
 Everything runs locally: **one Node process, one SQLite file**, and the `claude` and/or `codex` CLIs you already use. It works on **Linux, macOS and Windows**.
 
-### ✨ Highlights
+### Highlights
 
-<table>
-<tr>
-<td width="33%" valign="top">
-
-**📏 Usage estimates**<br />
-Each prompt shows a range against your 5-hour window before it runs. A regression fitted on your own runs corrects the range from the first run on.
-
-</td>
-<td width="33%" valign="top">
-
-**🪜 Model ladder**<br />
-Cards are sized by what they ask for. A typo fix starts mid-ladder, a big refactor climbs to the strongest model. Tags like `#opus max` take precedence.
-
-</td>
-<td width="33%" valign="top">
-
-**⚖️ Auto provider**<br />
-Each card runs on whichever account, Claude or Codex, has more room left under its own limits. Paired mode lets one implement and the other review.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-**🧠 Learns from outcomes**<br />
-Clean, retried, blocked or sent back: the next pick for that card size moves up or down by up to two rungs.
-
-</td>
-<td valign="top">
-
-**🛡️ Git-safe by design**<br />
-One branch per card, no force-pushes, no pushing unless you allow it, and your commits carry no AI attribution.
-
-</td>
-<td valign="top">
-
-**📅 Weekly pacing**<br />
-The weekly cap is split into days that start from your real weekly reset. Effort is leaned up or down by one step to stay on pace.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-**💾 Crash-safe**<br />
-Every step is written to SQLite before it happens. After a restart an interrupted task resumes its saved CLI session.
-
-</td>
-<td valign="top">
-
-**🧪 Try before merge**<br />
-**Try it** runs a card's branch in a separate worktree and opens the app, so your checkout isn't touched.
-
-</td>
-<td valign="top">
-
-**📱 Phone-ready PWA**<br />
-Use it from your phone over your LAN with a PIN, or over Tailscale without one.
-
-</td>
-</tr>
-</table>
+| | |
+| :-- | :-- |
+| 📏 **Usage estimates** | Each prompt shows a range against your 5-hour window before it runs. A regression fitted on your own runs corrects the range from the first run on. |
+| 🪜 **Model ladder** | Cards are sized by what they ask for. A typo fix starts mid-ladder, a big refactor climbs to the strongest model. Tags like `#opus max` take precedence. |
+| ⚖️ **Auto provider** | Each card runs on whichever account, Claude or Codex, has more room left under its own limits. Paired mode lets one implement and the other review. |
+| 🧠 **Learns from outcomes** | Clean, retried, blocked or sent back: the next pick for that card size moves up or down by up to two rungs. |
+| 🛡️ **Git-safe by design** | One branch per card, no force-pushes, no pushing unless you allow it, and your commits carry no AI attribution. |
+| 📅 **Weekly pacing** | The weekly cap is split into days that start from your real weekly reset. Effort is leaned up or down by one step to stay on pace. |
+| 💾 **Crash-safe** | Every step is written to SQLite before it happens. After a restart an interrupted task resumes its saved CLI session. |
+| 🧪 **Try before merge** | **Try it** runs a card's branch in a separate worktree and opens the app, so your checkout isn't touched. |
+| ⏱️ **Desktop widget** | An always-on-top circle on the edge of your screen shows how much of your limits is used. |
+| 📱 **Phone-ready PWA** | Use it from your phone over your LAN with a PIN, or over Tailscale without one. |
 
 ---
 
-<details>
-<summary><b>📑 Table of contents</b></summary>
+## 🚀 Getting started
 
-<br />
+### Requirements
 
-- [🧭 What is Clauto?](#-what-is-clauto)
-- [📋 Requirements](#-requirements)
-- [⚡ Install](#-install)
-- [🖥️ Everyday use](#️-everyday-use)
-  - [Keyboard shortcuts](#keyboard-shortcuts)
-  - [Phone access](#-phone-access)
-- [🏗️ How it fits together](#️-how-it-fits-together)
-- [💬 Prompt mode](#-prompt-mode)
-- [📁 Projects](#-projects)
-- [🔀 Claude, Codex, or both](#-claude-codex-or-both)
-- [🤖 How autopilot works](#-how-autopilot-works)
-  - [The life of a card](#the-life-of-a-card)
-  - [Icebox ideas](#-icebox-ideas)
-  - [Linked notes](#-linked-notes)
-  - [Card notes](#-card-notes)
-  - [Git safety](#️-git-safety)
-  - [Effort dial](#️-effort-dial)
-  - [Picking the model](#-picking-the-model)
-  - [Learning from outcomes](#-learning-from-outcomes)
-  - [Retries](#-retries)
-  - [Running ahead](#️-running-ahead)
-  - [Pacing](#-pacing)
-  - [Controls](#️-controls)
-  - [Budgets](#-budgets)
-  - [Crash safety](#-crash-safety)
-- [🚢 Review & push](#-review--push)
-  - [Trying a card](#-trying-a-card)
-- [💳 Subscription or API key](#-subscription-or-api-key)
-- [📊 Where the usage numbers come from](#-where-the-usage-numbers-come-from)
-- [🔐 Permissions](#-permissions)
-- [🗄️ Data and privacy](#️-data-and-privacy)
-- [♿ Accessibility](#-accessibility)
-- [🩺 Troubleshooting](#-troubleshooting)
-- [🛠️ Development](#️-development)
-- [📜 License](#-license)
-
-</details>
-
----
-
-## 📋 Requirements
-
-| | Requirement | Notes |
-| :-: | :-- | :-- |
-| <img src="https://skillicons.dev/icons?i=nodejs" width="28" alt="" /> | **Node ≥ 24.12** | The TypeScript server runs directly with Node's type stripping, with no build step. The installer can provide one. |
-| <img src="https://img.shields.io/badge/-%20-D97757?style=flat-square&logo=claude&logoColor=white" alt="" /> | **`claude`** (Claude Code) and/or the current **`codex`** CLI | On your `PATH`, already logged in. |
-| <img src="https://skillicons.dev/icons?i=git" width="28" alt="" /> | **git**, with your name and email set | Autopilot commits as you: `git config --global user.name "Your Name"` and `git config --global user.email you@example.com` |
+| Requirement | Notes |
+| :-- | :-- |
+| **Node ≥ 24.12** | The TypeScript server runs directly with Node's type stripping, with no build step. The installer can provide one. |
+| **`claude`** (Claude Code) and/or the current **`codex`** CLI | On your `PATH`, already logged in. |
+| **git**, with your name and email set | Autopilot commits as you: `git config --global user.name "Your Name"` and `git config --global user.email you@example.com` |
 
 > [!NOTE]
 > Only **git** has to be there beforehand (`winget install Git.Git` on Windows, `xcode-select --install` on macOS, your package manager on Linux). If Node or Claude Code is missing, the installer offers to install it for you.
 
----
-
-## ⚡ Install
+### Install
 
 > [!NOTE]
 > **There's no tagged release yet.** The installer and `clauto update` follow the `main` branch, so you always get the latest code. The first release will be 1.0.0; see the [CHANGELOG](CHANGELOG.md) for what it will include.
 
-One command:
-
-<table>
-<tr><th>🐧 Linux and 🍎 macOS</th></tr>
-<tr><td>
+**Linux and macOS**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/qwzynx/Clauto/main/install.sh | bash
 ```
 
-</td></tr>
-<tr><th>🪟 Windows (PowerShell or Command Prompt)</th></tr>
-<tr><td>
+**Windows** (PowerShell or Command Prompt)
 
 ```bat
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/qwzynx/Clauto/main/install.ps1 | iex"
 ```
 
-</td></tr>
-</table>
-
 This clones Clauto into `~/.clauto` (Windows: `%LOCALAPPDATA%\Programs\Clauto`; set `CLAUTO_DIR` to choose another folder) and runs the installer from there. **Running it again updates that copy.** If you already have a checkout, run `./install.sh` (Linux, macOS) or `install.cmd` (Windows, or double-click it) in it instead.
 
-### What the installer does
+#### What the installer does
 
 - [x] **Checks for git**, and stops with how to install it if it's missing. It never installs git itself.
 - [x] **Asks before installing anything else**, and installs nothing if you say no (Enter means no; pass `--yes` to agree up front):
@@ -244,15 +196,15 @@ This clones Clauto into `~/.clauto` (Windows: `%LOCALAPPDATA%\Programs\Clauto`; 
 
   | OS | Service |
   | --- | --- |
-  | 🐧 Linux | systemd user service; optionally also starts on boot, before login |
-  | 🍎 macOS | launchd agent (`~/Library/LaunchAgents/com.clauto.server.plist`) |
-  | 🪟 Windows | hidden launcher in your Startup folder that keeps the server running |
+  | Linux | systemd user service; optionally also starts on boot, before login |
+  | macOS | launchd agent (`~/Library/LaunchAgents/com.clauto.server.plist`) |
+  | Windows | hidden launcher in your Startup folder that keeps the server running |
 
 - [x] **Asks for a PIN** for phones on your LAN (and on Linux, whether to start on boot).
 - [x] **Opens the app.**
 
 <details>
-<summary><b>🚩 Installer flags</b></summary>
+<summary><b>Installer flags</b></summary>
 
 <br />
 
@@ -271,9 +223,21 @@ curl -fsSL https://raw.githubusercontent.com/qwzynx/Clauto/main/install.sh | bas
 
 </details>
 
+### First steps
+
+1. **Open Clauto** with `clauto open`, or from your app launcher.
+2. **Add your providers** in **Settings → Providers & billing**: Claude, Codex or both. A first start adds the CLI it finds.
+3. **Add a project** in **Projects → Add project**: the git repo, its Kanban board (or a Markdown task list) and a test command. See [Projects](#projects).
+4. **Plan some work**: put cards in the board's **This week** lane, top card first.
+5. **Start autopilot** from the Autopilot panel on the dashboard, and check its work in [Review & push](#review--push).
+
+A checklist on the dashboard walks you through the same steps the first time.
+
 ---
 
-## 🖥️ Everyday use
+## 💻 Using Clauto
+
+### Everyday commands
 
 | Command | What it does |
 | --- | --- |
@@ -320,79 +284,7 @@ With Chrome, Edge, Brave or Chromium installed, `clauto open` opens Clauto as it
 
 On macOS use <kbd>⌘</kbd> instead of <kbd>Ctrl</kbd>. Single-key shortcuts can be turned off in **Settings → Accessibility**.
 
-### ⏱️ Desktop widget
-
-Switch on **Desktop widget** at the top of the dashboard to put a small circle on the side of your screen, growing out of its edge, on top of every other window and outside the browser. It shows how much of the **5-hour limit** is used. With Claude and Codex both added it is their average, like the Usage panel's *Average* row. Its ring fills with the percentage and changes colour as it nears the limit: green up to 50%, then shading to amber by 70%, orange by 85% and red from 95%.
-
-The circle stays faint until the pointer is over it. Click it and it opens, where it is, into a panel grown out of the same edge: every provider you added, with how much of its 5-hour limit and of its weekly limit is used, coloured the same way, and when each resets. A small mark on each bar shows Clauto's own limit for autopilot: the 5-hour budget, and the weekly cap for today. Click the circle again, or move the pointer away for a moment, and it folds. Drag the circle along the edge to move it up or down; drag it away from the edge to carry it to the other side of the screen, where it flows back into the edge.
-
-The widget never takes the focus, so clicking it doesn't pull you out of a game or what you're typing in, and the mouse goes straight through everywhere around it. It stays above other windows, full-screen apps and games in borderless or windowed mode included. A game in exclusive full-screen mode draws over every window on the screen, so switch such a game to borderless to keep the widget in view.
-
-The widget is off by default. The first time you turn it on, Clauto downloads its desktop runtime ([Electron](https://www.electronjs.org), about 100 MB, once) into `desktop/node_modules`. After that it runs whenever Clauto runs, even with the Clauto window closed, until you switch it off on the dashboard or with *Turn off* in the widget. It appears on the computer Clauto runs on, so the switch isn't shown on a phone. On Linux, Clauto's service needs your desktop session: if the dashboard says there is no display, run `systemctl --user import-environment DISPLAY WAYLAND_DISPLAY` and `clauto restart`.
-
-### 📱 Phone access
-
-The server listens on all interfaces:
-
-| From | Access |
-| --- | --- |
-| 🖥️ this computer (`localhost`) | ✅ trusted |
-| 🔗 your Tailscale tailnet (`100.64.0.0/10`) | ✅ trusted |
-| 📶 other LAN devices | 🔑 PIN once per device (long-lived cookie) |
-
-Set the PIN (6–12 digits) in **Settings → Access**, or with `clauto set-pin`, which asks for it without echoing it. The PIN can only be changed from a trusted address. To install the PWA on a phone you need HTTPS, e.g. `tailscale serve 4711`. A tailnet address counts only when it arrives on the tailnet interface.
-
-> [!WARNING]
-> **Before you open it up, know this:**
-> - On a LAN the connection is plain HTTP.
-> - Anyone with the PIN can control Clauto, and that includes running commands on this computer through project test and run commands and the AI tools.
-> - Repeated wrong PINs lock PIN login for 15 minutes and send a notification.
-
-> [!CAUTION]
-> **Never expose Clauto to the internet**: no `tailscale funnel`, public tunnels or port forwarding. Behind a local proxy such as `tailscale serve`, a request is judged by the client address the proxy forwards.
-
-The API answers only to known host names, and accepts changes only as JSON from its own origin, so web pages you visit can't drive it through your browser. If you reach Clauto under another name, list it in `CLAUTO_ALLOWED_HOSTS` (comma-separated, `*.example.com` allowed) in the service's environment. See [SECURITY.md](SECURITY.md).
-
----
-
-## 🏗️ How it fits together
-
-```mermaid
-flowchart LR
-  UI["🖥️ Web app / PWA<br/>Svelte 5"] --> API
-  Phone["📱 Phone<br/>LAN + PIN · tailnet"] --> API
-
-  API["⚙️ Hono API<br/>host + origin checks"] --> Loop["🤖 Autopilot loop"]
-  API --> Est["📏 Estimator<br/>budgets · pacing"]
-
-  Loop <-->|"cards · notes"| Vault[("🗂️ Obsidian vault<br/>Kanban board .md")]
-  Loop <--> DB[("💾 clauto.db<br/>SQLite")]
-  Est <--> DB
-  Est -.->|"every 1–5 min<br/>no usage"| Limits["📊 Plan usage<br/>limits"]
-  Loop -->|"headless run"| Claude["claude CLI"]
-  Loop -->|"headless run"| Codex["codex CLI<br/>+ app-server"]
-
-  Claude -->|"edit · test"| Repo[("📦 Project repo<br/>clauto/* branches<br/>committed as you")]
-  Codex -->|"edit · test"| Repo
-
-  classDef core fill:#3987e51f,stroke:#3987e5,stroke-width:1.5px
-  classDef cli fill:#eb68341f,stroke:#eb6834,stroke-width:1.5px
-  class API,Loop,Est,DB core
-  class Claude,Codex cli
-```
-
-<p align="center"><sub>🔵 Clauto (one Node process) · 🟠 the AI CLIs you already use</sub></p>
-
-| Layer | What's there |
-| :-- | :-- |
-| **Server** | `server/src`: Hono API, the autopilot loop, the Kanban parser and watcher, Claude and Codex CLI runners, the usage estimator, budgets, pacing and card sizing |
-| **Web** | `web/src`: Svelte 5 + Tailwind v4, installable as a PWA, with a command palette, charts and a light/dark theme |
-| **Shared** | `shared/types.ts`, `shared/limits.ts`: types and limit math used by both sides |
-| **Storage** | One SQLite file through Node's built-in `node:sqlite`. No other database, no cloud. |
-
----
-
-## 💬 Prompt mode
+### Prompt mode
 
 The prompt composer is on the dashboard.
 
@@ -402,26 +294,27 @@ The prompt composer is on the dashboard.
 4. **Set the dial** to Low, Balanced or Max, or choose a model and effort yourself.
 5. **Run.** The prompt is sent exactly as written. On Low, a short "work economically" note is appended after it.
 
-> [!TIP]
-> After every Claude run, the actual usage is compared with the estimate. Prompts, autopilot tasks and Icebox idea runs each learn their own cost, so one kind doesn't skew another. The dashboard shows how often actual usage lands inside the estimated range.
+After every Claude run, the actual usage is compared with the estimate. Prompts, autopilot tasks and Icebox idea runs each learn their own cost, so one kind doesn't skew another. Every run's page shows what it used next to what was estimated:
 
----
+<p align="center">
+  <img src="docs/screenshots/run-detail.png" alt="A run's details: Claude, sonnet at high effort, used 0.98% of the 5-hour window against an estimate of 0.3–1.4%, marked in range, with its duration and token counts" width="100%" />
+</p>
 
-## 📁 Projects
+### Projects
 
 In **Projects → Add project**, set:
 
 | Field | What it's for |
 | :-- | :-- |
 | **Project folder** | The git repo the AI works in. |
-| **Kanban board** | The Obsidian Kanban `.md` file, a [plain Markdown task list](#-plain-markdown-lists), or the folder it's in (a folder with no Kanban board falls back to its `TODO.md`, `TASKS.md`, `ROADMAP.md` or `BACKLOG.md`). Clauto reads and writes only this file in your vault, plus it reads the notes a card links to (see [Linked notes](#-linked-notes)). Use *Create board / Add missing lanes* to get the standard lanes. You can also copy [`templates/Project Board.md`](templates/Project%20Board.md) into your vault's templates folder and make boards from it in Obsidian. |
+| **Kanban board** | The Obsidian Kanban `.md` file, a [plain Markdown task list](#plain-markdown-lists), or the folder it's in (a folder with no Kanban board falls back to its `TODO.md`, `TASKS.md`, `ROADMAP.md` or `BACKLOG.md`). Clauto reads and writes only this file in your vault, plus it reads the notes a card links to (see [Linked notes](#linked-notes)). Use *Create board / Add missing lanes* to get the standard lanes. You can also copy [`templates/Project Board.md`](templates/Project%20Board.md) into your vault's templates folder and make boards from it in Obsidian. |
 | **Test command** | Run after every card. A failure gets one fix attempt, then the card is blocked. |
 | **Base branch** | Every new card's `clauto/<slug>` branch starts here. |
 | **Model & effort** | The **dial** (Low / Auto / Max), or a pinned model and effort, plus the autopilot provider. |
-| **Allowed permissions** | The tool allowlist. See [Permissions](#-permissions). |
+| **Allowed permissions** | The tool allowlist. See [Permissions](#permissions). |
 | **Extra instructions** | Optional text added to every run in the project. |
 | **Push branch** *(optional)* | The branch *Review & push* merges finished cards into and pushes. Empty means the base branch. |
-| **Run command** + **app address** *(optional)* | How to start the app, so you can [try a card](#-trying-a-card) before merging it. |
+| **Run command** + **app address** *(optional)* | How to start the app, so you can [try a card](#trying-a-card) before merging it. |
 
 The standard lanes:
 
@@ -431,8 +324,10 @@ The standard lanes:
                           queue
 ```
 
+Projects are an **ordered list**, and autopilot goes through them by priority (drag to reorder).
+
 <details>
-<summary><b>🏷️ Tags, the dial and pinned models</b></summary>
+<summary><b>Tags, the dial and pinned models</b></summary>
 
 <br />
 
@@ -444,12 +339,12 @@ A card can override the project's model and effort with a tag such as `#opus max
 #opus/max   #opus-max   #opus_max   #opus:max   #{{opus max}}
 ```
 
-The dial reads **Low / Auto / Max**. On **Auto** (the default), autopilot sizes up each card and picks what does it best: even a typo fix starts from the middle of the ladder, and bigger cards climb to the strongest model and effort. A card is sized by what it asks for, not by how long it is (see [Picking the model](#-picking-the-model)). **Low** and **Max** keep it to the cheaper or stronger part of the ladder.
+The dial reads **Low / Auto / Max**. On **Auto** (the default), autopilot sizes up each card and picks what does it best: even a typo fix starts from the middle of the ladder, and bigger cards climb to the strongest model and effort. A card is sized by what it asks for, not by how long it is (see [Picking the model](#picking-the-model)). **Low** and **Max** keep it to the cheaper or stronger part of the ladder.
 
 </details>
 
 <details>
-<summary><b>🌿 Push branch, for teams</b></summary>
+<summary><b>Push branch, for teams</b></summary>
 
 <br />
 
@@ -457,116 +352,79 @@ When several people run Clauto on the same repo, each can pick a push branch of 
 
 </details>
 
-Projects are an **ordered list**, and autopilot goes through them by priority (drag to reorder).
+### Plain Markdown lists
+
+You don't need Obsidian. Any `.md` file without Kanban front matter works as a task list: `## Section` headings with bullets under them (`- task`, `* task` or `- [ ] task`, with indented lines as the task's details).
+
+- **Every section is work to do**, top to bottom, and its open tasks count as This week. Ticked tasks (`- [x]`) are skipped, and so are bullets in code blocks or front matter.
+- **Clauto keeps its own sections at the end of the file.** It adds `## Doing`, `## Testing`, `## Blocked` and `## Done` there the first time a task goes to one of them. Tasks in Done get a ticked box.
+- **Connecting a list tidies it once.** When you save a project with a new list, tasks already ticked off move into `## Done`, in their order. Tasks you tick later stay where they are and count as done.
+- **A requeued task goes back to the top of the section it came from.** Clauto remembers that section in the task's hidden marker, and also tells the AI which section the task is from.
+- **Sections named after a lane are left alone.** A `## Backlog` or `## Icebox` you write yourself isn't worked on. Add `## Icebox` if you want Clauto's ideas.
+- **Ids and notes are HTML comments** (`<!-- clauto:1b8f1a -->`, `<!-- ↳ … -->`), so they stay hidden on GitHub, in VS Code's preview and in Obsidian.
+
+```markdown
+## Auth
+
+- Rate limit the API
+
+## Done
+
+- [x] Add login page <!-- clauto:1b8f1a § Auth -->
+  with a remember-me box
+  <!-- ↳ 2026-10-10 14:02 · made the change · 3% (est 2–7%) · tests pass -->
+```
+
+A list inside the repo is fine: like a board, it's never committed as the AI's work.
+
+### Desktop widget
+
+<img src="docs/screenshots/widget.png" alt="The desktop widget opened from the edge of the screen: 35% of the 5-hour limit used on average, with Claude at 69% of its 5-hour limit and 19% of its week, and Codex at 0% and 39%, each with its reset time" width="300" align="right" />
+
+Switch on **Desktop widget** at the top of the dashboard to put a small circle on the side of your screen, growing out of its edge, on top of every other window and outside the browser. It shows how much of the **5-hour limit** is used. With Claude and Codex both added it is their average, like the Usage panel's *Average* row. Its ring fills with the percentage and changes colour as it nears the limit: green up to 50%, then shading to amber by 70%, orange by 85% and red from 95%.
+
+The circle stays faint until the pointer is over it. Click it and it opens, where it is, into a panel grown out of the same edge: every provider you added, with how much of its 5-hour limit and of its weekly limit is used, coloured the same way, and when each resets. A small mark on each bar shows Clauto's own limit for autopilot: the 5-hour budget, and the weekly cap for today. Click the circle again, or move the pointer away for a moment, and it folds. Drag the circle along the edge to move it up or down; drag it away from the edge to carry it to the other side of the screen, where it flows back into the edge.
+
+The widget never takes the focus, so clicking it doesn't pull you out of a game or what you're typing in, and the mouse goes straight through everywhere around it. It stays above other windows, full-screen apps and games in borderless or windowed mode included. A game in exclusive full-screen mode draws over every window on the screen, so switch such a game to borderless to keep the widget in view.
+
+The widget is off by default. The first time you turn it on, Clauto downloads its desktop runtime ([Electron](https://www.electronjs.org), about 100 MB, once) into `desktop/node_modules`. After that it runs whenever Clauto runs, even with the Clauto window closed, until you switch it off on the dashboard or with *Turn off* in the widget. It appears on the computer Clauto runs on, so the switch isn't shown on a phone. On Linux, Clauto's service needs your desktop session: if the dashboard says there is no display, run `systemctl --user import-environment DISPLAY WAYLAND_DISPLAY` and `clauto restart`.
+
+<br clear="right" />
+
+### Phone access
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/phone-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/phone-light.png" />
+  <img src="docs/screenshots/phone-dark.png" alt="Clauto on a phone: the usage gauges and the autopilot panel, with a tab bar for Home, History, Runs, Projects and Settings" width="260" align="right" />
+</picture>
+
+The server listens on all interfaces:
+
+| From | Access |
+| --- | --- |
+| this computer (`localhost`) | ✅ trusted |
+| your Tailscale tailnet (`100.64.0.0/10`) | ✅ trusted |
+| other LAN devices | 🔑 PIN once per device (long-lived cookie) |
+
+Set the PIN (6–12 digits) in **Settings → Access**, or with `clauto set-pin`, which asks for it without echoing it. The PIN can only be changed from a trusted address. To install the PWA on a phone you need HTTPS, e.g. `tailscale serve 4711`. A tailnet address counts only when it arrives on the tailnet interface.
+
+The API answers only to known host names, and accepts changes only as JSON from its own origin, so web pages you visit can't drive it through your browser. If you reach Clauto under another name, list it in `CLAUTO_ALLOWED_HOSTS` (comma-separated, `*.example.com` allowed) in the service's environment. See [SECURITY.md](SECURITY.md).
+
+<br clear="right" />
+
+> [!WARNING]
+> **Before you open it up, know this:**
+> - On a LAN the connection is plain HTTP.
+> - Anyone with the PIN can control Clauto, and that includes running commands on this computer through project test and run commands and the AI tools.
+> - Repeated wrong PINs lock PIN login for 15 minutes and send a notification.
+
+> [!CAUTION]
+> **Never expose Clauto to the internet**: no `tailscale funnel`, public tunnels or port forwarding. Behind a local proxy such as `tailscale serve`, a request is judged by the client address the proxy forwards.
 
 ---
 
-## 🔀 Claude, Codex, or both
-
-Add the providers you use in **Settings → Providers & billing**. Clauto only checks, shows and runs the ones you add, so a CLI you don't have never shows up as an error. A first start adds the CLI it finds; **Auto** and **Both** appear once two are added. [docs/providers.md](docs/providers.md) describes how a new provider, such as Kimi or a local model, would fit in.
-
-Choose **Claude** or **Codex (ChatGPT)** in the prompt composer. Each project's **Model & effort → Autopilot provider** selects one of:
-
-| Mode | What happens |
-| :-- | :-- |
-| ⚖️ **Auto** | Each card runs on whichever account has more room left under its own limits. |
-| 🟠 **Claude** | Every card runs on Claude. Existing projects continue using Claude. |
-| 🟢 **Codex** | Every card runs on Codex. |
-| 🤝 **Both** | One provider implements, the other reviews, on the same task branch. |
-
-### ⚖️ Auto
-
-"Room left" is the lesser of the window budget and today's weekly cap still unused, after what the card is expected to need.
-
-```mermaid
-flowchart TD
-  A["Card is next"] --> T{"Tag or<br/>pinned model?"}
-  T -- "Claude model" --> C["Run on Claude"]
-  T -- "on Codex's ladder" --> X["Run on Codex"]
-  T -- no --> S{"Codex added<br/>and set up?"}
-  S -- no --> C
-  S -- yes --> H{"Which accounts are<br/>held back?"}
-  H -- "both" --> W["⏳ Card waits"]
-  H -- "only Codex" --> C
-  H -- "only Claude" --> X
-  H -- "neither" --> R{"Compare room left<br/>under each one's limits"}
-  R -- "Claude has more" --> C
-  R -- "Codex has more" --> X
-  R -- "about even" --> D["Default provider<br/>(Settings → Providers & billing)"]
-```
-
-An account is **held back** when its cap is reached, its limit is hit, it's unavailable, or too little budget is left for the card. The card's *picked up* note says which account it went to and why:
-
-```
-auto → Codex: more room left (70% of its limits, Claude 35%)
-```
-
-### 🤝 Both
-
-Choose **Claude implements → Codex reviews** or **Codex implements → Claude reviews**.
-
-```mermaid
-sequenceDiagram
-  autonumber
-  participant A as Autopilot
-  participant I as Implementer
-  participant R as Reviewer
-  participant G as Task branch
-  A->>I: Card + linked notes
-  I->>G: Changes
-  I-->>A: Implementation summary
-  A->>R: Card, linked notes, summary, repository changes
-  R->>G: Fixes concrete issues, checks missed requirements
-  A->>G: Test command → commit
-```
-
-The runs are sequential on the same task branch. A paused or interrupted review resumes its own saved session, and both providers appear separately in Runs. Paired cards wait for room on both accounts.
-
-### 🎛️ Runs on: one switch for every project
-
-The Autopilot panel's **Runs on** control overrides every project at once: **Per project** (the default) follows each project's own setting, while **Auto**, **Claude** and **Codex** apply to every project, paired ones included (they then run without the review). It applies from the next card, like the effort dial, and is also in the status popover and the command palette. Icebox ideas run on the account the card about to start uses, with that provider's Icebox model.
-
-<details>
-<summary><b>🟢 Setting up Codex</b></summary>
-
-<br />
-
-```sh
-npm install -g @openai/codex
-codex login          # sign in with ChatGPT (not needed to bill an OpenAI API key instead)
-```
-
-To bill an OpenAI API key rather than your ChatGPT plan, see [Subscription or API key](#-subscription-or-api-key). Restart the service after installing a CLI so it sees the updated `PATH`. `CLAUTO_CODEX_BIN` can override the executable path.
-
-- **Settings → Providers & billing** shows how each account stands and has the default provider.
-- **Settings → Models** has a ladder for each provider. Each step's model is chosen from a list: Claude's models, and the ones Codex lists for your ChatGPT account (read from the Codex CLI, which takes no usage). *Other model…* takes any name.
-- Codex's ladder starts as the CLI's default model at each of its efforts; add smaller models so small cards can run on them. Clauto runs Codex at efforts up to xhigh, so Max maps to xhigh.
-- A card can name a model on Codex's ladder with a tag, as with Claude.
-
-**Sandboxing.** Codex uses a controlled permission profile with project writes, read-only git metadata and no command network access. Idea runs are read-only. Configured vault paths are denied, as with Claude. This requires a current CLI with permission-profile support; older versions fail without falling back to unrestricted execution. Claude's tool allowlist and auto-permission toggle apply only to Claude. Codex does not load the user's config or exec-policy rules, and inherited OpenAI API keys are removed, so runs use the ChatGPT login or the API key chosen in Settings and nothing else. Network-dependent setup commands may need to be run outside the Codex task first.
-
-Protocol references: [non-interactive Codex](https://learn.chatgpt.com/docs/non-interactive-mode), [account rate limits](https://learn.chatgpt.com/docs/app-server), and [permission profiles](https://learn.chatgpt.com/docs/permissions).
-
-</details>
-
-<details>
-<summary><b>📊 Usage with two accounts</b></summary>
-
-<br />
-
-The Usage panel defaults to **all accounts**: a compact table with a row per account and, on top, their **average**, each with its usage window and week as small gauges, the limit they are measured against and when they reset. The dropdown focuses on one account at full size, with where its use is heading. The top bar, usage-history chart, run list and run detail also identify the provider.
-
-- Window budgets and weekly caps apply **separately to each account**.
-- Under *Settings → Autopilot limits*, **Same for both** gives both accounts the same limits, and **Per provider** gives Claude and Codex their own (for example, to keep most of Claude for yourself and let autopilot use Codex freely).
-- Codex quotas come from the official `codex app-server` `account/rateLimits/read` RPC, every five minutes and after runs, without sending a usage-check prompt. Unavailable readings show an explanation and the last successful reading's timestamp.
-- Codex token counts are saved per run. Until Clauto has learned how tokens convert to quota from your runs, Codex shows no per-run quota estimate, rather than borrowing Claude's.
-- Account percentages are **never summed**: the average is their mean, while each account keeps its own quota.
-
-</details>
-
----
-
-## 🤖 How autopilot works
+## 🤖 Autopilot
 
 > [!IMPORTANT]
 > Autopilot only takes cards from **This week**, top card first. **Backlog is yours**, and so are your own Icebox cards.
@@ -614,39 +472,14 @@ flowchart LR
 1. **Branch.** Each new card gets its own `clauto/<slug>` branch from the configured base branch, including related cards. Branch names get a numeric suffix when needed. If the configured base is missing, the card is blocked with an explanation.
 2. **Doing.** The card moves to Doing.
 3. **Run.** The AI runs headless with the project's allowlist. It is told to do everything the card asks, in every place it applies, to build UI changes on the app's existing theme, styles and components, and to build and run the project's tests before it reports done.
-4. **Test.** The test command runs (through `sh`, or `cmd.exe` on Windows). If it fails, the AI gets one fix attempt in the same session, on the next stronger option (see [Retries](#-retries)).
+4. **Test.** The test command runs (through `sh`, or `cmd.exe` on Windows). If it fails, the AI gets one fix attempt in the same session, on the next stronger option (see [Retries](#retries)).
 5. **Commit.** Changes are committed on the branch, split the way the AI proposes (usually one commit, more only for independent changes). Anything it didn't assign goes into the last commit, so there are no stray extra commits. Then the branch it started from is checked out again.
 6. **Testing.** The card moves to **Testing** (or **Done** if *auto-Done* is on and tests pass).
 
 > [!NOTE]
 > **Blocked.** A card goes to Blocked when the AI asks a question, its runs error twice or its tests fail twice, or it needs a permission you haven't allowed. Clauto writes why on the card and commits any partial work to the task branch. Answer on the card and drag it back to This week to retry it as a new round. The retry continues on the same branch, and the partial-work commit is folded into the final commits.
 
-### 📄 Plain Markdown lists
-
-You don't need Obsidian. Any `.md` file without Kanban front matter works as a task list: `## Section` headings with bullets under them (`- task`, `* task` or `- [ ] task`, with indented lines as the task's details).
-
-- **Every section is work to do**, top to bottom, and its open tasks count as This week. Ticked tasks (`- [x]`) are skipped, and so are bullets in code blocks or front matter.
-- **Clauto keeps its own sections at the end of the file.** It adds `## Doing`, `## Testing`, `## Blocked` and `## Done` there the first time a task goes to one of them. Tasks in Done get a ticked box.
-- **Connecting a list tidies it once.** When you save a project with a new list, tasks already ticked off move into `## Done`, in their order. Tasks you tick later stay where they are and count as done.
-- **A requeued task goes back to the top of the section it came from.** Clauto remembers that section in the task's hidden marker, and also tells the AI which section the task is from.
-- **Sections named after a lane are left alone.** A `## Backlog` or `## Icebox` you write yourself isn't worked on. Add `## Icebox` if you want Clauto's ideas.
-- **Ids and notes are HTML comments** (`<!-- clauto:1b8f1a -->`, `<!-- ↳ … -->`), so they stay hidden on GitHub, in VS Code's preview and in Obsidian.
-
-```markdown
-## Auth
-
-- Rate limit the API
-
-## Done
-
-- [x] Add login page <!-- clauto:1b8f1a § Auth -->
-  with a remember-me box
-  <!-- ↳ 2026-10-10 14:02 · made the change · 3% (est 2–7%) · tests pass -->
-```
-
-A list inside the repo is fine: like a board, it's never committed as the AI's work.
-
-### 🧊 Icebox ideas
+### Icebox ideas
 
 Before it starts a card, autopilot makes sure the project's Icebox holds **exactly 5 of its own ideas**.
 
@@ -656,7 +489,7 @@ Before it starts a card, autopilot makes sure the project's Icebox holds **exact
 - When you move an idea out of the Icebox or delete it, a new one replaces it before the next card.
 - If the AI returns no usable ideas, the card still goes ahead and the Icebox is tried again before the next one. Boards without an Icebox lane are skipped.
 
-### 🔗 Linked notes
+### Linked notes
 
 If a card links to other notes (`[[Note]]`, `![[Note]]`, `[text](Note.md)`), Clauto reads them and adds them to the prompt under the card. They're resolved the way Obsidian does: by path, or by name anywhere in the vault, nearest to the board first.
 
@@ -670,7 +503,7 @@ If a card links to other notes (`[[Note]]`, `![[Note]]`, `[text](Note.md)`), Cla
 > [!IMPORTANT]
 > **The AI never gets access to the vault itself.** Every Claude run (autopilot, prompts, probes) gets permission deny rules for each configured vault, so its own tools can't read, search, list or edit anything there. If a project folder sits inside a vault, only that folder is open to it.
 
-### 📝 Card notes
+### Card notes
 
 Every move adds a **hidden Obsidian comment** to the card, so the history stays in the Markdown source without cluttering the rendered card:
 
@@ -679,37 +512,12 @@ Every move adds a **hidden Obsidian comment** to the card, so the history stays 
 	%% ↳ 2026-09-27 14:02 · made the change · 3% (est 2–7%) · clauto/1b8f1a-cache-avatars@fa8792b · tests pass %%
 ```
 
-### 🛡️ Git safety
+### Picking the model
 
-| | Guarantee |
-| :-: | :-- |
-| 🚫 | **Autopilot never pushes** unless you turn on *Allow pushing* for the project. Even then it only pushes `clauto/*` branches, never with force. The base branch (or the push branch, if set) is pushed only when you press **Merge & push** in *Review & push*. |
-| ✍️ | **Commits are yours.** Clauto removes any `Co-Authored-By` or "Generated with" lines, and Claude runs have attribution turned off. |
-| ⏸️ | **A dirty working tree**, or a repo where git has no `user.name`/`user.email` to commit as, puts the project **on hold** with one notification, instead of blocking cards. It resumes by itself once that's fixed. |
-| 🗂️ | **A board file inside the repo**, or in a subfolder of it, is never committed as the AI's work. |
-| 🧱 | **A board missing a lane** autopilot needs (This week, Doing, Blocked, Testing, and Done with *auto-Done*) puts the project on hold with the missing lanes named. |
-| 🔁 | **If the AI committed or switched branches anyway**, Clauto returns to the task branch and keeps its commits as the card's work. A branch with no changes never goes straight to Done. |
-
-### 🎚️ Effort dial
-
-One dial for all of autopilot, with five stops. On **Auto** each card runs on what its project's dial (or pinned model, or tag) picks for it. The other stops start from that same pick and spend less or more on the card:
-
-| Stop | Spend vs. Auto | Retries may climb to | "Work economically" note |
-| :-- | :-: | :-: | :-: |
-| 🐇 **Fastest** | ≈ ⅙ | Auto's own pick | ✅ |
-| 🏃 **Fast** | ≈ ⅓ | Auto's own pick | ✅ |
-| ⚖️ **Auto** | 1× | 1.6× | |
-| 🔍 **Thorough** | 1.6× | 2.5× | |
-| 🏔️ **Max** | 2.5× | 4× | |
-
-Within that budget the card **keeps its model whenever it can and only the effort moves**, so a big card that Auto would run on Opus at max effort runs on Opus at medium on Fast, and at low on Fastest. Only a card whose model doesn't fit the budget at any effort moves to a cheaper model. A pinned or tagged model always stays, and a tag that names its effort (`#opus max`) runs exactly as written. A change applies from the next card.
-
-### 🪜 Picking the model
-
-**A card's tag wins, then the project's pinned model and effort, then the project's dial.**
+**A card's tag wins, then the project's pinned model and effort, then the project's dial.** Each provider has a ladder of models and efforts, cheapest first, which you can edit in **Settings → Models**:
 
 <p align="center">
-  <img src="docs/assets/ladder.svg" alt="Claude's default ladder of nine rungs, from haiku at low effort to opus at max effort, with the bands the Low, Auto and Max dial settings allow" width="100%" />
+  <img src="docs/screenshots/models.png" alt="Settings → Models: Claude's ladder of nine steps, from Haiku at low effort through Sonnet to Opus at max effort, with a tab for Codex's ladder" width="640" />
 </p>
 
 On **Auto** the card is sized first, from what it asks for. Its first verb sets where it starts:
@@ -739,7 +547,21 @@ opus/high · size .57 (feature, 3 criteria, 2 files) · +1 rung: 3 of last 6 mid
 
 In paired mode the reviewer is picked the same way, a rung below the implementer and under the same effort setting; only the effort of a tag or pin carries over to it, since the model is the implementer's.
 
-### 📈 Learning from outcomes
+### Effort dial
+
+One dial for all of autopilot, with five stops. On **Auto** each card runs on what its project's dial (or pinned model, or tag) picks for it. The other stops start from that same pick and spend less or more on the card:
+
+| Stop | Spend vs. Auto | Retries may climb to | "Work economically" note |
+| :-- | :-: | :-: | :-: |
+| 🐇 **Fastest** | ≈ ⅙ | Auto's own pick | ✅ |
+| 🏃 **Fast** | ≈ ⅓ | Auto's own pick | ✅ |
+| ⚖️ **Auto** | 1× | 1.6× | |
+| 🔍 **Thorough** | 1.6× | 2.5× | |
+| 🏔️ **Max** | 2.5× | 4× | |
+
+Within that budget the card **keeps its model whenever it can and only the effort moves**, so a big card that Auto would run on Opus at max effort runs on Opus at medium on Fast, and at low on Fastest. Only a card whose model doesn't fit the budget at any effort moves to a cheaper model. A pinned or tagged model always stays, and a tag that names its effort (`#opus max`) runs exactly as written. A change applies from the next card.
+
+### Learning from outcomes
 
 For each project and size of card (small, medium, big), Clauto marks how its finished cards turned out:
 
@@ -756,21 +578,43 @@ For each project and size of card (small, medium, big), Clauto marks how its fin
 - Tags and pins are your call and teach nothing. A failure under Fast or Fastest, or a success under Thorough or Max, counts half.
 - A card whose last round failed or was sent back starts its next round **a rung above** what that round ran on.
 
-Turn it off with *Learn from outcomes* in Settings.
+This, [retries](#retries), [pacing](#pacing) and [running ahead](#running-ahead) are switched in **Settings → Smart picks**:
 
-### 🔁 Retries
+<p align="center">
+  <img src="docs/screenshots/smart-picks.png" alt="Settings → Smart picks: switches for Learn from outcomes, Retry on a stronger option and Pace by the week, and Run ahead set to 2 cards" width="640" />
+</p>
 
-A run that errors and tests that fail are **counted apart**, and a card is blocked when either happens twice. Each retry goes on the **next stronger option** instead of the same one: more effort, or a stronger model, but never above what Auto would spend on that card (see the [effort dial](#️-effort-dial) table) and not without dropping the "work economically" note.
+### Retries
+
+A run that errors and tests that fail are **counted apart**, and a card is blocked when either happens twice. Each retry goes on the **next stronger option** instead of the same one: more effort, or a stronger model, but never above what Auto would spend on that card (see the [effort dial](#effort-dial) table) and not without dropping the "work economically" note.
 
 A pinned model or a tag without an effort only gets more effort, and a tag that names its effort stays as written. The new pick is saved with the task, so a restart resumes on it. Turn it off with *Retry on a stronger option* in Settings.
 
-### ⏭️ Running ahead
+### Budgets
+
+| Limit | Default | What happens at it |
+| :-- | :-: | :-- |
+| **Budget per 5-hour window** (Codex: per usage window) | 60% | Autopilot waits for the window to reset. |
+| **Weekly cap** | 80% | Autopilot stops completely until you change the limits (optionally, until the weekly reset). |
+| **Cap by day** *(optional)* | ≈ 11.4% a day | A used-up day share waits for the next day to start, not for midnight. |
+
+<p align="center">
+  <img src="docs/screenshots/limits.png" alt="Settings → Autopilot limits: sliders for the budget per usage window and the weekly cap, each showing current use, with switches to plan the cap by day and to resume after the weekly reset" width="640" />
+</p>
+
+The budgets and caps are each account's own with *Per provider* limits, or the same for both with *Same for both*. Either way each account is measured against its own quota.
+
+- **Before a card starts**, Clauto checks that the whole task fits what is left: the top of its first run's estimated range (the p75 once the estimate has learned from 12 or more of your runs, else the p90), plus what the later runs a task usually needs, learned from your finished tasks (fix runs, the review). A card that doesn't fit waits for the next window, or lets a smaller one [run ahead](#running-ahead). In a fresh window (5% used or less) a card starts regardless, or nothing big would ever run. In paired mode the second provider's run is checked against its own account.
+- **With the cap planned by day**, each day gets a part of the week and the days add up to the weekly cap (with an 80% cap, about 11% a day when spread evenly). Raising one day lowers the others in proportion, and moving the cap scales them all. The days count from the weekly reset once Clauto knows it: a Thursday 09:00 reset starts the first day on Thursday at 09:00, and the shares are read from Thursday on.
+- **Resets.** Clauto remembers the 5-hour and weekly reset times, checks the clock every minute while it waits, and continues once a reset has passed. If a limit is hit and the reset time is unknown, Claude's usage report (read every few minutes) shows when it's lifted. Without the report, Clauto waits 5 hours, the longest a window lasts, and then checks.
+
+### Running ahead
 
 If the top card needs more than is left of the window budget, autopilot looks at the next few cards, in order, and starts the first that fits, with a `ran ahead of "…"` note on its card. The top card is checked first on every pass, so it starts as soon as it fits.
 
 Only that wait lets a later card go first: the weekly cap, a used-up day share, an unavailable provider and a hit usage limit hold everything. *Run ahead* in Settings is how many cards to look at (2 by default, 0 turns it off, 3 at most).
 
-### 🧭 Pacing
+### Pacing
 
 With the plan's limits reported, autopilot leans each Auto or dial pick **one effort step**:
 
@@ -786,7 +630,7 @@ At this pace the budget runs out at 16:40
 
 …and a "leaning up one step" chip. Tags and pins aren't leaned. Turn it off with *Pace by the week* in Settings.
 
-### 🕹️ Controls
+### Controls
 
 | Control | What it does |
 | :-- | :-- |
@@ -797,33 +641,24 @@ At this pace the budget runs out at 16:40
 - While a task waits (paused, outside active hours, or for a limit or an outage), its unfinished changes are **parked in a temporary commit** on its branch and your checkout goes back to the base branch, so your own work isn't mixed into the card's. Resuming restores them exactly as the AI left them; the temporary commit never reaches the final history. If you left uncommitted changes of your own in the meantime, the task waits for you to commit or stash them.
 - If **three cards in a row** are blocked because their runs keep erroring (an expired login, a broken CLI), autopilot pauses with a notification instead of blocking the whole lane.
 
-### 💰 Budgets
+### Git safety
 
-<p align="center">
-  <img src="docs/assets/budget.svg" alt="A 5-hour window gauge at 42% used with a 60% budget, and the weekly cap of 80% split into seven daily shares from the weekly reset" width="100%" />
-</p>
+| | Guarantee |
+| :-: | :-- |
+| 🚫 | **Autopilot never pushes** unless you turn on *Allow pushing* for the project. Even then it only pushes `clauto/*` branches, never with force. The base branch (or the push branch, if set) is pushed only when you press **Merge & push** in *Review & push*. |
+| ✍️ | **Commits are yours.** Clauto removes any `Co-Authored-By` or "Generated with" lines, and Claude runs have attribution turned off. |
+| ⏸️ | **A dirty working tree**, or a repo where git has no `user.name`/`user.email` to commit as, puts the project **on hold** with one notification, instead of blocking cards. It resumes by itself once that's fixed. |
+| 🗂️ | **A board file inside the repo**, or in a subfolder of it, is never committed as the AI's work. |
+| 🧱 | **A board missing a lane** autopilot needs (This week, Doing, Blocked, Testing, and Done with *auto-Done*) puts the project on hold with the missing lanes named. |
+| 🔁 | **If the AI committed or switched branches anyway**, Clauto returns to the task branch and keeps its commits as the card's work. A branch with no changes never goes straight to Done. |
 
-| Limit | Default | What happens at it |
-| :-- | :-: | :-- |
-| **Budget per 5-hour window** (Codex: per usage window) | 60% | Autopilot waits for the window to reset. |
-| **Weekly cap** | 80% | Autopilot stops completely until you change the limits (optionally, until the weekly reset). |
-| **Cap by day** *(optional)* | ≈ 11.4% a day | A used-up day share waits for the next day to start, not for midnight. |
-
-The budgets and caps are each account's own with *Per provider* limits, or the same for both with *Same for both*. Either way each account is measured against its own quota.
-
-- **Before a card starts**, Clauto checks that the whole task fits what is left: the top of its first run's estimated range (the p75 once the estimate has learned from 12 or more of your runs, else the p90), plus what the later runs a task usually needs, learned from your finished tasks (fix runs, the review). A card that doesn't fit waits for the next window, or lets a smaller one [run ahead](#️-running-ahead). In a fresh window (5% used or less) a card starts regardless, or nothing big would ever run. In paired mode the second provider's run is checked against its own account.
-- **With the cap planned by day**, each day gets a part of the week and the days add up to the weekly cap (with an 80% cap, about 11% a day when spread evenly). Raising one day lowers the others in proportion, and moving the cap scales them all. The days count from the weekly reset once Clauto knows it: a Thursday 09:00 reset starts the first day on Thursday at 09:00, and the shares are read from Thursday on.
-- **Resets.** Clauto remembers the 5-hour and weekly reset times, checks the clock every minute while it waits, and continues once a reset has passed. If a limit is hit and the reset time is unknown, Claude's usage report (read every few minutes) shows when it's lifted. Without the report, Clauto waits 5 hours, the longest a window lasts, and then checks.
-
-### 💾 Crash safety
+### Crash safety
 
 - Every step is written to SQLite **before** it happens.
 - After a crash or restart, an interrupted task resumes its saved CLI session (`--resume`). If that session is gone, it starts afresh from the card. Finished work is never run again.
 - CLI processes left running by a crash are stopped when Clauto starts again, so two runs never work in one checkout.
 
----
-
-## 🚢 Review & push
+### Review & push
 
 Every project has a **Review & push** button (on the Projects list and the project page), with a badge for the number of finished cards. It works like a pull request for everything autopilot finished. Below, "base branch" means the project's push branch when one is set.
 
@@ -849,7 +684,7 @@ flowchart LR
   - If the push fails (e.g. the remote moved on), the merge stays local and the dialog offers to push again.
 - Merging is refused while autopilot or a prompt is working in the project, or while the repo has uncommitted changes. Autopilot leaves the project alone while a merge runs.
 
-### 🧪 Trying a card
+### Trying a card
 
 Press **Try it** on a card in Testing (in the project's board panel, or in *Review & push*) to start that version of the app:
 
@@ -861,7 +696,111 @@ One app runs per project: trying another card stops the first. **Stop** ends it,
 
 ---
 
-## 💳 Subscription or API key
+## 🔀 Providers and usage
+
+### Claude, Codex, or both
+
+Add the providers you use in **Settings → Providers & billing**. Clauto only checks, shows and runs the ones you add, so a CLI you don't have never shows up as an error. A first start adds the CLI it finds; **Auto** and **Both** appear once two are added. [docs/providers.md](docs/providers.md) describes how a new provider, such as Kimi or a local model, would fit in.
+
+<p align="center">
+  <img src="docs/screenshots/providers.png" alt="Settings → Providers & billing: the default provider, and Claude and Codex both connected, each billed through its subscription with an API key option" width="640" />
+</p>
+
+Choose **Claude** or **Codex (ChatGPT)** in the prompt composer. Each project's **Model & effort → Autopilot provider** selects one of:
+
+| Mode | What happens |
+| :-- | :-- |
+| ⚖️ **Auto** | Each card runs on whichever account has more room left under its own limits. |
+| 🟠 **Claude** | Every card runs on Claude. Existing projects continue using Claude. |
+| 🟢 **Codex** | Every card runs on Codex. |
+| 🤝 **Both** | One provider implements, the other reviews, on the same task branch. |
+
+#### Auto
+
+"Room left" is the lesser of the window budget and today's weekly cap still unused, after what the card is expected to need.
+
+```mermaid
+flowchart TD
+  A["Card is next"] --> T{"Tag or<br/>pinned model?"}
+  T -- "Claude model" --> C["Run on Claude"]
+  T -- "on Codex's ladder" --> X["Run on Codex"]
+  T -- no --> S{"Codex added<br/>and set up?"}
+  S -- no --> C
+  S -- yes --> H{"Which accounts are<br/>held back?"}
+  H -- "both" --> W["⏳ Card waits"]
+  H -- "only Codex" --> C
+  H -- "only Claude" --> X
+  H -- "neither" --> R{"Compare room left<br/>under each one's limits"}
+  R -- "Claude has more" --> C
+  R -- "Codex has more" --> X
+  R -- "about even" --> D["Default provider<br/>(Settings → Providers & billing)"]
+```
+
+An account is **held back** when its cap is reached, its limit is hit, it's unavailable, or too little budget is left for the card. The card's *picked up* note says which account it went to and why:
+
+```
+auto → Codex: more room left (70% of its limits, Claude 35%)
+```
+
+#### Both
+
+Choose **Claude implements → Codex reviews** or **Codex implements → Claude reviews**.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant A as Autopilot
+  participant I as Implementer
+  participant R as Reviewer
+  participant G as Task branch
+  A->>I: Card + linked notes
+  I->>G: Changes
+  I-->>A: Implementation summary
+  A->>R: Card, linked notes, summary, repository changes
+  R->>G: Fixes concrete issues, checks missed requirements
+  A->>G: Test command → commit
+```
+
+The runs are sequential on the same task branch. A paused or interrupted review resumes its own saved session, and both providers appear separately in Runs. Paired cards wait for room on both accounts.
+
+#### Runs on: one switch for every project
+
+The Autopilot panel's **Runs on** control overrides every project at once: **Per project** (the default) follows each project's own setting, while **Auto**, **Claude** and **Codex** apply to every project, paired ones included (they then run without the review). It applies from the next card, like the effort dial, and is also in the status popover and the command palette. Icebox ideas run on the account the card about to start uses, with that provider's Icebox model.
+
+<details>
+<summary><b>Usage with two accounts</b></summary>
+
+<br />
+
+The Usage panel defaults to **all accounts**: a compact table with a row per account and, on top, their **average**, each with its usage window and week as small gauges, the limit they are measured against and when they reset. The dropdown focuses on one account at full size, with where its use is heading. The top bar, usage-history chart, run list and run detail also identify the provider.
+
+- Window budgets and weekly caps apply **separately to each account**.
+- Under *Settings → Autopilot limits*, **Same for both** gives both accounts the same limits, and **Per provider** gives Claude and Codex their own (for example, to keep most of Claude for yourself and let autopilot use Codex freely).
+- Codex quotas come from the official `codex app-server` `account/rateLimits/read` RPC, every five minutes and after runs, without sending a usage-check prompt. Unavailable readings show an explanation and the last successful reading's timestamp.
+- Codex token counts are saved per run. Until Clauto has learned how tokens convert to quota from your runs, Codex shows no per-run quota estimate, rather than borrowing Claude's.
+- Account percentages are **never summed**: the average is their mean, while each account keeps its own quota.
+
+</details>
+
+### Setting up Codex
+
+```sh
+npm install -g @openai/codex
+codex login          # sign in with ChatGPT (not needed to bill an OpenAI API key instead)
+```
+
+To bill an OpenAI API key rather than your ChatGPT plan, see [Subscription or API key](#subscription-or-api-key). Restart the service after installing a CLI so it sees the updated `PATH`. `CLAUTO_CODEX_BIN` can override the executable path.
+
+- **Settings → Providers & billing** shows how each account stands and has the default provider.
+- **Settings → Models** has a ladder for each provider. Each step's model is chosen from a list: Claude's models, and the ones Codex lists for your ChatGPT account (read from the Codex CLI, which takes no usage). *Other model…* takes any name.
+- Codex's ladder starts as the CLI's default model at each of its efforts; add smaller models so small cards can run on them. Clauto runs Codex at efforts up to xhigh, so Max maps to xhigh.
+- A card can name a model on Codex's ladder with a tag, as with Claude.
+
+**Sandboxing.** Codex uses a controlled permission profile with project writes, read-only git metadata and no command network access. Idea runs are read-only. Configured vault paths are denied, as with Claude. This requires a current CLI with permission-profile support; older versions fail without falling back to unrestricted execution. Claude's tool allowlist and auto-permission toggle apply only to Claude. Codex does not load the user's config or exec-policy rules, and inherited OpenAI API keys are removed, so runs use the ChatGPT login or the API key chosen in Settings and nothing else. Network-dependent setup commands may need to be run outside the Codex task first.
+
+Protocol references: [non-interactive Codex](https://learn.chatgpt.com/docs/non-interactive-mode), [account rate limits](https://learn.chatgpt.com/docs/app-server), and [permission profiles](https://learn.chatgpt.com/docs/permissions).
+
+### Subscription or API key
 
 By default runs use the plan each CLI is logged in to: your Claude plan for Claude, your ChatGPT plan for Codex. In **Settings → Providers & billing** each provider can switch to **API key** on its own, and its runs will bill an API key per token instead: an Anthropic key for Claude, an OpenAI key for Codex. Everything still goes through Claude Code or the Codex CLI, so tools, permissions, sandboxing and resuming work the same way.
 
@@ -876,9 +815,13 @@ By default runs use the plan each CLI is logged in to: your Claude plan for Clau
 - Claude's spend is the cost Claude Code reports for each run. Codex reports tokens but not their cost, so Clauto estimates each run's cost at list prices ($1.25 per million input tokens, $0.125 cached, $10 output). Check the OpenAI dashboard for the exact bill.
 - A 429 from the API is a per-minute rate limit, so autopilot waits a minute and continues.
 
----
+### Where the usage numbers come from
 
-## 📊 Where the usage numbers come from
+Every prompt, task and idea run is listed under **Runs**, with what it used next to its estimate:
+
+<p align="center">
+  <img src="docs/screenshots/runs.png" alt="The Runs page: a table of prompt, task and branch runs with their model, kind, start time, the share of the 5-hour window each used and its estimated range" width="100%" />
+</p>
 
 ```mermaid
 flowchart LR
@@ -891,7 +834,7 @@ flowchart LR
 ```
 
 <details open>
-<summary><b>🟠 Claude</b></summary>
+<summary><b>Claude</b></summary>
 
 <br />
 
@@ -904,7 +847,7 @@ If the login can't be read (for example, the token has expired and no run has re
 </details>
 
 <details>
-<summary><b>🟢 Codex</b></summary>
+<summary><b>Codex</b></summary>
 
 <br />
 
@@ -921,7 +864,7 @@ It learns the conversion to % the same way (low quantile of the stretches it mea
 </details>
 
 <details>
-<summary><b>📐 Estimates and forecasts</b></summary>
+<summary><b>Estimates and forecasts</b></summary>
 
 <br />
 
@@ -934,7 +877,9 @@ It learns the conversion to % the same way (low quantile of the stretches it mea
 
 ---
 
-## 🔐 Permissions
+## 🔒 Security and privacy
+
+### Permissions
 
 Each project has an **allowlist**: Read / Edit / Write / Glob / Grep, read-only git, `ls`, your test command, and whatever you add.
 
@@ -949,17 +894,17 @@ Each project has an **allowlist**: Read / Edit / Write / Glob / Grep, read-only 
 > - On autopilot cards, **git commands that commit, switch branches or rewrite history**: `commit`, `checkout`, `switch`, `branch`, `reset`, `rebase`, `merge`, `stash`, `tag`. Clauto does those itself.
 > - **Your vault**: every run gets deny rules for each configured vault.
 
----
+See also [Phone access](#phone-access) for who can reach Clauto, and [SECURITY.md](SECURITY.md) for its trust boundaries and how to report a vulnerability.
 
-## 🗄️ Data and privacy
+### Data and privacy
 
 All state is in one SQLite file, **`clauto.db`**: settings, projects, runs, tasks, board history and usage snapshots. **Clauto has no telemetry.** The prompts, cards and files the AI works with go to Anthropic or OpenAI through their CLIs. Clauto itself only reads your usage limits from Anthropic. See the [privacy policy](PRIVACY.md), also on the **Privacy** page in the app.
 
 | OS | Data folder |
 | --- | --- |
-| 🐧 Linux | `~/.local/share/clauto` |
-| 🍎 macOS | `~/Library/Application Support/Clauto` |
-| 🪟 Windows | `%LOCALAPPDATA%\Clauto` |
+| Linux | `~/.local/share/clauto` |
+| macOS | `~/Library/Application Support/Clauto` |
+| Windows | `%LOCALAPPDATA%\Clauto` |
 
 **Settings → Privacy & data** offers:
 
@@ -975,24 +920,24 @@ Desktop notifications use `notify-send` on Linux, Notification Center on macOS a
 
 ---
 
-## ♿ Accessibility
+## 📚 Reference
+
+### Accessibility
 
 **Settings → Accessibility** applies right away, on that device only:
 
 | Setting | What it does |
 | --- | --- |
-| 🎞️ Motion | Follow the system, reduce, or allow full motion |
-| 🔠 Text size | 90% to 150% |
-| 🌗 Contrast | Stronger text, borders and focus rings, and solid bars instead of translucent ones |
-| 🎨 Status colors | A color-blind safe palette; status also shows as a shape |
-| ⌨️ Single-key shortcuts | On or off |
-| 🔔 Notification time | How long notifications stay up |
+| Motion | Follow the system, reduce, or allow full motion |
+| Text size | 90% to 150% |
+| Contrast | Stronger text, borders and focus rings, and solid bars instead of translucent ones |
+| Status colors | A color-blind safe palette; status also shows as a shape |
+| Single-key shortcuts | On or off |
+| Notification time | How long notifications stay up |
 
 The app also follows the system's reduced motion, contrast and transparency settings. Everything works with a keyboard, and pages are announced to screen readers.
 
----
-
-## 🩺 Troubleshooting
+### Troubleshooting
 
 | Symptom | Why | Fix |
 | :-- | :-- | :-- |
@@ -1005,10 +950,45 @@ The app also follows the system's reduced motion, contrast and transparency sett
 | A new CLI **isn't found** | The service started before it was installed | `clauto restart` so the service sees the updated `PATH` |
 | Codex shows **no estimate** | It hasn't learned the token → quota conversion yet | Run a few Codex cards or prompts; estimates appear by themselves |
 | Can't install the PWA on a phone | Installing needs HTTPS | `tailscale serve 4711` |
+| The desktop widget says there's **no display** (Linux) | The service doesn't have your desktop session | `systemctl --user import-environment DISPLAY WAYLAND_DISPLAY`, then `clauto restart` |
 
----
+### How it fits together
 
-## 🛠️ Development
+```mermaid
+flowchart LR
+  UI["🖥️ Web app / PWA<br/>Svelte 5"] --> API
+  Phone["📱 Phone<br/>LAN + PIN · tailnet"] --> API
+
+  API["⚙️ Hono API<br/>host + origin checks"] --> Loop["🤖 Autopilot loop"]
+  API --> Est["📏 Estimator<br/>budgets · pacing"]
+
+  Loop <-->|"cards · notes"| Vault[("🗂️ Obsidian vault<br/>Kanban board .md")]
+  Loop <--> DB[("💾 clauto.db<br/>SQLite")]
+  Est <--> DB
+  Est -.->|"every 1–5 min<br/>no usage"| Limits["📊 Plan usage<br/>limits"]
+  Loop -->|"headless run"| Claude["claude CLI"]
+  Loop -->|"headless run"| Codex["codex CLI<br/>+ app-server"]
+
+  Claude -->|"edit · test"| Repo[("📦 Project repo<br/>clauto/* branches<br/>committed as you")]
+  Codex -->|"edit · test"| Repo
+
+  classDef core fill:#3987e51f,stroke:#3987e5,stroke-width:1.5px
+  classDef cli fill:#eb68341f,stroke:#eb6834,stroke-width:1.5px
+  class API,Loop,Est,DB core
+  class Claude,Codex cli
+```
+
+<p align="center"><sub>🔵 Clauto (one Node process) · 🟠 the AI CLIs you already use</sub></p>
+
+| Layer | What's there |
+| :-- | :-- |
+| **Server** | `server/src`: Hono API, the autopilot loop, the Kanban parser and watcher, Claude and Codex CLI runners, the usage estimator, budgets, pacing and card sizing |
+| **Web** | `web/src`: Svelte 5 + Tailwind v4, installable as a PWA, with a command palette, charts and a light/dark theme |
+| **Desktop** | `desktop/`: the optional Electron widget, started and stopped by the server |
+| **Shared** | `shared/types.ts`, `shared/limits.ts`: types and limit math used by both sides |
+| **Storage** | One SQLite file through Node's built-in `node:sqlite`. No other database, no cloud. |
+
+### Development
 
 ```sh
 npm run dev       # API on :4712 (data in .clauto-dev/) + Vite UI on http://localhost:5173, on any OS
@@ -1018,23 +998,18 @@ npm run check     # tsc + svelte-check
 
 The dev UI listens on this computer only. To try it from a phone, set `CLAUTO_DEV_HOST=1`; the API still asks that phone for the PIN.
 
-<div align="center">
-
-<img src="https://skillicons.dev/icons?i=nodejs,ts,svelte,tailwind,vite,sqlite,git&theme=dark" alt="Node.js, TypeScript, Svelte, Tailwind CSS, Vite, SQLite, Git" />
-
-</div>
-
 | Layer | Choice |
 | :-- | :-- |
 | Runtime | Node ≥ 24.12, running TypeScript directly through type stripping |
 | API | [Hono](https://hono.dev/) on `@hono/node-server` |
 | Storage | SQLite through the built-in `node:sqlite` |
 | UI | [Svelte 5](https://svelte.dev/) + [Vite](https://vite.dev/) + [Tailwind CSS v4](https://tailwindcss.com/), Inter and JetBrains Mono |
+| Desktop widget | [Electron](https://www.electronjs.org), downloaded on first use |
 | Process spawning | `cross-spawn` for the `claude` and `codex` CLIs on every OS |
 | Tests | `node --test`, with fake Claude and Codex CLIs, temporary git repos and boards |
 
 <details>
-<summary><b>📂 Project layout</b></summary>
+<summary><b>Project layout</b></summary>
 
 <br />
 
@@ -1052,6 +1027,7 @@ Clauto/
 │   │   ├── providers.ts     # Claude vs Codex: ladders, limits, Auto provider
 │   │   ├── pick.ts          # model + effort choice for prompts and cards
 │   │   ├── runner.ts        # runs, sessions, resume
+│   │   ├── widget.ts        # starts and stops the desktop widget
 │   │   ├── autopilot/       # loop, task, git, ideas, ship (Review & push), preview (Try it), hours
 │   │   ├── kanban/          # Obsidian Kanban parser, board writer, link resolver, watcher
 │   │   ├── usage/           # estimator, calibrate, budget, forecast, lean (pacing), sizing, spend
@@ -1061,14 +1037,15 @@ Clauto/
 ├── web/
 │   ├── public/              # icon, PWA manifest, service worker
 │   └── src/
-│       ├── routes/          # Dashboard, Projects, Runs, History, Settings, Privacy, …
-│       ├── components/      # composer, now (autopilot + usage), runs, settings, …
+│       ├── routes/          # Dashboard, Projects, Runs, History, Settings, Privacy, Widget, …
+│       ├── components/      # composer, now (autopilot + usage), runs, settings, widget, …
 │       ├── charts/          # usage, tasks, estimate vs actual
 │       ├── shell/           # app shell, command palette, shortcuts, status
 │       └── ui/              # gauges, meters, dialogs, menus, …
-├── shared/                  # types.ts, limits.ts
+├── desktop/                 # Electron desktop widget (main.js, preload.cjs)
+├── shared/                  # types.ts, limits.ts, review.ts
 ├── templates/               # Project Board.md for Obsidian
-└── docs/                    # README assets, design notes
+└── docs/                    # screenshots, provider notes, design prompts
 ```
 
 </details>
@@ -1081,9 +1058,3 @@ Copyright © 2026 qwzynx. All rights reserved. You may install and run Clauto fo
 
 > [!NOTE]
 > Clauto is not affiliated with or endorsed by Anthropic or OpenAI. Claude and Claude Code are trademarks of Anthropic; Codex and ChatGPT are trademarks of OpenAI.
-
-<div align="center">
-
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:eb6834,45:3987e5,100:111110&height=110&section=footer" alt="" width="100%" />
-
-</div>
