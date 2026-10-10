@@ -17,6 +17,7 @@ import {
 } from './service.ts';
 import { isMac, isWin, npmEnv, which } from './platform.ts';
 import { VERSION } from './version.ts';
+import { desktopStale, stopDesktopProcesses } from './widget.ts';
 
 export const DEFAULT_PORT = 4711;
 
@@ -510,11 +511,23 @@ export async function update(port: number): Promise<void> {
   const after = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
   if (before === after && webBuiltAtHead()) return say('Already up to date.');
   run('npm', ['install', '--no-audit', '--no-fund']);
-  // The desktop widget's runtime is only installed once the widget is turned on; once it is, keep it in step.
-  if (existsSync(join(root, 'desktop/node_modules'))) run('npm', ['ci', '--prefix', 'desktop', '--no-audit', '--no-fund']);
+  // The desktop widget's runtime is only installed once the widget is turned on. When an update changes it, the
+  // widget must not be running from it (Windows won't replace files in use), so Clauto stops, taking the widget
+  // with it, and starts again at the end.
+  let stopped = false;
+  const desktop = join(root, 'desktop');
+  if (desktopStale(desktop)) {
+    if (await isRunning(port)) {
+      await stop();
+      stopped = true;
+    }
+    stopDesktopProcesses(desktop);
+    run('npm', ['ci', '--prefix', 'desktop', '--no-audit', '--no-fund']);
+  }
   run('npm', ['run', 'build']);
   markBuilt();
-  if (await isRunning(port)) await restart(port);
+  if (stopped) await start(port);
+  else if (await isRunning(port)) await restart(port);
   say('Updated.');
 }
 

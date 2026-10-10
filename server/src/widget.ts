@@ -1,14 +1,14 @@
 // The desktop widget: a small always-on-top window on this computer's desktop, outside the browser, showing
 // how much of the window budget is left per hour. It is the web UI's #/widget page in a frameless Electron
 // window (desktop/), which Clauto installs the first time it is turned on and runs while it is on.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import crossSpawn from 'cross-spawn';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { WidgetStatus } from '../../shared/types.ts';
 import type { Hub } from './hub.ts';
-import { isMac, isWin, killTree, npmEnv, trackChild } from './platform.ts';
+import { isMac, isWin, killTree, npmEnv, sleepSync, trackChild } from './platform.ts';
 import { repoRoot } from './service.ts';
 
 const TAIL = 2000;
@@ -109,7 +109,37 @@ export class DesktopWidget {
   }
 }
 
-const desktopDir = () => join(repoRoot(), 'desktop');
+export const desktopDir = () => join(repoRoot(), 'desktop');
+
+/**
+ * Whether what is installed in desktop/node_modules differs from desktop/package-lock.json, going by the
+ * record npm keeps of what it installed: an update that changed the widget's runtime, or an install that
+ * was cut short. Nothing installed at all is not stale: the widget installs it when it is turned on.
+ */
+export function desktopStale(dir = desktopDir()): boolean {
+  if (!existsSync(join(dir, 'node_modules'))) return false;
+  try {
+    const want: Record<string, { version?: string }> = JSON.parse(readFileSync(join(dir, 'package-lock.json'), 'utf8')).packages ?? {};
+    const have: Record<string, { version?: string }> = JSON.parse(readFileSync(join(dir, 'node_modules/.package-lock.json'), 'utf8')).packages ?? {};
+    return Object.keys(want).some((k) => k !== '' && have[k]?.version !== want[k].version) || Object.keys(have).some((k) => !(k in want));
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Windows won't delete a program's files while it runs, so a widget still running (or left behind by a
+ * crash) would stop npm from replacing them. Stop every process running from this folder's Electron.
+ * Elsewhere files in use can be replaced, and nothing needs to stop.
+ */
+export function stopDesktopProcesses(dir = desktopDir()) {
+  if (!isWin) return;
+  const exe = join(dir, 'node_modules', 'electron', 'dist').toLowerCase().replace(/'/g, "''");
+  const ps = `Get-CimInstance Win32_Process -Filter "Name='electron.exe'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.ToLower().StartsWith('${exe}') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; 1 }`;
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
+  // Give Windows a moment to let go of the files of what was stopped.
+  if (r.stdout?.trim()) sleepSync(1000);
+}
 
 /** The Electron binary the desktop folder installed, or null before it is. */
 function electronPath(dir: string): string | null {
@@ -132,6 +162,8 @@ export function electronLauncher(dir = desktopDir(), dataDir?: string): WidgetLa
     installed: () => electronPath(dir) !== null,
     install: () =>
       new Promise<void>((resolve, reject) => {
+        // npm ci starts by deleting the folder: nothing may be running from it.
+        stopDesktopProcesses(dir);
         // cross-spawn: npm is npm.cmd on Windows
         const child = crossSpawn('npm', ['ci', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: dir, env: npmEnv(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
         let out = '';
