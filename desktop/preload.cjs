@@ -1,16 +1,22 @@
-// What the widget page (web/src/routes/Widget.svelte) may ask of its window. Each call resolves to the
-// side of the screen the widget is docked to, 'left' or 'right'.
+// What the widget page (web/src/routes/Widget.svelte) may ask of its window: a see-through strip down one
+// side of the screen (desktop/main.js). Coordinates are the window's own, or the screen's where it says so.
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('clautoWidget', {
-  /** Open the panel, `height` px tall. */
-  expand: (height) => ipcRenderer.invoke('widget:expand', Number(height)),
-  /** Fold back to the circle. */
-  collapse: () => ipcRenderer.invoke('widget:collapse'),
-  /** While dragging the circle: put the window's top-left corner here (screen coordinates). */
+  /** { edge: 'left' | 'right', ratio: how far down the circle is (0..1), platform }. */
+  layout: () => ipcRenderer.invoke('widget:layout'),
+  /** Called with a new layout when the screen changes under it. */
+  onLayout: (fn) => ipcRenderer.on('widget:layout', (_e, layout) => fn(layout)),
+  /** Whether the mouse reaches the page (over the widget) or goes through to what is under it. */
+  setInteractive: (on) => ipcRenderer.invoke('widget:interactive', on === true),
+  /** Linux only: the rectangle the mouse reaches, as the window can't pass the rest through by itself. */
+  setRegion: (r) => ipcRenderer.invoke('widget:region', r && { x: Number(r.x), y: Number(r.y), width: Number(r.width), height: Number(r.height) }),
+  /** Slid along the edge: remember how far down (0..1). */
+  place: (ratio) => ipcRenderer.invoke('widget:place', Number(ratio)),
+  /** Dragged loose: put the window's top-left corner here (screen coordinates). */
   moveTo: (x, y) => ipcRenderer.invoke('widget:move', Number(x), Number(y)),
-  /** After a drag: snap to the nearer side of the screen. */
-  dock: () => ipcRenderer.invoke('widget:dock'),
+  /** Let go with the circle's centre here (screen coordinates): join the nearer side. Resolves to the layout and the window's new corner. */
+  dock: (x, y) => ipcRenderer.invoke('widget:dock', Number(x), Number(y)),
   /** Open Clauto in the browser. */
   openApp: () => ipcRenderer.invoke('widget:open'),
 });

@@ -1,13 +1,22 @@
 <script lang="ts" module>
-  /** What the desktop widget's window offers the page (desktop/preload.cjs). Each call resolves to the side it is docked to. */
+  type Edge = 'left' | 'right';
+  interface Layout {
+    edge: Edge;
+    /** How far down the circle sits, as a share of the strip's height. */
+    ratio: number;
+    platform: string;
+  }
+  /** What the desktop widget's window offers the page (desktop/preload.cjs). */
   interface WidgetBridge {
-    expand(height: number): Promise<Edge>;
-    collapse(): Promise<Edge>;
-    moveTo(x: number, y: number): Promise<Edge>;
-    dock(): Promise<Edge>;
+    layout(): Promise<Layout>;
+    onLayout(fn: (l: Layout) => void): void;
+    setInteractive(on: boolean): Promise<void>;
+    setRegion(r: { x: number; y: number; width: number; height: number }): Promise<void>;
+    place(ratio: number): Promise<void>;
+    moveTo(x: number, y: number): Promise<void>;
+    dock(x: number, y: number): Promise<(Layout & { x: number; y: number }) | null>;
     openApp(): Promise<void>;
   }
-  type Edge = 'left' | 'right';
   declare global {
     interface Window {
       clautoWidget?: WidgetBridge;
@@ -16,106 +25,258 @@
 </script>
 
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount } from 'svelte';
   import { PROVIDER_SHORT } from '../../../shared/types.ts';
   import { app } from '../lib/store.svelte.ts';
   import { setDesktopWidget } from '../lib/actions.ts';
   import { clockTime, countdownShort, pct } from '../lib/format.ts';
+  import { dur } from '../lib/motion.svelte.ts';
   import { averageRateLeft } from '../shell/status.svelte.ts';
+  import { blob, easeInOut, easeOut, easeOutBack, fillPath, morph, panel, rimPath } from '../components/widget/shape.ts';
   import StatusDot from '../ui/StatusDot.svelte';
   import Icon from '../components/Icon.svelte';
 
-  // The desktop widget (server/src/widget.ts runs it in its own always-on-top window, desktop/main.js):
-  // a circle at the side of the screen with what is left of the window budget per hour, averaged over
-  // the accounts, and a panel with each account's numbers when it is clicked. Opened in a browser, with
-  // no window to move, it shows the same thing in the corner of the page.
+  // The desktop widget. Its window (desktop/main.js) is a see-through strip down one side of the screen;
+  // this page draws in it a circle grown out of the edge, with what is left of the window budget per hour,
+  // and opens it into a panel grown out of the edge the same way. The mouse goes through the strip
+  // everywhere but the widget. Drag the circle along the edge to move it, or away from the edge to carry
+  // it to the other side. Opened in a browser it draws the same at the right of the page.
   const bridge = typeof window !== 'undefined' ? window.clautoWidget : undefined;
+
+  /** The circle: its radius, the ring's, and how far its centre is from the edge. */
+  const R = 24;
+  const RING = 18;
+  const DIST = 30;
+  /** How far along the edge the circle's fillets reach beyond it. */
+  const SPREAD = 30;
+  /** The open panel: its width, half its header's height (the circle sits in the middle of it), its fillets. */
+  const PW = 300;
+  const HEAD = 32;
+  const FILLET = 20;
+  /** Dragged this far from the edge, the circle comes loose and the window follows the pointer. */
+  const LOOSEN = 110;
+  /** Gone from under the pointer this long, the open panel folds. */
+  const LINGER_MS = 1400;
 
   const avg = $derived(averageRateLeft());
   const live = $derived(app.connected && !!app.state);
   const tone = $derived(live ? avg.tone : 'off');
 
-  let open = $state(false);
-  /** Laid out but not shown yet: the window grows to the panel's measured height first. */
-  let measuring = $state(false);
+  let W = $state(340);
+  let H = $state(typeof window !== 'undefined' ? window.innerHeight : 800);
   let edge = $state<Edge>('right');
-  let panel = $state<HTMLElement>();
+  let platform = $state('');
+  let placed = $state(false);
+  /** The circle's centre, px from the strip's top. */
+  let cy = $state(0);
+  /** Its centre's distance from the edge: more while it snaps back after being carried. */
+  let dist = $state(DIST);
+  /** 1 grown out of the edge, 0 a loose circle. */
+  let attach = $state(1);
+  /** 0 folded … 1 open (a spring passes 1 for a moment). */
+  let t = $state(0);
+  /** The panel's text: 0 hidden … 1 shown. */
+  let content = $state(0);
+  let open = $state(false);
+  let dir = $state<'down' | 'up'>('down');
+  let hovering = $state(false);
+  /** For the frame the window jumps to the other side, so nothing flashes in between. */
+  let hidden = $state(false);
+  let bodyNatural = $state(0);
+
+  const minCy = R + SPREAD + 6;
+  const clampCy = (y: number) => Math.min(Math.max(y, minCy), Math.max(minCy, H - minCy));
 
   onMount(() => {
     document.documentElement.classList.add('widget-mode');
     document.title = 'Clauto widget';
-    // A reload (the server restarting) starts folded: fold the window to match, in case it was open.
-    void bridge?.collapse().then((e) => (edge = e));
+    const place = (l: Layout) => {
+      edge = l.edge;
+      platform = l.platform;
+      cy = clampCy(l.ratio * H);
+      placed = true;
+    };
+    if (bridge) {
+      void bridge.layout().then(place);
+      bridge.onLayout((l) => {
+        void collapse();
+        place(l);
+      });
+    } else {
+      place({ edge: 'right', ratio: 0.35, platform: '' });
+    }
     return () => document.documentElement.classList.remove('widget-mode');
   });
 
-  /** "1.8", "12", "99+"; "–" without a reading. */
-  function rate(n: number | null): string {
-    if (n === null || !Number.isFinite(n)) return '–';
-    if (n >= 99.5) return '99+';
-    return n < 10 ? n.toFixed(1).replace(/\.0$/, '') : String(Math.round(n));
+  // ---- the panel: which way it opens from the circle, and how much of it fits ----
+  const roomDown = $derived(H - FILLET - 26 - (cy + HEAD));
+  const roomUp = $derived(cy - HEAD - FILLET - 26);
+  const bodyShown = $derived(Math.max(0, Math.min(bodyNatural, dir === 'down' ? roomDown : roomUp)));
+  const panelTop = $derived(dir === 'down' ? cy - HEAD : cy - HEAD - bodyShown - 10);
+  const panelBottom = $derived(dir === 'down' ? cy + HEAD + bodyShown + 10 : cy + HEAD);
+  const bodyTop = $derived(dir === 'down' ? cy + HEAD - 2 : cy - HEAD - bodyShown + 2);
+
+  const folded = $derived(blob({ w: W, cy, dist, r: R, attach, spread: SPREAD }));
+  const opened = $derived(panel({ w: W, top: panelTop, bottom: panelBottom, width: PW, fillet: FILLET }));
+  const shape = $derived(t === 0 ? folded : morph(folded, opened, t));
+
+  // ---- motion: one tween per thing that moves, a new one replacing the last ----
+  function channel() {
+    let id = 0;
+    return (ms: number, ease: (x: number) => number, step: (k: number) => void) =>
+      new Promise<void>((done) => {
+        const me = ++id;
+        const d = dur(ms);
+        if (!d) {
+          step(1);
+          return done();
+        }
+        const t0 = performance.now();
+        const tick = (now: number) => {
+          if (me !== id) return done();
+          const x = Math.min(1, (now - t0) / d);
+          step(ease(x));
+          if (x < 1) requestAnimationFrame(tick);
+          else done();
+        };
+        requestAnimationFrame(tick);
+      });
   }
-  const RING = 2 * Math.PI * 19;
-  const share = $derived(live && avg.leftShare !== null ? Math.max(0, Math.min(1, avg.leftShare)) : 0);
-  const summary = $derived(
-    !live
-      ? 'Window rate left: not connected to Clauto'
-      : avg.perHour === null
-        ? 'Window rate left: no usage reading yet'
-        : `Window rate left: ${rate(avg.perHour)}% an hour on average${tone === 'warning' ? ', and use is running faster than that' : ''}`,
-  );
+  const morphTo = channel();
+  const fadeTo = channel();
+  const snapTo = channel();
+  const frame = () => new Promise((r) => requestAnimationFrame(() => r(undefined)));
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
   async function expand() {
-    measuring = true;
+    if (open) return;
     open = true;
-    await tick();
-    const h = Math.ceil((panel?.offsetHeight ?? 240) + 8);
-    if (bridge) edge = await bridge.expand(h);
-    measuring = false;
+    // Down from the circle when it fits, else up; when neither does, the roomier way, scrolling.
+    dir = bodyNatural <= roomDown ? 'down' : bodyNatural <= roomUp ? 'up' : roomDown >= roomUp ? 'down' : 'up';
+    const t0 = t;
+    void morphTo(460, (x) => easeOutBack(x, 1.1), (k) => (t = t0 + (1 - t0) * k));
+    await wait(dur(130));
+    if (!open) return;
+    const c0 = content;
+    void fadeTo(240, easeOut, (k) => (content = c0 + (1 - c0) * k));
   }
+
   async function collapse() {
+    clearTimeout(linger);
     if (!open) return;
     open = false;
-    if (bridge) edge = await bridge.collapse();
+    const c0 = content;
+    void fadeTo(110, easeOut, (k) => (content = c0 * (1 - k)));
+    await wait(dur(60));
+    if (open) return;
+    const t0 = t;
+    void morphTo(320, easeInOut, (k) => (t = t0 * (1 - k)));
   }
 
-  // The panel's height follows what it shows (an account added, a line that appears).
+  // ---- the mouse: through the strip, except over the widget ----
+  let interactive = false;
+  function setInteractive(on: boolean) {
+    if (on === interactive) return;
+    interactive = on;
+    void bridge?.setInteractive(on);
+  }
+  let linger: ReturnType<typeof setTimeout> | undefined;
+  function track(e: MouseEvent) {
+    if (press) return;
+    const over = !!(document.elementFromPoint(e.clientX, e.clientY) as Element | null)?.closest('.wg-hit');
+    hovering = over;
+    setInteractive(over);
+    if (!open) return;
+    if (over) clearTimeout(linger);
+    else {
+      clearTimeout(linger);
+      linger = setTimeout(() => void collapse(), LINGER_MS);
+    }
+  }
+  function left() {
+    if (press) return;
+    hovering = false;
+    setInteractive(false);
+    if (open) {
+      clearTimeout(linger);
+      linger = setTimeout(() => void collapse(), LINGER_MS);
+    }
+  }
+
+  // Linux can't pass the mouse through a window by itself: the window takes the shape of the widget instead.
   $effect(() => {
-    if (!open || !panel || !bridge || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => {
-      if (open && !measuring && panel) void bridge.expand(Math.ceil(panel.offsetHeight + 8));
-    });
-    ro.observe(panel);
-    return () => ro.disconnect();
+    if (platform !== 'linux' || !bridge) return;
+    const ps = [shape.start, ...shape.segs.flat()];
+    const xs = ps.map((p) => (edge === 'right' ? p[0] : W - p[0]));
+    const ys = ps.map((p) => p[1]);
+    const x = Math.min(...xs) - 8;
+    const y = Math.min(...ys) - 8;
+    void bridge.setRegion({ x, y, width: Math.max(...xs) + 8 - x, height: Math.max(...ys) + 8 - y });
   });
 
-  // Drag the folded circle to move it; a press that doesn't move is a click.
-  let press: { x: number; y: number; dx: number; dy: number; id: number } | null = null;
-  let dragging = false;
+  // ---- dragging: along the edge it slides; away from it, it comes loose and joins the side it is let go nearer ----
+  let press: { id: number; sx: number; sy: number; gx: number; gy: number; moved: boolean; loose: boolean } | null = null;
   let dragged = false;
-  let frame = 0;
+  let raf = 0;
+  const circleX = () => (edge === 'right' ? W - dist : dist);
+
   function down(e: PointerEvent) {
-    if (!bridge || open || e.button !== 0) return;
-    press = { x: e.screenX, y: e.screenY, dx: e.screenX - window.screenX, dy: e.screenY - window.screenY, id: e.pointerId };
+    if (open || e.button !== 0) return;
+    press = { id: e.pointerId, sx: e.screenX, sy: e.screenY, gx: e.clientX - circleX(), gy: e.clientY - cy, moved: false, loose: false };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
   function move(e: PointerEvent) {
-    if (!press || !bridge || e.pointerId !== press.id) return;
-    if (!dragging && Math.hypot(e.screenX - press.x, e.screenY - press.y) < 4) return;
-    dragging = true;
     const p = press;
-    const at = { x: e.screenX - p.dx, y: e.screenY - p.dy };
-    cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(() => void bridge.moveTo(at.x, at.y));
+    if (!p || e.pointerId !== p.id) return;
+    if (!p.moved && Math.hypot(e.screenX - p.sx, e.screenY - p.sy) < 4) return;
+    p.moved = true;
+    const fromEdge = edge === 'right' ? W - e.clientX : e.clientX;
+    if (!p.loose && bridge && fromEdge > LOOSEN) {
+      p.loose = true;
+      const a0 = attach;
+      void snapTo(180, easeOut, (k) => (attach = a0 * (1 - k)));
+    }
+    if (p.loose && bridge) {
+      // The circle keeps its place in the window, and the window follows the pointer.
+      const x = e.screenX - p.gx - circleX();
+      const y = e.screenY - p.gy - cy;
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => void bridge.moveTo(x, y));
+    } else {
+      cy = clampCy(e.clientY - p.gy);
+    }
   }
   async function up(e: PointerEvent) {
-    if (!press || e.pointerId !== press.id) return;
+    const p = press;
+    if (!p || e.pointerId !== p.id) return;
     press = null;
-    if (!dragging) return;
-    dragging = false;
+    if (!p.moved) return;
     dragged = true;
-    cancelAnimationFrame(frame);
-    if (bridge) edge = await bridge.dock();
+    cancelAnimationFrame(raf);
+    if (!p.loose || !bridge) {
+      void bridge?.place(cy / H);
+      return;
+    }
+    // Where the circle was let go, on the screen; the window then jumps to that side's edge.
+    const sx = e.screenX - p.gx;
+    const sy = e.screenY - p.gy;
+    hidden = true;
+    await frame();
+    const res = await bridge.dock(sx, sy);
+    let from = DIST;
+    if (res) {
+      edge = res.edge;
+      cy = clampCy(sy - res.y);
+      from = Math.min(Math.max(res.edge === 'right' ? res.x + W - sx : sx - res.x, DIST), W - R - 4);
+    }
+    dist = from;
+    await frame();
+    hidden = false;
+    // It flows back into the edge from where it was let go.
+    void snapTo(520, (x) => easeOutBack(x, 1.4), (k) => {
+      attach = k;
+      dist = from + (DIST - from) * k;
+    });
   }
   function click() {
     if (dragged) {
@@ -125,7 +286,6 @@
     if (open) void collapse();
     else void expand();
   }
-
   function key(e: KeyboardEvent) {
     if (e.key === 'Escape' && open) {
       e.preventDefault();
@@ -133,84 +293,115 @@
     }
   }
 
+  /** "1.8", "12", "99+"; "–" without a reading. */
+  function rate(n: number | null): string {
+    if (n === null || !Number.isFinite(n)) return '–';
+    if (n >= 99.5) return '99+';
+    return n < 10 ? n.toFixed(1).replace(/\.0$/, '') : String(Math.round(n));
+  }
+  const RING_LEN = 2 * Math.PI * RING;
+  const share = $derived(live && avg.leftShare !== null ? Math.max(0, Math.min(1, avg.leftShare)) : 0);
+  const summary = $derived(
+    !live
+      ? 'Window rate left: not connected to Clauto'
+      : avg.perHour === null
+        ? 'Window rate left: no usage reading yet'
+        : `Window rate left: ${rate(avg.perHour)}% an hour on average${tone === 'warning' ? ', and use is running faster than that' : ''}`,
+  );
+  /** The panel's text slides out of the edge as it appears. */
+  const reveal = $derived(
+    `opacity: ${content}; transform: translateX(${(1 - content) * 14 * (edge === 'right' ? 1 : -1)}px); visibility: ${content > 0.01 ? 'visible' : 'hidden'};`,
+  );
+  const idle = $derived(!open && t === 0 && !hovering && !press);
   const openApp = () => (bridge ? void bridge.openApp() : window.open('/', '_blank'));
 </script>
 
-<svelte:window onkeydown={key} onblur={() => bridge && void collapse()} />
+<svelte:window onkeydown={key} onmousemove={track} onmouseout={(e) => !e.relatedTarget && left()} />
 
-{#snippet circle(size: number)}
-  <svg class="dial" width={size} height={size} viewBox="0 0 48 48" aria-hidden="true">
-    <circle class="track" cx="24" cy="24" r="19" />
-    <circle class="arc" cx="24" cy="24" r="19" stroke-dasharray="{share * RING} {RING}" transform="rotate(-90 24 24)" />
+<div
+  class="wg-strip wg-{edge}"
+  class:wg-browser={!bridge}
+  class:wg-idle={idle}
+  class:wg-hidden={hidden || !placed}
+  data-tone={tone}
+  bind:clientWidth={W}
+  bind:clientHeight={H}
+>
+  <svg class="wg-shape" width={W} height={H} viewBox="0 0 {W} {H}" aria-hidden="true">
+    <defs>
+      <!-- Darker where it meets the screen's edge, as if it came out of it. -->
+      <linearGradient id="wg-fill" x1="1" x2="0" y1="0" y2="0">
+        <stop offset="0" style="stop-color: var(--surface-2)" />
+        <stop offset="0.45" style="stop-color: var(--surface-raised)" />
+      </linearGradient>
+    </defs>
+    <path class="wg-fill wg-hit" d={fillPath(shape)} fill="url(#wg-fill)" />
+    <path class="wg-rim" d={rimPath(shape)} />
   </svg>
-  <span class="value tabular">
-    <span class="num">{live ? rate(avg.perHour) : '–'}</span>
-    <span class="unit">%/h</span>
-  </span>
-{/snippet}
 
-<div class="widget edge-{edge}" class:open class:browser={!bridge} data-tone={tone}>
-  {#if !open}
-    <button
-      type="button"
-      class="dot"
-      aria-label="{summary}. Show details"
-      aria-expanded="false"
-      title={summary}
-      onpointerdown={down}
-      onpointermove={move}
-      onpointerup={up}
-      onpointercancel={up}
-      onclick={click}
-    >
-      {@render circle(48)}
-    </button>
-  {:else}
-    <section class="details" class:measuring bind:this={panel} aria-label="Window rate left">
-      <header class="head">
-        <button type="button" class="dot small" aria-label="Hide details" aria-expanded="true" onclick={() => void collapse()}>
-          {@render circle(40)}
-        </button>
-        <div class="title">
-          <div class="big tabular">{live ? rate(avg.perHour) : '–'}<span>% / hour left</span></div>
-          <div class="sub">
-            {#if !live}
-              {app.auth.needed ? 'Open Clauto to sign in' : 'Connecting to Clauto…'}
-            {:else if avg.accounts.length > 1}
-              Average of {avg.accounts.length} accounts, 5-hour window budget
-            {:else}
-              Of the 5-hour window budget
-            {/if}
-          </div>
-        </div>
-      </header>
+  <button
+    type="button"
+    class="wg-dot wg-hit"
+    style="{edge}: {dist - R}px; top: {cy - R}px"
+    aria-label={open ? 'Hide details' : `${summary}. Show details`}
+    aria-expanded={open}
+    title={open ? undefined : summary}
+    onpointerdown={down}
+    onpointermove={move}
+    onpointerup={up}
+    onpointercancel={up}
+    onclick={click}
+  >
+    <svg class="wg-dial" width={2 * R} height={2 * R} viewBox="0 0 48 48" aria-hidden="true">
+      <circle class="wg-track" cx="24" cy="24" r={RING} />
+      <circle class="wg-arc" cx="24" cy="24" r={RING} stroke-dasharray="{share * RING_LEN} {RING_LEN}" transform="rotate(-90 24 24)" />
+    </svg>
+    <span class="wg-value tabular">
+      <span class="wg-num">{live ? rate(avg.perHour) : '–'}</span>
+      <span class="wg-unit">%/h</span>
+    </span>
+  </button>
 
+  <div class="wg-head wg-hit" style="{edge}: {DIST + R + 8}px; top: {cy - HEAD}px; width: {PW - DIST - R - 22}px; height: {2 * HEAD}px; {reveal}" aria-hidden={!open}>
+    <div class="wg-big tabular">{live ? rate(avg.perHour) : '–'}<span>% / hour left</span></div>
+    <div class="wg-sub">
+      {#if !live}
+        {app.auth.needed ? 'Open Clauto to sign in' : 'Connecting to Clauto…'}
+      {:else if avg.accounts.length > 1}
+        Average of {avg.accounts.length} accounts, 5-hour window
+      {:else}
+        Of the 5-hour window budget
+      {/if}
+    </div>
+  </div>
+
+  <section class="wg-body wg-hit" style="{edge}: 14px; width: {PW - 28}px; top: {bodyTop}px; height: {bodyShown}px; overflow-y: {bodyNatural > bodyShown ? 'auto' : 'hidden'}; {reveal}" aria-label="Window rate left by account" inert={!open}>
+    <div class="wg-body-in" bind:offsetHeight={bodyNatural}>
       {#if live && !avg.accounts.length}
-        <p class="empty">No usage reading yet. Clauto checks every few minutes.</p>
+        <p class="wg-empty">No usage reading yet. Clauto checks every few minutes.</p>
       {/if}
       {#each live ? avg.accounts : [] as r (r.provider)}
-        <div class="account" class:over={r.over}>
-          <div class="account-head">
-            <span class="name"><span class="mark" class:codex={r.provider === 'codex'} aria-hidden="true">{r.provider === 'claude' ? '✳' : '⌘'}</span>{PROVIDER_SHORT[r.provider]}</span>
+        <div class="wg-account" class:wg-over={r.over}>
+          <div class="wg-account-head">
+            <span class="wg-name"><span class="wg-mark" class:wg-codex={r.provider === 'codex'} aria-hidden="true">{r.provider === 'claude' ? '✳' : '⌘'}</span>{PROVIDER_SHORT[r.provider]}</span>
             <strong class="tabular">{rate(r.perHour)}%/h</strong>
           </div>
           {#if r.fresh}
-            <p class="line">No window running: {pct(r.budget)} budget over the next 5h</p>
+            <p class="wg-line">No window running: {pct(r.budget)} budget over the next 5h</p>
           {:else}
-            <p class="line tabular">{pct(r.used)} of {pct(r.budget)} used · resets in {countdownShort(r.resetsAt, app.now)}</p>
+            <p class="wg-line tabular">{pct(r.used)} of {pct(r.budget)} used · resets in {countdownShort(r.resetsAt, app.now)}</p>
             {#if r.leftPct <= 0}
-              <p class="line warn">Budget used up until the reset</p>
+              <p class="wg-line wg-warn">Budget used up until the reset</p>
             {:else if r.pace !== null}
-              <p class="line tabular" class:warn={r.over}>
+              <p class="wg-line tabular" class:wg-warn={r.over}>
                 Pace now {rate(r.pace)}%/h{#if r.budgetAt} · budget runs out at {clockTime(r.budgetAt)}{/if}
               </p>
             {/if}
           {/if}
         </div>
       {/each}
-
-      <footer class="foot">
-        <span class="link-state"><StatusDot tone={app.connected ? 'good' : 'warning'} size="sm" />{app.connected ? 'Live' : 'Reconnecting'}</span>
+      <footer class="wg-foot">
+        <span class="wg-link"><StatusDot tone={app.connected ? 'good' : 'warning'} size="sm" />{app.connected ? 'Live' : 'Reconnecting'}</span>
         <button type="button" class="btn btn-ghost btn-sm" onclick={openApp}><Icon name="external" size={13} />Open Clauto</button>
         {#if bridge}
           <button type="button" class="btn btn-ghost btn-sm" onclick={() => void setDesktopWidget(false)} title="Turn the desktop widget off (turn it back on from the dashboard)">
@@ -218,195 +409,206 @@
           </button>
         {/if}
       </footer>
-    </section>
-  {/if}
+    </div>
+  </section>
 </div>
 
 <style>
-  .widget {
+  .wg-strip {
     --tone: var(--usage);
     position: fixed;
-    top: 4px;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    user-select: none;
+    color: var(--ink-1);
     font-size: calc(12px * var(--fs, 1));
     line-height: calc(16px * var(--fs, 1));
-    color: var(--ink-1);
-    user-select: none;
   }
-  .widget[data-tone='warning'] {
+  /* In a browser tab: the same strip, at the right of the page. */
+  .wg-browser {
+    inset: 0 0 0 auto;
+    width: 340px;
+  }
+  .wg-strip[data-tone='warning'] {
     --tone: var(--warning-ink);
   }
-  .widget[data-tone='off'] {
+  .wg-strip[data-tone='off'] {
     --tone: var(--ink-4);
   }
-  .edge-right {
-    right: 4px;
+  .wg-hidden {
+    visibility: hidden;
   }
-  .edge-left {
-    left: 4px;
-  }
-  /* In a browser tab there is no window to move: the corner of the page. */
-  .browser {
-    top: 16px;
-  }
-  .browser.edge-right {
-    right: 16px;
+  .wg-hit {
+    pointer-events: auto;
   }
 
-  .dot {
-    position: relative;
+  .wg-shape {
+    position: absolute;
+    inset: 0;
+    overflow: visible;
+    pointer-events: none;
+    transition: opacity var(--dur-3, 220ms) var(--ease-out, ease-out);
+  }
+  .wg-left .wg-shape {
+    transform: scaleX(-1);
+  }
+  .wg-fill {
+    pointer-events: visiblePainted;
+    filter: drop-shadow(0 6px 14px rgb(0 0 0 / 0.26)) drop-shadow(0 1px 2px rgb(0 0 0 / 0.16));
+  }
+  .wg-rim {
+    fill: none;
+    stroke: var(--line);
+    stroke-width: 1;
+    pointer-events: none;
+  }
+  /* Folded and left alone it stays faint, until the pointer comes near. */
+  .wg-idle .wg-shape,
+  .wg-idle .wg-dot {
+    opacity: 0.62;
+  }
+
+  .wg-dot {
+    position: absolute;
     display: grid;
     place-items: center;
     width: 48px;
     height: 48px;
     padding: 0;
-    border-radius: 50%;
     border: 0;
-    background: color-mix(in srgb, var(--surface-raised) 90%, transparent);
-    box-shadow: 0 1px 3px rgb(0 0 0 / 0.18);
+    border-radius: 50%;
+    background: none;
     color: var(--ink-1);
+    cursor: grab;
     touch-action: none;
+    transition: opacity var(--dur-3, 220ms) var(--ease-out, ease-out);
   }
-  /* Folded it stays out of the way until the pointer comes near. */
-  .widget:not(.open) .dot {
-    opacity: 0.55;
-    transition: opacity var(--dur-2, 150ms) var(--ease-out, ease-out);
+  .wg-dot:active {
+    cursor: grabbing;
   }
-  .widget:not(.open) .dot:hover,
-  .widget:not(.open) .dot:focus-visible {
-    opacity: 1;
+  .wg-dot[aria-expanded='true'] {
+    cursor: pointer;
   }
-  .dot.small {
-    width: 40px;
-    height: 40px;
-    flex: none;
-    box-shadow: none;
-    background: var(--surface-2);
-  }
-  .dial {
+  .wg-dial {
     position: absolute;
     inset: 0;
-    margin: auto;
   }
-  .track {
+  .wg-track {
     fill: none;
     stroke: var(--usage-track);
     stroke-width: 3.5;
   }
-  .arc {
+  .wg-arc {
     fill: none;
     stroke: var(--tone);
     stroke-width: 3.5;
     stroke-linecap: round;
-    transition: stroke-dasharray var(--dur-3, 240ms) var(--ease-out, ease-out);
+    transition: stroke-dasharray var(--dur-4, 320ms) var(--ease-out, ease-out);
   }
-  .value {
+  .wg-value {
     position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
     line-height: 1;
   }
-  .num {
+  .wg-num {
     font-size: 13px;
     font-weight: 650;
     letter-spacing: -0.03em;
   }
-  .small .num {
-    font-size: 11px;
-  }
-  .unit {
+  .wg-unit {
     margin-top: 1px;
     font-size: 7px;
     font-weight: 600;
-    color: var(--ink-3);
     letter-spacing: 0.02em;
+    color: var(--ink-3);
   }
 
-  .details {
-    width: 296px;
-    padding: 10px 12px 8px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-xl, 14px);
-    background: var(--surface-raised);
-    box-shadow: 0 2px 4px rgb(0 0 0 / 0.12);
+  .wg-head,
+  .wg-body {
+    position: absolute;
   }
-  .details.measuring {
-    visibility: hidden;
-  }
-  .head {
+  .wg-head {
     display: flex;
-    align-items: center;
-    gap: 10px;
+    flex-direction: column;
+    justify-content: center;
+    min-width: 0;
   }
-  /* The circle stays on the side the widget is docked to, where the folded one was. */
-  .edge-right .head {
-    flex-direction: row-reverse;
+  /* Next to the circle, the header reads towards it. */
+  .wg-right .wg-head {
     text-align: right;
   }
-  .title {
-    min-width: 0;
-    flex: 1;
-  }
-  .big {
+  .wg-big {
     font-size: calc(22px * var(--fs, 1));
     line-height: calc(26px * var(--fs, 1));
     font-weight: 650;
     letter-spacing: -0.04em;
     color: var(--tone);
   }
-  .big span {
+  .wg-big span {
     margin-left: 4px;
     font-size: calc(11px * var(--fs, 1));
     font-weight: 550;
     letter-spacing: 0;
     color: var(--ink-3);
   }
-  .sub,
-  .line,
-  .empty {
+  .wg-sub,
+  .wg-line,
+  .wg-empty {
     color: var(--ink-3);
     font-size: calc(11px * var(--fs, 1));
     line-height: calc(15px * var(--fs, 1));
   }
-  .empty {
-    margin: 10px 0 2px;
+  /* It scrolls only when the screen is too short for it. */
+  .wg-body {
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
   }
-  .account {
-    margin-top: 10px;
+  /* Its own block, so the first row's margin counts in its measured height. */
+  .wg-body-in {
+    display: flow-root;
+  }
+  .wg-empty {
     padding-top: 8px;
+  }
+  .wg-account {
+    padding: 8px 2px 0;
+    margin-top: 6px;
     border-top: 1px solid var(--line-subtle);
   }
-  .account-head {
+  .wg-account-head {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
     gap: 8px;
   }
-  .name {
+  .wg-name {
     display: flex;
     align-items: center;
     gap: 5px;
     font-weight: 600;
   }
-  .mark {
+  .wg-mark {
     color: var(--limit);
   }
-  .mark.codex {
+  .wg-mark.wg-codex {
     color: var(--series-aqua);
   }
-  .over strong,
-  .line.warn {
+  .wg-over strong,
+  .wg-line.wg-warn {
     color: var(--warning-ink);
   }
-  .foot {
+  .wg-foot {
     display: flex;
     align-items: center;
     gap: 2px;
-    margin-top: 10px;
+    margin-top: 8px;
     padding-top: 6px;
     border-top: 1px solid var(--line-subtle);
   }
-  .link-state {
+  .wg-link {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -414,7 +616,7 @@
     color: var(--ink-3);
     font-size: calc(11px * var(--fs, 1));
   }
-  .foot .btn {
+  .wg-foot .btn {
     gap: 4px;
     height: 26px;
     padding-inline: 8px;
