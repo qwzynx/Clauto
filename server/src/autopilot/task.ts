@@ -71,6 +71,9 @@ export interface TaskRow {
   /** Retries are counted by kind: a run that errored is not tests that failed. `attempts` is the total. */
   run_errors: number;
   test_fails: number;
+  completion_retries: number;
+  review_retries: number;
+  pending_prompt: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -86,9 +89,11 @@ export function taskProvider(t: TaskRow): Provider {
 export const RESULT_SCHEMA = {
   type: 'object',
   properties: {
-    status: { type: 'string', enum: ['done', 'needs_input'] },
+    status: { type: 'string', enum: ['done', 'needs_input', 'in_progress'], description: 'done only when the entire card is implemented and checked. in_progress when work remains that you can continue. needs_input only for an external prerequisite or decision you cannot resolve from the repository.' },
     summary: { type: 'string', description: 'One sentence: what changed.' },
     question: { type: 'string', description: 'Only for needs_input: what you need from the user.' },
+    remaining: { type: 'array', items: { type: 'string' }, description: 'Unfinished requirements or checks. Empty when done. Never report done with unfinished work.' },
+    verification: { type: 'string', description: 'What you actually checked, the commands or user flows exercised, and their results. Be explicit about checks you could not run.' },
     commits: {
       type: 'array',
       description:
@@ -104,7 +109,7 @@ export const RESULT_SCHEMA = {
       },
     },
   },
-  required: ['status', 'summary'],
+  required: ['status', 'summary', 'verification'],
 };
 
 /** What a finished card's own session is asked before Clauto takes its work (see TaskRunner.selfCheck). */
@@ -112,7 +117,7 @@ export const SELF_CHECK = [
   'Before Clauto takes your work, go over it the way the user will when they try it.',
   'Run `git status` and `git diff` to see everything you changed (new files only show in the status). Then reread the card below and go through it requirement by requirement: is each one fully done, everywhere it applies (every list, screen, command or caller)? Look for bugs, unhandled edge cases, places you missed, leftovers (debug output, dead code, TODOs) and anything that doesn\'t match the code around it.',
   'Fix every concrete problem you find, then build or type-check and run the tests again. Don\'t start unrelated refactoring.',
-  'Return the result again: status "done" with a summary of the whole card and commits covering all of its changes. Only use "needs_input" if the card truly can\'t be finished without the user.',
+  'Return the result again: status "done" with a summary of the whole card, verification evidence, an empty remaining list and commits covering all of its changes. Use "in_progress" if work remains you can continue, and "needs_input" only if the card truly can\'t be finished without the user.',
 ].join('\n');
 
 /** 'paused': the user paused autopilot mid-run; the task stays unfinished and continues on resume. */
@@ -123,8 +128,12 @@ export const DEFAULT_CLAUDE_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'T
 /** Committing, branching and pushing are Clauto's job: an AI that moves HEAD puts its work where nothing looks for it. */
 export const GIT_WRITE_TOOLS = ['commit', 'checkout', 'switch', 'branch', 'reset', 'rebase', 'merge', 'stash', 'push', 'tag'].map((verb) => `Bash(git ${verb}:*)`);
 
-/** A card's runs get this many tries, and so do its test fixes, before it goes to Blocked. One of each doesn't block it. */
+/** CLI execution errors have a separate limit from incomplete output, review failures and test repairs. */
 const MAX_ATTEMPTS = 2;
+/** Two repair runs after the initial test failure, with the full failure output on each. */
+const MAX_TEST_ATTEMPTS = 3;
+const MAX_COMPLETION_RETRIES = 2;
+const MAX_REVIEW_ATTEMPTS = 3;
 /** What the reason on a task may hold: the pick's reasons, then what escalating added. */
 const MAX_WHY = 300;
 /** A user's move that sends finished work back: out of these lanes into these (a discarded card may also be taken off the board). */
@@ -135,12 +144,31 @@ const MAX_RUN_ERROR_BLOCKS = 3;
 /** The start of a block reason that comes from the CLI failing, as opposed to the card (a question, tests, permissions). */
 const RUN_FAILED = 'Failed twice. Last error:';
 /** The CLI's own words for a saved session it can no longer find. */
-const SESSION_GONE = /no conversation found|(session|conversation|thread|rollout)\b[^\n]{0,60}(not found|no longer exists|does not exist|doesn't exist|expired)|no (saved )?(session|rollout|thread) found|could not find (a |the )?(session|conversation|thread)/i;
+export const SESSION_GONE = /no conversation found|(session|conversation|thread|rollout)\b[^\n]{0,60}(not found|no longer exists|does not exist|doesn't exist|expired)|no (saved )?(session|rollout|thread) found|could not find (a |the )?(session|conversation|thread)/i;
 
 export function allowedToolsFor(p: Project): string[] {
   const tools = [...DEFAULT_CLAUDE_TOOLS];
   if (p.testCommand.trim()) tools.push(`Bash(${p.testCommand.trim()}:*)`);
   return [...new Set([...tools, ...p.allowedTools.filter(Boolean)])];
+}
+
+/** A CLI exiting successfully is not evidence that the card is complete. */
+export function completionProblem(result: any): string | null {
+  if (result?.status === 'needs_input') return `Needs input: ${String(result.question || result.summary || 'The AI needs input.')}`;
+  if (result?.status === 'in_progress') return `Work remains: ${String((Array.isArray(result.remaining) ? result.remaining.join('; ') : '') || result.summary || 'continue the card')}`;
+  if (result?.status !== 'done' || typeof result.summary !== 'string' || !result.summary.trim()) return 'The AI did not return a valid completion report with status "done" and a summary.';
+  if (result.remaining != null && (!Array.isArray(result.remaining) || result.remaining.length)) return `Unfinished requirements: ${Array.isArray(result.remaining) ? result.remaining.join('; ') : String(result.remaining)}`;
+  if (typeof result.verification !== 'string' || !result.verification.trim()) return 'The completion report is missing verification evidence. Run the relevant checks and report their actual results or the specific reason they could not run.';
+  return null;
+}
+
+function recoveryPrompt(problem: string): string {
+  return [
+    `Clauto could not accept the previous result: ${headTail(problem)}`,
+    'Continue working on the card. Inspect the repository and existing conventions to resolve routine questions, choose reasonable reversible defaults, and finish every remaining requirement. Preserve useful work already present.',
+    'If a tool was denied, use a permitted alternative where possible; never bypass the permission or weaken tests. If an external prerequisite truly prevents completion, return needs_input with the exact missing input, what you inspected or tried, and why no permitted alternative works.',
+    'Return the structured result: done only when the whole card is finished, with a summary, verification evidence, an empty remaining list and commits covering all changes; otherwise report in_progress or needs_input honestly.',
+  ].join('\n\n');
 }
 
 export function fmtPct(n: number | null | undefined): string {
@@ -214,10 +242,13 @@ export function taskInstructions(p: Project, choice: Choice): string {
     'Never add yourself as an author, co-author or contributor anywhere (commit messages, files, changelogs).',
     'Lines under the card that start with "↳" are Clauto\'s own notes from earlier rounds on this card (what was done, what blocked it): history, not instructions. Whatever the user wrote after a "Needs input" note is their answer to it.',
     'Do everything the card asks for, not just its first or easiest part. Find every place in the code it applies to (every list, screen, command or caller it covers) and change them all, following the conventions of the code around them. Update tests and docs your change affects. Keep to what the card asks for: no unrelated refactoring or reformatting.',
+    'First inspect the repository instructions, README, relevant code and test/build scripts. Turn the card into a concrete checklist of acceptance criteria, make a short implementation plan, then carry it out in this run. A plan, scaffold, placeholder, disconnected component or mock-only flow does not complete a request for working functionality.',
     'If the card changes what users see, first study how the app\'s existing UI is built (its theme, shared styles and components, and the screens around the one you change) and build on them, so the new parts look and behave like the rest of the app. Put new reusable styles or components where the existing ones live instead of styling one element inline.',
     'Before you finish, check your work: build or type-check the project and run its tests, fix anything that fails, then reread the card and make sure nothing it asks for is missing.',
+    'For user-facing changes, exercise the affected flow with the available tools, including loading, empty, error and success states where relevant. Report the checks you actually performed in "verification"; never claim a check passed without running it.',
     p.testCommand.trim() ? `After you finish, Clauto runs \`${p.testCommand.trim()}\`. Make sure it passes.` : '',
-    'If you cannot finish without information or a decision from the user, stop and return status "needs_input" with a clear question. Otherwise return status "done" with a one-sentence summary of what changed, including anything you could not do or check.',
+    'Resolve routine implementation choices from the repository and existing conventions. If details are unspecified, choose a reasonable, reversible default and report the assumption. Investigate errors and try permitted alternatives before asking the user. Do not invent credentials, bypass permissions or make irreversible product decisions.',
+    'Use "needs_input" only for a specific prerequisite you cannot resolve (such as missing credentials, required access or a consequential user decision), with the exact question and what you tried. If you can continue but work remains, return "in_progress" and list it in "remaining". Return "done" only for the whole finished card, with an empty "remaining" list, a summary, verification evidence and a commit plan.',
     p.extraInstructions.trim(),
     choice.appendNote,
     choice.appendNote ? 'Working economically never means leaving part of the card undone or unchecked, or out of keeping with the rest of the app.' : '',
@@ -489,7 +520,7 @@ export class TaskRunner {
       preset: stop === 'auto' ? presetOf(p.dial) : economical ? 'low' : 'max',
     };
 
-    if (task.state === 'picked' || (task.state === 'running' && !task.session_id)) {
+    if (task.state === 'picked' || (task.state === 'running' && !task.session_id && !task.pending_prompt)) {
       // Nothing ran yet: put the card back and let it be picked again.
       if (task.base) await g.checkout(p.dir, task.base).catch(() => {});
       let failed: string | null = null;
@@ -515,7 +546,8 @@ export class TaskRunner {
     if (task.state === 'committing') return this.finish(p, file, this.get(task.id), task.tests_passed === 1);
     if (task.state === 'verifying' || task.state === 'reviewing') return this.work(task, p, file, choice, signal, { verifyOnly: true });
     return this.work(task, p, file, choice, signal, {
-      prompt: 'Clauto was interrupted while you were working on this task. Check the current state of the repository and finish the task.',
+      prompt: task.pending_prompt ?? `Clauto was interrupted while you were working on this task. Check the current state of the repository and finish the task.\n\nCard:\n${this.cardPrompt(file, task)}`,
+      fresh: !task.session_id,
     });
   }
 
@@ -642,6 +674,8 @@ export class TaskRunner {
    * is saved on the task, so a restart resumes on it. `label` is what the status says, null when nothing changed.
    */
   private escalate(task: TaskRow, choice: Choice, cause: string): { choice: Choice; label: string | null } {
+    // Recovery must not keep a brevity/economy instruction, even at the model ceiling or with escalation off.
+    choice = { ...choice, appendNote: '' };
     const s = this.c.settings();
     if (!s.escalate || task.cap === null || !task.pick_src) return { choice, label: null };
     const provider = choice.provider ?? 'claude';
@@ -649,6 +683,14 @@ export class TaskRunner {
     if (next.model === choice.model && next.effort === choice.effort) return { choice, label: null };
     this.update(task.id, { model: next.model, effort: next.effort, why: `${task.why ?? ''} · ↑ ${next.model}/${next.effort} after ${cause}`.slice(0, MAX_WHY) });
     return { choice: { ...choice, model: next.model, effort: next.effort, appendNote: '' }, label: `retrying on ${next.model}/${next.effort}` };
+  }
+
+  private budgetAvailable(provider: Provider): boolean {
+    const usage = this.c.runner.usageFor(provider).state();
+    const limits = providerSettings(this.c.settings(), provider);
+    return !usage.rateLimitedUntil && !usage.weeklyCapHit
+      && (usage.window.usedPct ?? 0) < limits.windowBudgetPct
+      && (usage.week.usedPct ?? 0) < weekCapToday(limits, new Date(), usage.week.resetsAt);
   }
 
   private async work(
@@ -659,18 +701,21 @@ export class TaskRunner {
     signal: AbortSignal,
     opts: { prompt?: string; fresh?: boolean; est?: Estimate; verifyOnly?: boolean },
   ): Promise<Outcome> {
-    const original = opts.prompt ?? '';
-    let nextPrompt = original;
+    const original = this.cardPrompt(file, task);
+    let nextPrompt = task.pending_prompt ?? opts.prompt ?? original;
     let first = !!opts.fresh;
     let summary = task.summary ?? '';
     let skipRun = !!opts.verifyOnly;
     /** The test failure the next run is to fix, kept so a run that has to start over still hears about it. */
-    let fix = '';
+    let fix = task.pending_prompt ?? '';
     let startedOver = false;
 
     for (;;) {
       if (signal.aborted) return this.halt(p, file, task, signal);
       if (!skipRun) {
+        // Keep the exact instruction until an accepted result, including through a quota wait or restart.
+        this.update(task.id, { pending_prompt: nextPrompt });
+        if (!this.budgetAvailable(task.provider)) return 'budget-wait';
         const append = taskInstructions(p, choice);
         const resumedRun = !first;
         const exec = await this.c.runner.run({
@@ -731,23 +776,29 @@ export class TaskRunner {
           if (up.label) this.onStep(this.get(task.id), up.label);
           // Without a session to resume, the retry has to start from the original prompt.
           nextPrompt = this.get(task.id).session_id
-            ? `The previous attempt ended with an error: ${oneLine(r.error ?? '')}. Continue the task.`
-            : original;
+            ? `${fix}\n\nThe previous attempt ended with an error: ${oneLine(r.error ?? '')}. Continue the task.`
+            : `${original}\n\n${fix}\n\nThe previous attempt ended with an error: ${oneLine(r.error ?? '')}. Inspect the existing work and continue.`;
           first = !this.get(task.id).session_id;
           continue;
         }
-        if (structured?.status === 'needs_input') {
-          const q = String(structured.question || structured.summary || 'The AI needs input.');
-          return this.block(p, file, this.get(task.id), `Needs input: ${q}`);
-        }
-        if (r.denials.length && structured?.status !== 'done') {
-          const list = [...new Set(r.denials)].slice(0, 5).join(', ');
-          return this.block(p, file, this.get(task.id), `Needed permissions that were denied: ${list}. Allow them in the project's settings, then move the card back to This week.`);
+        const problem = completionProblem(structured);
+        if (problem) {
+          const detail = r.denials.length ? `${problem}\nNeeded permissions that were denied: ${[...new Set(r.denials)].slice(0, 5).join(', ')}` : problem;
+          const current = this.get(task.id);
+          if (current.completion_retries >= MAX_COMPLETION_RETRIES) return this.block(p, file, current, detail);
+          fix = recoveryPrompt(detail);
+          nextPrompt = `${original}\n\n${fix}`;
+          this.update(task.id, { completion_retries: current.completion_retries + 1, attempts: current.attempts + 1, pending_prompt: nextPrompt });
+          const up = this.escalate(this.get(task.id), choice, 'unfinished work');
+          choice = up.choice;
+          this.onStep(this.get(task.id), up.label ?? 'resolving unfinished work');
+          first = !this.get(task.id).session_id;
+          continue;
         }
         summary = String(structured?.summary || firstLine(r.text) || 'completed');
         // A later run (e.g. the test fix) proposes commits for the whole card, so its plan replaces the earlier one.
         const plan = parsePlan(structured?.commits);
-        this.step(task, 'verifying', p.testCommand ? 'running tests' : 'finishing', plan ? { summary, commit_plan: JSON.stringify(plan) } : { summary });
+        this.step(task, 'verifying', p.testCommand ? 'running tests' : 'finishing', { summary, commit_plan: plan ? JSON.stringify(plan) : null, pending_prompt: null, reviewed: 0 });
       }
       skipRun = false;
 
@@ -773,18 +824,18 @@ export class TaskRunner {
       const fails = t.test_fails + 1;
       this.update(task.id, { attempts: t.attempts + 1, test_fails: fails, tests_passed: 0, reviewed: 0 });
       const lastLines = test.output.trim().split('\n').slice(-3).join(' | ');
-      if (fails >= MAX_ATTEMPTS) return this.block(p, file, this.get(task.id), `Tests failed twice: ${lastLines}`);
-      const last = fails + 1 >= MAX_ATTEMPTS;
+      if (fails >= MAX_TEST_ATTEMPTS) return this.block(p, file, this.get(task.id), `Tests failed after ${MAX_TEST_ATTEMPTS} attempts: ${lastLines}`);
+      const last = fails + 1 >= MAX_TEST_ATTEMPTS;
       fix = [
-        `The test command \`${p.testCommand}\` failed. This is attempt ${fails + 1} of ${MAX_ATTEMPTS}${last ? ', the last one: if the tests still fail, the card goes to Blocked' : ''}.`,
-        `Card: ${task.title}`,
+        `The test command \`${p.testCommand}\` failed. This is attempt ${fails + 1} of ${MAX_TEST_ATTEMPTS}${last ? ', the last one: if the tests still fail, the card goes to Blocked' : ''}.`,
+        `Card: ${original}`,
         headTail(test.output),
         'Fix the problem at its cause so the tests pass; never weaken, skip or delete tests to make them pass.',
       ].join('\n\n');
       nextPrompt = fix;
       const up = this.escalate(this.get(task.id), choice, 'failing tests');
       choice = up.choice;
-      this.step(task, 'running', up.label ?? 'fixing failing tests');
+      this.step(task, 'running', up.label ?? 'fixing failing tests', { pending_prompt: nextPrompt });
     }
     const t = this.get(task.id);
     return this.finish(p, file, t, t.tests_passed === 1);
@@ -814,44 +865,14 @@ export class TaskRunner {
   /**
    * By hand, a person reads what the AI did and asks for what it missed before trying it; unattended, nobody does.
    * So once a card is done, its own session gets one pass over its changes against the card (see SELF_CHECK).
-   * Only before any test failure (a test fix is checked by the tests), never on a paired card (the other
-   * provider reviews it), and not when the card runs economically (Fast, Fastest, the economy note).
-   * A check that fails to run leaves the work as it was: it was finished before the check started.
+   * Paired cards use the other provider. Every new implementation or test repair invalidates the
+   * previous review; a failing check must recover before the card can be accepted.
    */
   private async selfCheck(task: TaskRow, p: Project, file: string, choice: Choice, signal: AbortSignal): Promise<Outcome | null> {
-    if (!this.c.settings().selfCheck || task.workflow === 'both' || task.reviewed || task.test_fails > 0) return null;
-    if (task.stop === 'fast' || task.stop === 'fastest' || choice.appendNote) return null;
+    if (!this.c.settings().selfCheck || task.workflow === 'both' || task.reviewed) return null;
     // 'verifying' with reviewed unset: a crash or a wait during the check comes back here, not to a new implementer run.
     this.step(task, 'verifying', 'checking its own work');
-    const exec = await this.c.runner.run({
-      kind: 'task', projectId: p.id, taskId: task.id, choice, cwd: p.dir,
-      prompt: `${SELF_CHECK}\n\nCard:\n${this.cardPrompt(file, task)}`,
-      append: taskInstructions(p, choice), allowedTools: allowedToolsFor(p), disallowedTools: GIT_WRITE_TOOLS, autoPermissions: p.autoPermissions,
-      jsonSchema: RESULT_SCHEMA, resumeId: task.session_id, estimate: null, features: null, signal,
-      onSession: (id) => this.update(task.id, { session_id: id }),
-    });
-    const r = exec.result;
-    if ((choice.provider ?? 'claude') === 'claude') this.update(task.id, { usage_pct: this.get(task.id).usage_pct + (exec.actual.window || 0) });
-    if (r.killed) return this.halt(p, file, task, signal);
-    if (r.rateLimited) {
-      this.onStep(this.get(task.id), 'waiting for usage limit reset');
-      return 'rate-limited';
-    }
-    if (r.unavailable) {
-      this.unavailableError = r.error;
-      this.onStep(this.get(task.id), `waiting for ${choice.provider ?? 'claude'} to come back`);
-      return 'unavailable';
-    }
-    const result = r.ok ? (r.structured ?? tryJson(r.text)) : null;
-    if (result?.status === 'needs_input') return this.block(p, file, this.get(task.id), `Needs input: ${String(result.question || result.summary || 'The AI needs input.')}`);
-    const done = result?.status === 'done';
-    const plan = done ? parsePlan(result.commits) : null;
-    this.step(this.get(task.id), 'verifying', p.testCommand ? 'running tests' : 'finishing', {
-      reviewed: 1,
-      ...(done && result.summary ? { summary: String(result.summary) } : {}),
-      ...(plan ? { commit_plan: JSON.stringify(plan) } : {}),
-    });
-    return null;
+    return this.checkWork(task, p, file, { ...choice, appendNote: '' }, signal, `${SELF_CHECK}\n\nCard:\n${this.cardPrompt(file, task)}`, false);
   }
 
   private async review(task: TaskRow, p: Project, file: string, signal: AbortSignal): Promise<Outcome | null> {
@@ -880,32 +901,57 @@ export class TaskRunner {
       pace: paceFor(this.c.db, provider, usage, settings, Date.now()),
       role: 'review',
     });
-    const choice = rt.choice;
-    const { result: r, actual } = await this.c.runner.run({
-      kind: 'task', projectId: p.id, taskId: task.id, choice, cwd: p.dir,
-      prompt: `Review the implementation of this card independently. The changes are uncommitted: inspect them with \`git diff\` and \`git status\` (new files only show in the status), and look for missed requirements, regressions and missing tests. Fix concrete issues you find; avoid unrelated refactoring. Check the entire card, then propose commits for all of its changes.\n\nCard:\n${original}\n\nImplementer's summary:\n${task.summary ?? ''}`,
-      append: taskInstructions(p, choice), allowedTools: allowedToolsFor(p), disallowedTools: GIT_WRITE_TOOLS, autoPermissions: p.autoPermissions,
-      jsonSchema: RESULT_SCHEMA, resumeId: task.review_session_id, estimate: null, features: null, signal,
-      onSession: (id) => this.update(task.id, { review_session_id: id }),
-    });
-    if (provider === 'claude' && actual.window !== null) this.update(task.id, { usage_pct: this.get(task.id).usage_pct + actual.window });
-    if (r.killed) return this.halt(p, file, task, signal);
-    if (!r.ok && task.review_session_id && !r.rateLimited && !r.unavailable && SESSION_GONE.test(r.error ?? '')) {
-      // The reviewer's saved session is gone: the review starts over in a new one.
-      this.update(task.id, { review_session_id: null });
-      return this.review(this.get(task.id), p, file, signal);
+    return this.checkWork(task, p, file, { ...rt.choice, appendNote: '' }, signal,
+      `Review the implementation of this card independently. The changes are uncommitted: inspect them with \`git diff\` and \`git status\` (new files only show in the status), and look for missed requirements, regressions and missing tests. Fix concrete issues you find; avoid unrelated refactoring. Check the entire card, exercise changed user flows with the available tools, then propose commits for all of its changes and report verification evidence.\n\nCard:\n${original}\n\nImplementer's summary:\n${task.summary ?? ''}`, true);
+  }
+
+  /** Both kinds of review require an explicit completion and keep their recovery state across waits. */
+  private async checkWork(task: TaskRow, p: Project, file: string, choice: Choice, signal: AbortSignal, prompt: string, paired: boolean): Promise<Outcome | null> {
+    const provider = choice.provider ?? 'claude';
+    const sessionKey = paired ? 'review_session_id' : 'session_id';
+    const label = paired ? `Review by ${provider}` : 'Self-check';
+    let startedOver = false;
+    for (;;) {
+      if (signal.aborted) return this.halt(p, file, task, signal);
+      if (!this.budgetAvailable(provider)) return 'budget-wait';
+      const current = this.get(task.id);
+      const nextPrompt = current.pending_prompt ?? prompt;
+      this.update(task.id, { pending_prompt: nextPrompt });
+      const { result: r, actual } = await this.c.runner.run({
+        kind: 'task', projectId: p.id, taskId: task.id, choice, cwd: p.dir, prompt: nextPrompt,
+        append: taskInstructions(p, choice), allowedTools: allowedToolsFor(p), disallowedTools: GIT_WRITE_TOOLS, autoPermissions: p.autoPermissions,
+        jsonSchema: RESULT_SCHEMA, resumeId: current[sessionKey], estimate: null, features: null, signal,
+        onSession: (id) => this.update(task.id, { [sessionKey]: id }),
+      });
+      if (provider === 'claude') this.update(task.id, { usage_pct: this.get(task.id).usage_pct + (actual.window || 0) });
+      if (r.killed) return this.halt(p, file, task, signal);
+      if (r.rateLimited) return 'rate-limited';
+      if (r.unavailable) { this.unavailableError = r.error; return 'unavailable'; }
+      if (!r.ok && current[sessionKey] && !startedOver && SESSION_GONE.test(r.error ?? '')) {
+        startedOver = true;
+        this.update(task.id, { [sessionKey]: null });
+        continue;
+      }
+      const result = r.structured ?? tryJson(r.text);
+      const problem = r.ok ? completionProblem(result) : (r.error || 'The review run failed.');
+      if (problem) {
+        const fresh = this.get(task.id);
+        const retries = fresh.review_retries + 1;
+        this.update(task.id, { review_retries: retries, attempts: fresh.attempts + 1 });
+        const detail = r.denials.length ? `${problem}\nNeeded permissions that were denied: ${[...new Set(r.denials)].slice(0, 5).join(', ')}` : problem;
+        if (retries >= MAX_REVIEW_ATTEMPTS) return this.block(p, file, this.get(task.id), `${label}: ${detail}`);
+        this.update(task.id, { pending_prompt: `${prompt}\n\n${recoveryPrompt(detail)}` });
+        this.onStep(this.get(task.id), `${label.toLowerCase()} · retrying (${retries + 1}/${MAX_REVIEW_ATTEMPTS})`);
+        continue;
+      }
+      const plan = parsePlan(result!.commits);
+      this.step(this.get(task.id), 'verifying', p.testCommand ? 'review complete · running tests' : 'review complete', {
+        reviewed: 1, pending_prompt: null,
+        summary: `${result!.summary}${paired ? ` · reviewed by ${provider}` : ''}`,
+        commit_plan: plan ? JSON.stringify(plan) : null,
+      });
+      return null;
     }
-    if (r.rateLimited) return 'rate-limited';
-    if (r.unavailable) { this.unavailableError = r.error; return 'unavailable'; }
-    const result = r.structured ?? tryJson(r.text);
-    if (!r.ok || result?.status !== 'done') return this.block(p, file, this.get(task.id), `Review by ${provider}: ${String(result?.question || r.error || result?.summary || 'could not complete review')}`);
-    const plan = parsePlan(result.commits);
-    this.step(task, 'verifying', 'review complete · running tests', {
-      reviewed: 1,
-      summary: `${String(result.summary || task.summary || 'completed')} · reviewed by ${provider}`,
-      ...(plan ? { commit_plan: JSON.stringify(plan) } : {}),
-    });
-    return null;
   }
 
   /** The user cut the task short: a pause leaves it unfinished to continue later (the autopilot loop then parks its edits on the branch); a stop blocks it. */
@@ -960,7 +1006,7 @@ export class TaskRunner {
     const tests = !p.testCommand ? '' : testsPassed ? ' · tests pass' : '';
     // The work is committed and recorded either way: a board without the lane, or a card the user removed, only costs the move.
     const moved = this.tryMove(p, file, fresh, to, `${fresh.summary ?? 'done'} · ${this.usageLabel(fresh)} · ${change}${tests}${note}`, fresh.provider === 'codex' || fresh.workflow === 'both' ? null : fresh.usage_pct);
-    this.step(fresh, to === 'Done' ? 'done' : 'testing', to);
+    this.step(fresh, to === 'Done' ? 'done' : 'testing', to, { pending_prompt: null });
     this.learn(() => this.c.calibrator.settle(fresh.id));
     this.c.db.setMeta('runErrorStreak', 0);
     if (moved) {
@@ -1005,7 +1051,7 @@ export class TaskRunner {
     } catch (e) {
       reason += ` (could not move card: ${(e as Error).message})`;
     }
-    this.step(fresh, 'blocked', 'blocked', { blocked_reason: reason });
+    this.step(fresh, 'blocked', 'blocked', { blocked_reason: reason, pending_prompt: null });
     this.learn(() => this.c.calibrator.settle(fresh.id));
     this.c.notifier.send('blocked', `Blocked: ${task.title}`, `${p.name} · ${reason}`);
     return 'blocked';

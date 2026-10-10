@@ -1,6 +1,6 @@
 import { test, before, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, unlinkSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -306,12 +306,89 @@ test('happy path: This week → Doing → Testing with a note, a task branch and
   assert.equal(f.inst.usage.state().source, 'server');
 });
 
-test('needs input → Blocked with the question written on the card', async () => {
+test('unresolved needs input gets bounded recovery before Blocked with the question', async () => {
   const f = fixture(['[needs-input] Pick a database']);
   start(f);
   await until(() => lanes(f.boardFile).Blocked.length === 1, 15000, 'Blocked');
   stop(f);
   assert.match(readFileSync(f.boardFile, 'utf8'), /⛔ Needs input: Which database should I use\?/);
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.length, 3);
+  assert.ok(calls.slice(1).every((c) => c.resume === calls[0].session));
+  assert.match(calls[1].prompt, /never bypass the permission/);
+});
+
+for (const marker of ['needs-once', 'incomplete-once', 'remaining-once', 'malformed-once', 'unverified-once']) {
+  test(`${marker}: autopilot continues unfinished work in the same session`, async () => {
+    const f = fixture([`[${marker}] Finish the entire feature`]);
+    start(f);
+    await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'recovered card');
+    stop(f);
+    const calls = fakeCalls(f.log);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].resume, calls[0].session);
+    assert.match(calls[1].prompt, /Clauto could not accept/);
+    assert.match(calls[1].prompt, /Finish the entire feature/);
+    const t = f.db.sql.prepare('SELECT * FROM tasks').get() as any;
+    assert.equal(t.completion_retries, 1);
+    assert.equal(t.pending_prompt, null);
+    assert.equal(t.outcome, 'f', 'recovered work must not teach the router that this was a clean first pass');
+  });
+}
+
+test('repeated malformed completion reports never reach Testing', async () => {
+  const f = fixture(['[malformed] Finish the feature']);
+  start(f);
+  await until(() => lanes(f.boardFile).Blocked.length === 1, 15000, 'malformed card blocked');
+  stop(f);
+  assert.equal(fakeCalls(f.log).length, 3);
+  assert.equal(lanes(f.boardFile).Testing.length, 0);
+  assert.match(readFileSync(f.boardFile, 'utf8'), /valid completion report/);
+});
+
+for (const marker of ['needs-once', 'error-once', 'fail-tests']) {
+test(`${marker}: recovery waits at the budget and retains its exact instruction after a restart`, async () => {
+  const f = fixture([`[${marker}] Resolve the existing convention`]);
+  const run = f.inst.runner.run.bind(f.inst.runner);
+  f.inst.runner.run = async (params) => {
+    const result = await run(params);
+    if (params.kind === 'task') f.inst.usage.applyRate({ status: 'allowed', windowPct: 90, windowResetsAt: Date.now() + 3600_000, weekPct: 10, weekResetsAt: Date.now() + 86400_000 });
+    return result;
+  };
+  start(f);
+  await until(() => !!f.inst.autopilot.tasks.pending()?.attempts && !f.inst.autopilot.working, 15000, 'recovery waiting at budget');
+  f.inst.autopilot.pause();
+  const task = f.inst.autopilot.tasks.pending()!;
+  assert.equal(task.attempts, 1);
+  assert.match(task.pending_prompt!, marker === 'needs-once' ? /Which database should I use/ : marker === 'error-once' ? /previous attempt ended with an error/ : /Fix the problem/);
+  assert.equal(fakeCalls(f.log).length, 1, 'no extra AI run after the budget is reached');
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  f.inst.close();
+
+  const inst = createApp({ db: f.db });
+  live.push({ inst });
+  inst.usage.applyRate({ status: 'allowed', windowPct: 10, windowResetsAt: Date.now() + 3600_000, weekPct: 10, weekResetsAt: Date.now() + 86400_000 });
+  inst.boot();
+  inst.autopilot.start();
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'recovery finished after restart');
+  inst.autopilot.pause();
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].resume, calls[0].session);
+  assert.equal(calls[1].prompt, task.pending_prompt);
+});
+}
+
+test('two repair runs can finish tests that the first repair did not fix', async () => {
+  const f = fixture(['[second-fix] Repair both failures']);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'second repair passed');
+  stop(f);
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.length, 3);
+  assert.ok(calls.slice(1).every((c) => c.resume === calls[0].session));
+  assert.match(calls[2].prompt, /attempt 3 of 3/);
+  assert.equal((f.db.sql.prepare('SELECT test_fails FROM tasks').get() as any).test_fails, 2);
 });
 
 test('failing tests get one fix attempt in the same session, then pass', async () => {
@@ -322,7 +399,7 @@ test('failing tests get one fix attempt in the same session, then pass', async (
   const calls = fakeCalls(f.log);
   assert.equal(calls.length, 2);
   assert.equal(calls[1].resume, calls[0].session);
-  assert.match(calls[1].prompt, /`node -e [^`]*FAIL[^`]*` failed\. This is attempt 2 of 2, the last one/);
+  assert.match(calls[1].prompt, /`node -e [^`]*FAIL[^`]*` failed\. This is attempt 2 of 3/);
   assert.match(calls[1].prompt, /Card: \[fail-tests\] Flaky thing/);
   assert.match(calls[1].prompt, /never weaken, skip or delete tests/);
 });
@@ -350,17 +427,17 @@ test('a finished card gets one check of its own work in the same session before 
   assert.equal(sh(f.repo, 'show', `${t.branch}:work.txt`).split('\n').length, 2);
 });
 
-test('the self-check comes before the tests, and a test fix is not checked again', async () => {
+test('the self-check comes before the tests and reviews a test repair again', async () => {
   const f = fixture(['[fail-tests] Flaky thing']);
   selfChecking(f);
   start(f);
   await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
   stop(f);
   const calls = fakeCalls(f.log);
-  assert.deepEqual(calls.map((c) => /^Before Clauto takes your work/.test(c.prompt) ? 'check' : /failed\. This is attempt/.test(c.prompt) ? 'fix' : 'work'), ['work', 'check', 'fix']);
+  assert.deepEqual(calls.map((c) => /^Before Clauto takes your work/.test(c.prompt) ? 'check' : /failed\. This is attempt/.test(c.prompt) ? 'fix' : 'work'), ['work', 'check', 'fix', 'check']);
 });
 
-test('no self-check on Fast, or when it is turned off', async () => {
+test('Fast still checks completeness; only disabling self-check skips it', async () => {
   const fast = fixture(['Add a thing']);
   selfChecking(fast);
   addProject(fast);
@@ -368,7 +445,7 @@ test('no self-check on Fast, or when it is turned off', async () => {
   start(fast);
   await until(() => lanes(fast.boardFile).Testing.length === 1, 15000, 'Testing on Fast');
   stop(fast);
-  assert.equal(fakeCalls(fast.log).length, 1);
+  assert.equal(fakeCalls(fast.log).length, 2);
 
   const off = fixture(['Add a thing']);
   start(off);
@@ -377,24 +454,53 @@ test('no self-check on Fast, or when it is turned off', async () => {
   assert.equal(fakeCalls(off.log).length, 1);
 });
 
-test('a self-check that errors leaves the finished work as it was', async () => {
+test('a self-check with a lost session starts a fresh review instead of accepting unchecked work', async () => {
   const f = fixture(['[lose-session] Add a thing']);
   selfChecking(f);
   start(f);
   await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
   stop(f);
-  assert.equal(fakeCalls(f.log).length, 2);
+  assert.equal(fakeCalls(f.log).length, 3);
+  assert.equal(fakeCalls(f.log)[2].resume, null);
+  assert.match(fakeCalls(f.log)[2].prompt, /^Before Clauto takes your work/);
   const t = f.db.sql.prepare('SELECT * FROM tasks').get() as any;
   assert.equal(t.summary, 'made the change');
   assert.ok(sh(f.repo, 'show', `${t.branch}:work.txt`));
 });
 
-test('tests failing twice → Blocked, WIP committed on the branch, tree clean', async () => {
+for (const persistent of [false, true]) {
+  test(`a ${persistent ? 'persistent' : 'transient'} self-check failure ${persistent ? 'blocks unchecked work' : 'recovers'}`, async () => {
+    const f = fixture([`[${persistent ? 'check-error' : 'check-error-once'}] Check the implementation`]);
+    selfChecking(f);
+    start(f);
+    await until(() => lanes(f.boardFile)[persistent ? 'Blocked' : 'Testing'].length === 1, 15000, 'check settled');
+    stop(f);
+    const task = f.db.sql.prepare('SELECT * FROM tasks').get() as any;
+    assert.equal(task.reviewed, persistent ? 0 : 1);
+    assert.equal(task.review_retries, persistent ? 3 : 1);
+    assert.equal(fakeCalls(f.log).length, persistent ? 4 : 3);
+    if (persistent) assert.match(task.blocked_reason, /Self-check: simulated check failure/);
+  });
+}
+
+test('a transient paired review failure resumes the reviewer without rerunning implementation', async () => {
+  const f = fixture(['[error-once-codex] Review the full feature']);
+  addProject(f, { provider: 'both', leadProvider: 'claude' });
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'paired review recovered');
+  stop(f);
+  const runs = f.db.sql.prepare("SELECT provider, session_id FROM runs WHERE kind = 'task' ORDER BY id").all() as any[];
+  assert.deepEqual(runs.map((r) => r.provider), ['claude', 'codex', 'codex']);
+  assert.equal(runs[1].session_id, runs[2].session_id);
+  assert.equal((f.db.sql.prepare('SELECT review_retries FROM tasks').get() as any).review_retries, 1);
+});
+
+test('tests failing after two repairs → Blocked, WIP committed on the branch, tree clean', async () => {
   const f = fixture(['[fail-twice] Broken thing', 'Next card']);
   start(f);
   await until(() => lanes(f.boardFile).Blocked.length === 1 && lanes(f.boardFile).Testing.length === 1, 20000, 'Blocked + next card done');
   stop(f);
-  assert.match(readFileSync(f.boardFile, 'utf8'), /⛔ Tests failed twice/);
+  assert.match(readFileSync(f.boardFile, 'utf8'), /⛔ Tests failed after 3 attempts/);
   assert.equal(sh(f.repo, 'status', '--porcelain'), '');
   assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
 });
@@ -597,7 +703,7 @@ test('crash mid-task (kill -9) → restart resumes the same session; nothing run
   const dataDir = join(f.base, 'data');
   mkdirSync(dataDir);
   // Point the server at the same DB the fixture created.
-  execFileSync('cp', [join(f.base, 'c.db'), join(dataDir, 'clauto.db')]);
+  copyFileSync(join(f.base, 'c.db'), join(dataDir, 'clauto.db'));
   const port = 47000 + Math.floor(Math.random() * 1000);
   const env = { ...process.env, CLAUTO_DATA_DIR: dataDir, FAKE_LOG: f.log, FAKE_SLOW_MS: '4000' };
   const serve = (): ChildProcess => spawn(process.execPath, [CLI, 'serve', '--port', String(port), '--host', '127.0.0.1'], { env, stdio: 'ignore' });
@@ -634,7 +740,7 @@ test('crash mid-task (kill -9) → restart resumes the same session; nothing run
   const fresh = calls.filter((c) => !c.resume);
   // The crashed card ran fresh exactly once; after restart it was resumed, not restarted.
   assert.equal(fresh.filter((c) => c.prompt === '[slow] Survive a crash').length, 1);
-  assert.ok(calls.some((c) => c.resume === fresh[0].session && /interrupted/.test(c.prompt)));
+  assert.ok(calls.some((c) => c.resume === fresh[0].session && c.prompt === fresh[0].prompt), 'the interrupted run keeps its exact saved instruction');
   assert.equal(fresh.filter((c) => c.prompt === 'After crash').length, 1);
 });
 
@@ -751,7 +857,7 @@ test('a card the user moves back to This week is logged and runs as a new round'
   assert.deepEqual(userMoves.map((m) => `${m.from_lane}→${m.to_lane}`), ['Blocked→This week']);
   const rounds = f.db.sql.prepare('SELECT round, state FROM tasks ORDER BY id').all() as { round: number; state: string }[];
   assert.deepEqual(rounds.map((r) => `${r.round}:${r.state}`), ['1:blocked', '2:testing']);
-  assert.match(fakeCalls(f.log)[1].prompt, /Choose a DB\n\n[\s\S]*⛔ Needs input[\s\S]*Use SQLite\./);
+  assert.match(fakeCalls(f.log).at(-1).prompt, /Choose a DB\n\n[\s\S]*⛔ Needs input[\s\S]*Use SQLite\./);
   // The blocked round's WIP commit is folded into the finished card's single commit.
   const branch = sh(f.repo, 'branch', '--format=%(refname:short)').split('\n').find((b) => b.startsWith('clauto/'))!;
   assert.equal(sh(f.repo, 'rev-list', '--count', `main..${branch}`), '1');
@@ -1673,12 +1779,15 @@ test('a retry under Fast stays within what Auto would spend on the card, and esc
 
   const off = fixture(['[fail-tests] Flaky thing']);
   addProject(off);
+  off.inst.autopilot.setEffort('fast');
   off.db.saveSettings({ ...off.db.getSettings(), escalate: false });
   start(off);
   await until(() => lanes(off.boardFile).Testing.length === 1, 15000, 'Testing without escalating');
   stop(off);
   const [a, b] = fakeCalls(off.log);
   assert.deepEqual(rungOf(b), rungOf(a));
+  assert.match(rulesOf(a), /Work economically/);
+  assert.doesNotMatch(rulesOf(b), /Work economically/, 'recovery drops economy instructions even with escalation disabled');
   assert.doesNotMatch(taskOf(off).why, /↑/);
 });
 
@@ -1720,7 +1829,7 @@ test('one run error and one failing test are each retried once, and the card rea
   assert.equal(calls.length, 3);
   assert.deepEqual([calls[0].resume, calls[1].resume, calls[2].resume], [null, calls[0].session, calls[0].session]);
   assert.match(calls[1].prompt, /previous attempt ended with an error/);
-  assert.match(calls[2].prompt, /failed\. This is attempt 2 of 2/);
+  assert.match(calls[2].prompt, /failed\. This is attempt 2 of 3/);
   const t = taskOf(f);
   assert.deepEqual([t.state, t.attempts, t.run_errors, t.test_fails], ['testing', 2, 1, 1]);
   assert.ok(relCost(rungOf(calls[1])) > relCost(rungOf(calls[0])));
@@ -2022,4 +2131,66 @@ test('a big card that fit a fresh window still starts after the Icebox ideas run
   stop(f);
   assert.equal(ideaCalls(f.log).length, 1, 'the ideas run came first');
   assert.equal(rungOf(fakeCalls(f.log)[0]).model, 'opus');
+});
+
+test('review: a follow-up prompt refines a card on its branch, in the card\'s own session, and keeps it in review', async () => {
+  const f = fixture(['Polish the list']);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'card in Testing');
+  f.inst.autopilot.pause();
+  const p = f.db.listProjects()[0];
+  const [b] = (await apiGet(f, `/projects/${p.id}/changes`)).branches;
+  const session = (f.db.sql.prepare('SELECT session_id FROM tasks').get() as { session_id: string }).session_id;
+
+  assert.equal((await apiPost(f, `/projects/${p.id}/refine`, { branch: b.branch, prompt: '  ' })).status, 400);
+  assert.equal((await apiPost(f, `/projects/${p.id}/refine`, { branch: 'main', prompt: 'x' })).status, 400);
+  const res = await apiPost(f, `/projects/${p.id}/refine`, { branch: b.branch, prompt: 'Sort it by date too' });
+  assert.equal(res.status, 200);
+  assert.equal(((await res.json()) as any).state, 'running');
+  await until(() => f.inst.shipper.refineJob(p.id)?.state !== 'running', 15000, 'follow-up finished');
+
+  const job = f.inst.shipper.refineJob(p.id)!;
+  assert.deepEqual([job.state, job.testsPassed, job.commits, job.error], ['done', true, 1, null]);
+  const last = fakeCalls(f.log).at(-1)!;
+  assert.equal(last.resume, session, 'continues the card\'s session');
+  assert.match(last.prompt, /Sort it by date too/);
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(sh(f.repo, 'rev-list', '--count', `main..${b.branch}`), '2');
+  assert.deepEqual(lanes(f.boardFile).Testing, ['Polish the list']);
+  assert.match(readFileSync(f.boardFile, 'utf8'), /refined in review: made the change · tests pass · 1 commit/);
+  const after = (await apiGet(f, `/projects/${p.id}/changes`)).branches[0];
+  assert.deepEqual([after.ready, after.testsPassed, after.commits.length], [true, true, 2]);
+  assert.match(after.summary, /then: made the change/);
+});
+
+test('review: a follow-up starts a new session from the card when the old one is gone, and reports failing tests', async () => {
+  const f = fixture(['[lose-session] Tidy the header']);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'card in Testing');
+  f.inst.autopilot.pause();
+  const p = f.db.listProjects()[0];
+  const [b] = (await apiGet(f, `/projects/${p.id}/changes`)).branches;
+
+  assert.equal((await apiPost(f, `/projects/${p.id}/refine`, { branch: b.branch, prompt: 'Make the title bold' })).status, 200);
+  // Nothing else may change the repo while it runs.
+  assert.equal((await apiPost(f, `/projects/${p.id}/discard`, { branch: b.branch })).status, 409);
+  await until(() => f.inst.shipper.refineJob(p.id)?.state !== 'running', 15000, 'follow-up finished');
+  assert.equal(f.inst.shipper.refineJob(p.id)!.state, 'done');
+  const last = fakeCalls(f.log).at(-1)!;
+  assert.equal(last.resume, null);
+  assert.match(last.prompt, /Card:\n\[lose-session\] Tidy the header/);
+  assert.match(last.prompt, /Make the title bold/);
+
+  // A follow-up that breaks the tests is committed, but says so and leaves the branch marked as failing.
+  sh(f.repo, 'checkout', '-q', b.branch);
+  writeFileSync(join(f.repo, 'FAIL'), 'x');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'break the tests');
+  sh(f.repo, 'checkout', '-q', 'main');
+  assert.equal((await apiPost(f, `/projects/${p.id}/refine`, { branch: b.branch, prompt: 'One more thing' })).status, 200);
+  await until(() => f.inst.shipper.refineJob(p.id)?.state !== 'running', 15000, 'second follow-up finished');
+  const job = f.inst.shipper.refineJob(p.id)!;
+  assert.deepEqual([job.state, job.testsPassed], ['error', false]);
+  assert.match(job.error!, /tests failed/);
+  assert.equal((await apiGet(f, `/projects/${p.id}/changes`)).branches[0].testsPassed, false);
 });

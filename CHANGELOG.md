@@ -18,8 +18,9 @@ Clauto has no tagged release yet. The installer and `clauto update` follow the `
 - **Card sizing.** Cards are sized from what they ask for: the first verb, steps, criteria, file names and how far the change reaches. The size picks a rung on the model ladder, and every card explains how its model was picked.
 - **Effort dial.** Five stops, *Fastest* to *Max*, spend less or more than Auto on each card, keeping its model where possible and moving the effort.
 - **Learning from outcomes.** For each project and card size, Clauto learns how cards turned out (clean, retried, blocked, or sent back by you) and moves future picks up or down by up to two rungs.
-- **Self-check.** When the AI says a card is done, its session goes over its own changes against the card once more and fixes what it missed, the follow-up you'd ask for by hand. Skipped on Fast and Fastest and on paired cards; can be turned off in Settings.
-- **Retries.** A failed run or test gets one more attempt on the next stronger option, within what Auto would spend. Run errors and test failures are counted separately.
+- **Self-check.** Review the whole card, including on Fast and after test repairs. Failed checks retry instead of counting as reviewed; lost sessions restart the review. Paired cards use the other provider, and self-check can be turned off in Settings.
+- **Completion and recovery.** Require explicit completion, verification evidence and no reported remaining work. Premature questions and partial or malformed results get bounded continuation, with routine choices resolved from the repository. Recovery instructions and counts survive restarts, and every AI run checks its provider's budget.
+- **Retries.** A failed CLI run gets one retry; failed tests get two repair runs. Implementation retries use stronger options within the card's cap, and drop economy instructions even when escalation is unavailable. Run errors, incomplete output, reviews and test failures are counted separately.
 - **Budgets.** A budget per 5-hour window and a weekly cap, optionally planned by day from your account's real weekly reset. Budget checks cover the whole task, including the fix and review runs it usually needs. When the top card doesn't fit, a smaller card behind it may run first.
 - **Pacing.** Effort leans one step up when the week is heading well short of its cap, or one step down when it is heading past it.
 - **Controls.** Pause, Stop now and optional active hours. A waiting task parks its changes on its branch so your checkout stays clean.
@@ -29,6 +30,7 @@ Clauto has no tagged release yet. The installer and `clauto update` follow the `
 ### Review & push
 - **Review & push.** One dialog per project lists finished branches with their tests, commits and files. *Merge & push* replays them onto the base branch, runs the tests on the result and pushes; *Discard* sends a card back.
 - **Try it.** Runs a card's branch in a separate worktree and opens the app, without touching your checkout.
+- **Refine.** Prompt more on a finished card before merging it. The follow-up continues the card's own AI session on its branch, is committed there and runs the tests again, and the card stays in review until it's right.
 
 ### Claude and Codex
 - **Add the providers you use.** Clauto only checks, shows and runs the providers added in *Settings → Providers & billing*. See `docs/providers.md` for how future providers would plug in.

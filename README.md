@@ -65,6 +65,7 @@ Know what a prompt costs before you send it, and let autopilot work through your
 - [Git safety](#git-safety)
 - [Crash safety](#crash-safety)
 - [Review & push](#review--push)
+- [Refining a card](#refining-a-card)
 - [Trying a card](#trying-a-card)
 
 </td>
@@ -468,18 +469,18 @@ flowchart LR
   FX --> TC
   TC -- pass --> CM["📝 Commit as you"]
   CM --> TS["🧪 Testing<br/>(or ✅ Done)"]
-  FX -. "fails twice" .-> BL["⛔ Blocked<br/>with the reason"]
+  FX -. "still fails after repairs" .-> BL["⛔ Blocked<br/>with the reason"]
 ```
 
 1. **Branch.** Each new card gets its own `clauto/<slug>` branch from the configured base branch, including related cards. Branch names get a numeric suffix when needed. If the configured base is missing, the card is blocked with an explanation.
 2. **Doing.** The card moves to Doing.
 3. **Run.** The AI runs headless with the project's allowlist. It is told to do everything the card asks, in every place it applies, to build UI changes on the app's existing theme, styles and components, and to build and run the project's tests before it reports done. Then it goes over its own changes against the card once more in the same session (see [Self-check](#self-check)).
-4. **Test.** The test command runs (through `sh`, or `cmd.exe` on Windows). If it fails, the AI gets one fix attempt in the same session, on the next stronger option (see [Retries](#retries)).
+4. **Test.** The test command runs (through `sh`, or `cmd.exe` on Windows). If it fails, the AI gets up to two fix attempts in the same session, on stronger options within its effort cap (see [Retries](#retries)). Each repair is reviewed again when self-check or paired review is enabled.
 5. **Commit.** Changes are committed on the branch, split the way the AI proposes (usually one commit, more only for independent changes). Anything it didn't assign goes into the last commit, so there are no stray extra commits. Then the branch it started from is checked out again.
 6. **Testing.** The card moves to **Testing** (or **Done** if *auto-Done* is on and tests pass).
 
 > [!NOTE]
-> **Blocked.** A card goes to Blocked when the AI asks a question, its runs error twice or its tests fail twice, or it needs a permission you haven't allowed. Clauto writes why on the card and commits any partial work to the task branch. Answer on the card and drag it back to This week to retry it as a new round. The retry continues on the same branch, and the partial-work commit is folded into the final commits.
+> **Blocked.** A card goes to Blocked after bounded recovery cannot resolve a question, incomplete work, denied permission or failed review; after two CLI errors; or after tests still fail following two repair runs. Clauto writes why on the card and commits any partial work to the task branch. Answer on the card and drag it back to This week to retry it as a new round. The retry continues on the same branch, and the partial-work commit is folded into the final commits.
 
 ### Icebox ideas
 
@@ -572,7 +573,7 @@ For each project and size of card (small, medium, big), Clauto marks how its fin
 | ✨ Clean and cheaper than estimated | ⬇️ |
 | ✅ Clean | · |
 | 🔁 Passed only after a retry | ⬆️ |
-| ⛔ Blocked after failing twice | ⬆️ |
+| ⛔ Blocked after repeated run or test failures | ⬆️ |
 | ↩️ Sent back by you (moved from Testing or Done to This week or Backlog, or discarded in *Review & push*) | ⬆️ |
 
 - From **three cards** on, the pick for that size moves up to **two rungs**.
@@ -590,13 +591,19 @@ This, [retries](#retries), the [self-check](#self-check), [pacing](#pacing) and 
 
 When you prompt by hand, you read what the AI did and ask for what it missed before you try it. Unattended, nobody does, so once the AI says a card is done, autopilot continues the **same session** once: it reads its own `git diff` against the card, requirement by requirement, fixes what it missed, builds and runs the tests again, and proposes the commits for the whole card. Only then do the project's tests run.
 
-It costs a little more per card. It is skipped on Fast and Fastest, under the "work economically" note, after a test fix (the tests check that), and on paired cards, where the other provider reviews instead. Turn it off with *Check its own work* in Settings.
+It costs an extra run per implementation or test repair, including on Fast and Fastest. Paired cards use the other provider's review instead. A failed check does not count as reviewed: it retries up to twice, and a missing session starts a fresh review with the whole card. Turn self-check off with *Check its own work* in Settings.
+
+The AI is asked to inspect the repository, turn the card into acceptance criteria, plan the implementation, finish each requirement and report what it actually verified. A successful CLI exit or a plain-text promise is not enough: Clauto requires a structured `done` report with a summary, verification evidence and no reported unfinished requirements. These reports complement the configured test command; they cannot prove the AI's claims by themselves.
 
 ### Retries
 
-A run that errors and tests that fail are **counted apart**, and a card is blocked when either happens twice. Each retry goes on the **next stronger option** instead of the same one: more effort, or a stronger model, but never above what Auto would spend on that card (see the [effort dial](#effort-dial) table) and not without dropping the "work economically" note.
+Failures are **counted apart**: CLI errors get one retry, failed tests get two repair runs, and incomplete or malformed results get up to two continuation runs. A `needs_input` answer first gets a chance to resolve routine choices from the repository or use a reasonable reversible default. If it still needs an external prerequisite, the exact question is written on the blocked card. Recovery never grants new permissions or bypasses a denied tool.
+
+Implementation retries use the **next stronger option** within the card's effort cap (see the [effort dial](#effort-dial) table). Recovery drops the "work economically" note even when the selected model cannot escalate. Self-checks and paired reviews get up to two recovery runs on their selected option; persistent failures keep the work out of Testing.
 
 A pinned model or a tag without an effort only gets more effort, and a tag that names its effort stays as written. The new pick is saved with the task, so a restart resumes on it. Turn it off with *Retry on a stronger option* in Settings.
+
+Recovery counts and the exact next instruction, including test failures, survive pauses, quota waits and restarts. Every implementation, continuation and review run checks its provider's budget before starting; reaching the cap parks the card until it can continue.
 
 ### Budgets
 
@@ -691,6 +698,16 @@ flowchart LR
   - If the tests fail, the base branch is reset to where it was and nothing is pushed.
   - If the push fails (e.g. the remote moved on), the merge stays local and the dialog offers to push again.
 - Merging is refused while autopilot or a prompt is working in the project, or while the repo has uncommitted changes. Autopilot leaves the project alone while a merge runs.
+
+### Refining a card
+
+Close but not quite right? Press **Refine** on a card in *Review & push*, say what to change, and send it. You can keep prompting until the card is right, then merge it as usual.
+
+- The follow-up runs on the card's branch, on the model and effort the card last ran on. It **continues the card's own AI session**, so the AI remembers the card and its work. If that session is gone, a new one starts from the card.
+- What the AI changes is committed on the branch, the test command runs again, and the card gets a `refined in review` note. The card stays where it is.
+- Its output streams into the dialog. **Stop** ends it, and anything it changed by then is kept as a work-in-progress commit, which you can drop.
+- A follow-up that breaks the tests is still committed, but the branch shows *tests failed*. Prompt again to fix it, or drop the commit.
+- While it runs, autopilot, prompts and merges leave the project alone. It uses the same checks as **Merge & push**: autopilot can't be working in the project and the repo can't have uncommitted changes.
 
 ### Trying a card
 

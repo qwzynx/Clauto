@@ -1,8 +1,11 @@
-import type { BranchChange, CardFate, ChangesView, Project, ShipJob } from '../../../shared/types.ts';
+import type { BranchChange, CardFate, ChangesView, Choice, Project, RefineJob, ShipJob } from '../../../shared/types.ts';
 import type { Autopilot } from './loop.ts';
 import type { Ctx, TaskRow } from './task.ts';
-import { runTests, stamp } from './task.ts';
+import type { ExecuteResult } from '../runner.ts';
+import { allowedToolsFor, completionProblem, GIT_WRITE_TOOLS, parsePlan, RESULT_SCHEMA, runTests, SESSION_GONE, stamp, taskInstructions, taskPrompt, tryJson } from './task.ts';
 import { isDir } from '../paths.ts';
+import { presetOf } from '../usage/presets.ts';
+import { added, providerSettings } from '../providers.ts';
 import * as g from './git.ts';
 import { reviewSummary } from '../../../shared/review.ts';
 import { rememberReviewWork, recordPushedReview, type ReviewWork } from './report.ts';
@@ -17,8 +20,11 @@ export class Shipper {
   private autopilot: Autopilot;
   private jobs = new Map<number, ShipJob>();
   private editing = new Set<number>();
+  /** The latest follow-up prompt per project (see refine). */
+  private refines = new Map<number, RefineJob>();
 
   private hold(projectId: number) {
+    if (this.refineJob(projectId)?.state === 'running') throw new Error('A follow-up prompt is running on a card. Wait for it or stop it first.');
     if (this.editing.has(projectId) || this.job(projectId)?.state === 'running') throw new Error('A review operation is already running.');
     this.editing.add(projectId);
     this.autopilot.hold(projectId);
@@ -34,13 +40,17 @@ export class Shipper {
     this.autopilot = autopilot;
   }
 
-  /** A merge and push is in progress in some project. */
+  /** A merge and push, or a follow-up prompt, is in progress in some project. */
   get running(): boolean {
-    return this.editing.size > 0 || [...this.jobs.values()].some((j) => j.state === 'running');
+    return this.editing.size > 0 || [...this.jobs.values(), ...this.refines.values()].some((j) => j.state === 'running');
   }
 
   job(projectId: number): ShipJob | null {
     return this.jobs.get(projectId) ?? null;
+  }
+
+  refineJob(projectId: number): RefineJob | null {
+    return this.refines.get(projectId) ?? null;
   }
 
   /** Finished task branches not merged yet. Read from the DB, so it's cheap enough for every state push. */
@@ -58,7 +68,8 @@ export class Shipper {
 
   async changes(p: Project): Promise<ChangesView> {
     const job = this.job(p.id);
-    const empty = (blocker: string): ChangesView => ({ base: p.pushBranch || p.baseBranch, startsFrom: null, remote: null, unpushed: [], branches: [], blocker, job });
+    const refine = this.refineJob(p.id);
+    const empty = (blocker: string): ChangesView => ({ base: p.pushBranch || p.baseBranch, startsFrom: null, remote: null, unpushed: [], branches: [], blocker, job, refine });
     if (!isDir(p.dir)) return empty('Project folder does not exist.');
     if (!(await g.isRepo(p.dir))) return empty('Project folder is not a git repository.');
 
@@ -107,7 +118,7 @@ export class Shipper {
       });
     }
     branches.sort((a, b) => a.order - b.order);
-    return { base, startsFrom, remote, unpushed, branches: branches.map(({ order: _o, ...b }) => b), blocker: await this.blocker(p), job };
+    return { base, startsFrom, remote, unpushed, branches: branches.map(({ order: _o, ...b }) => b), blocker: await this.blocker(p), job, refine };
   }
 
   /** What a push branch that doesn't exist here yet is created from: its remote copy, else the base branch. */
@@ -120,6 +131,8 @@ export class Shipper {
   /** Why the project can't be merged right now, or null. */
   private async blocker(p: Project): Promise<string | null> {
     if (this.job(p.id)?.state === 'running') return 'A merge is already running.';
+    const refine = this.refineJob(p.id);
+    if (refine?.state === 'running') return `A follow-up prompt is running on ${refine.branch}.`;
     if (this.autopilot.busyIn(p.id)) return 'Autopilot is working in this project. Pause it or wait for the card to finish.';
     const prompt = this.c.db.sql.prepare("SELECT 1 FROM runs WHERE kind = 'prompt' AND project_id = ? AND status = 'running'").get(p.id);
     if (prompt && this.c.runner.activeCount > 0) return 'A prompt is running in this project.';
@@ -188,6 +201,149 @@ export class Shipper {
         // the board may have moved on; the branch is gone either way
       }
     }
+  }
+
+  /**
+   * Prompt more on a finished card before merging it: the follow-up runs on the card's branch in the project
+   * folder (autopilot held meanwhile), continuing the card's own session when it can. What the AI changes is
+   * committed on the branch and the tests run again; the card stays where it is, ready to try again.
+   * Returns at once with the run's id; progress arrives as 'refine' events and the run's own log.
+   */
+  async refine(p: Project, branch: string, prompt: string): Promise<RefineJob> {
+    const ask = prompt.trim();
+    if (!ask) throw new Error('Say what to change.');
+    this.hold(p.id);
+    try {
+      const view = await this.changes(p);
+      if (view.blocker) throw new Error(view.blocker);
+      const b = view.branches.find((x) => x.branch === branch);
+      if (!b) throw new Error(`The branch ${branch} is no longer waiting for review.`);
+      const task = this.tasksByBranch(p.id).get(branch)?.at(-1);
+      if (!task?.model) throw new Error('No card is on this branch to continue.');
+      if (!added(this.c.settings(), task.provider)) throw new Error(`The card ran on ${task.provider}, which is no longer added. Add it again, or discard the work instead.`);
+      const file = this.boardFile(p);
+      const original = await g.currentBranch(p.dir);
+      await g.checkout(p.dir, branch);
+      const choice: Choice = {
+        provider: task.provider,
+        model: task.model,
+        effort: (task.effort as Choice['effort']) ?? 'medium',
+        appendNote: '',
+        complexity: task.size ?? 0.5,
+        preset: presetOf(p.dial),
+      };
+      const card = file ? this.cardText(file, task) : task.title;
+      const followUp = (fresh: boolean) =>
+        [
+          fresh ? `Earlier you worked on this card, and that work is committed on the branch you are on (see \`git log ${task.base ?? 'HEAD'}..HEAD\`).\n\nCard:\n${card}` : '',
+          `The user reviewed your work on this card and asks for more changes:\n\n${ask}`,
+          "Make these changes on top of what is already on the branch, and keep everything else the card asked for working. Then return status \"done\" with a one-sentence summary of what you changed this time, and propose commits for this round's changes only.",
+        ].filter(Boolean).join('\n\n');
+      const run = (fresh: boolean) =>
+        this.c.runner.start({
+          kind: 'task', projectId: p.id, taskId: task.id, choice, prompt: followUp(fresh), append: taskInstructions(p, choice), cwd: p.dir,
+          allowedTools: allowedToolsFor(p), disallowedTools: GIT_WRITE_TOOLS, autoPermissions: p.autoPermissions, jsonSchema: RESULT_SCHEMA,
+          resumeId: fresh ? null : task.session_id, estimate: null, features: null,
+        });
+      const first = run(!task.session_id);
+      const job: RefineJob = { projectId: p.id, branch, runId: first.runId, state: 'running', step: 'AI is working', startedAt: Date.now(), summary: null, testsPassed: null, commits: 0, error: null };
+      this.refines.set(p.id, job);
+      this.emit(job);
+      void this.finishRefine(p, file, task, original, job, first.done, () => run(true)).finally(() => this.release(p.id));
+      return job;
+    } catch (e) {
+      this.release(p.id);
+      throw e;
+    }
+  }
+
+  /** The card as the AI was first given it, read from the board again; its title when the board can't be read. */
+  private cardText(file: string, task: TaskRow): string {
+    try {
+      const where = this.c.store.card(file, task.card_id);
+      if (where) return taskPrompt(where.card, providerSettings(this.c.settings(), task.provider).ladder, file).prompt;
+    } catch {
+      // an unreadable board falls back to the title
+    }
+    return task.title;
+  }
+
+  private async finishRefine(
+    p: Project,
+    file: string | null,
+    task: TaskRow,
+    original: string,
+    job: RefineJob,
+    done: Promise<ExecuteResult>,
+    startOver: () => { runId: number; done: Promise<ExecuteResult> },
+  ) {
+    const step = (s: string) => {
+      job.step = s;
+      this.emit(job);
+    };
+    let finished = false;
+    try {
+      const own = await g.ownPaths(p.dir, [file]);
+      let exec = await done;
+      // The CLI no longer has the card's session: start a new one from the card, with the same request.
+      if (!exec.result.ok && !exec.result.killed && task.session_id && SESSION_GONE.test(exec.result.error ?? '')) {
+        const again = startOver();
+        job.runId = again.runId;
+        step('starting a new session');
+        exec = await again.done;
+      }
+      const r = exec.result;
+      const structured = r.structured ?? tryJson(r.text);
+      // Only Claude's runs are counted in % on the task, as for autopilot's own runs.
+      if (task.provider === 'claude' && exec.actual.window) this.c.db.sql.prepare('UPDATE tasks SET usage_pct = usage_pct + ?, updated_at = ? WHERE id = ?').run(exec.actual.window, Date.now(), task.id);
+      if (r.sessionId) this.c.db.sql.prepare('UPDATE tasks SET session_id = ?, updated_at = ? WHERE id = ?').run(r.sessionId, Date.now(), task.id);
+      const problem = completionProblem(structured);
+      finished = r.ok && !problem;
+      if (!finished) {
+        job.error = r.killed
+          ? 'Stopped.'
+          : (r.error ?? problem ?? 'The run failed.').replace(/\s+/g, ' ').trim().slice(0, 300);
+        // Whatever it changed before it stopped is kept as work in progress, which review lets you drop.
+        step('keeping what changed');
+        if ((await g.dirtyFiles(p.dir, own)).length && (await g.commitAll(p.dir, g.wipMessage(task.title, `follow-up: ${job.error}`, task.card_id), own, true))) job.commits = 1;
+      } else {
+        job.summary = String(structured?.summary || r.text.trim().split('\n')[0] || 'done').slice(0, 300);
+        let tests = { ok: true, skipped: true };
+        if (p.testCommand.trim()) {
+          step('running tests');
+          tests = await runTests(p.dir, p.testCommand);
+        }
+        job.testsPassed = tests.skipped ? null : tests.ok;
+        step('committing');
+        const shas = await g.commitPlan(p.dir, parsePlan(structured?.commits) ?? [], `${g.subjectFrom(task.title)}\n\n${job.summary}`, `Card: ${task.card_id}`, own);
+        job.commits = shas.length;
+        // The tests ran on everything the branch now holds, so that is the result for every card on it.
+        this.c.db.sql
+          .prepare('UPDATE tasks SET tests_passed = ?, updated_at = ? WHERE id IN (SELECT MAX(id) FROM tasks WHERE project_id = ? AND branch = ? GROUP BY card_id)')
+          .run(job.testsPassed === null ? null : job.testsPassed ? 1 : 0, Date.now(), p.id, job.branch);
+        this.c.db.sql.prepare('UPDATE tasks SET summary = ?, updated_at = ? WHERE id = ?').run(`${task.summary ? `${task.summary} · ` : ''}then: ${job.summary}`.slice(0, 1000), Date.now(), task.id);
+        if (job.testsPassed === false) job.error = 'The tests failed after this change. Prompt again to fix it, or drop the commit.';
+      }
+    } catch (e) {
+      finished = false;
+      job.error = `Git error: ${(e as Error).message}`;
+    }
+    if (file) {
+      const tests = job.testsPassed === true ? ' · tests pass' : job.testsPassed === false ? ' · tests failed' : '';
+      const what = finished ? `refined in review: ${job.summary}${tests} · ${job.commits} commit${job.commits === 1 ? '' : 's'}` : `follow-up in review didn't finish: ${job.error}`;
+      try {
+        this.c.store.note(file, task.card_id, `${stamp()} · ${what}`);
+        this.c.watcher.acknowledge(p.id, file);
+      } catch {
+        // the board may have moved on; the work is on the branch either way
+      }
+    }
+    if ((await g.currentBranch(p.dir).catch(() => original)) !== original && (await g.branchExists(p.dir, original))) await g.checkout(p.dir, original).catch(() => {});
+    job.state = finished && job.testsPassed !== false ? 'done' : 'error';
+    job.step = 'finished';
+    this.emit(job);
+    if (job.state === 'done') this.c.notifier.send('testing', `Refined: ${task.title}`, `${p.name} · ${job.summary ?? ''}`);
+    else this.c.notifier.send('errors', `Follow-up on ${task.title} didn't finish`, `${p.name} · ${job.error ?? ''}`);
   }
 
   /** Take one commit out of a card branch. Commits already on a remote are never rewritten. */
@@ -408,7 +564,8 @@ export class Shipper {
     return this.autopilot.tasks.boardFile(p);
   }
 
-  private emit(job: ShipJob) {
-    this.c.hub.send({ type: 'ship', job: { ...job, merged: [...job.merged], conflicts: [...job.conflicts] } });
+  private emit(job: ShipJob | RefineJob) {
+    if ('runId' in job) this.c.hub.send({ type: 'refine', job: { ...job } });
+    else this.c.hub.send({ type: 'ship', job: { ...job, merged: [...job.merged], conflicts: [...job.conflicts] } });
   }
 }

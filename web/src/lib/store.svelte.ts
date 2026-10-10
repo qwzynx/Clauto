@@ -1,4 +1,4 @@
-import type { AppState, BoardEvent, Preview, Provider, PushEvent, RunSummary, ShipJob } from '../../../shared/types.ts';
+import type { AppState, BoardEvent, Preview, Provider, PushEvent, RefineJob, RunSummary, ShipJob } from '../../../shared/types.ts';
 import { PREF, onClearPrefs, readPref, writePref } from './prefs.svelte.ts';
 import { a11y } from './a11y.svelte.ts';
 
@@ -47,6 +47,8 @@ export const app = $state({
   recentEvents: [] as BoardEvent[],
   /** Latest merge-and-push job per project. */
   ship: {} as Record<number, ShipJob>,
+  /** Latest follow-up prompt on a card branch, per project. */
+  refine: {} as Record<number, RefineJob>,
   now: Date.now(),
 });
 
@@ -277,6 +279,9 @@ export function connect() {
         break;
       case 'ship':
         app.ship[e.job.projectId] = e.job;
+        break;
+      case 'refine':
+        app.refine[e.job.projectId] = e.job;
         break;
       case 'preview':
         setPreview(e.projectId, e.preview);

@@ -179,7 +179,7 @@ export interface Settings extends Limits {
   calibrate: boolean;
   /** When a run errors or the tests fail, retry on the next stronger option (within what Auto would spend) instead of the same one. */
   escalate: boolean;
-  /** Once a card is done, resume its session for one pass over its own changes against the card, as a person would ask for before trying it. Not on Fast, Fastest, the economy note or paired cards (the other provider reviews those). */
+  /** Review the whole card before accepting it, including after repairs and on Fast. Paired cards use the other provider instead. */
   selfCheck: boolean;
   /** Show the window's rate left as a small always-on-top widget on this computer's desktop (see server/src/widget.ts). */
   desktopWidget: boolean;
@@ -495,6 +495,8 @@ export interface ChangesView {
   /** Why merging and pushing isn't possible right now, if it isn't. */
   blocker: string | null;
   job: ShipJob | null;
+  /** The latest follow-up prompt on a card branch in this project (see RefineJob). */
+  refine: RefineJob | null;
 }
 
 /** Where the cards of a discarded branch go: back to This week for another round, to the Backlog, or off the board. */
@@ -511,6 +513,25 @@ export interface ShipJob {
   error: string | null;
 }
 
+/**
+ * A follow-up prompt from Review & push, run on a finished card's branch: the AI continues the card's
+ * own session, the result is committed on the branch and the tests run again. The card stays in review.
+ */
+export interface RefineJob {
+  projectId: number;
+  branch: string;
+  runId: number;
+  state: 'running' | 'done' | 'error';
+  step: string;
+  startedAt: number;
+  /** What the AI said it changed. */
+  summary: string | null;
+  testsPassed: boolean | null;
+  /** Commits this follow-up added to the branch. */
+  commits: number;
+  error: string | null;
+}
+
 /** Server → client push events over SSE. */
 export type PushEvent =
   | { type: 'state'; data: Partial<AppState> }
@@ -518,5 +539,6 @@ export type PushEvent =
   | { type: 'run-done'; run: RunSummary }
   | { type: 'board'; event: BoardEvent }
   | { type: 'ship'; job: ShipJob }
+  | { type: 'refine'; job: RefineJob }
   | { type: 'preview'; projectId: number; preview: Preview | null }
   | { type: 'toast'; level: 'info' | 'warn' | 'error'; title: string; body: string };

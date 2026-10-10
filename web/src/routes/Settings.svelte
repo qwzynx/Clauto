@@ -735,7 +735,7 @@
         <div class="toggles">
           <Toggle bind:checked={s.calibrate} label="Learn from outcomes" hint="Move picks for each size of card up or down by how recent cards of that size turned out: blocked, retried, sent back, or clean." />
           <Toggle bind:checked={s.escalate} label="Retry on a stronger option" hint="When a run errors or tests fail, retry on the next stronger model or effort, within what Auto would spend on the card." />
-          <Toggle bind:checked={s.selfCheck} label="Check its own work" hint="When the AI says a card is done, have it go over its changes against the card once more and fix what it missed, as you would ask before trying it. Costs a bit more per card; never on Fast or Fastest, and paired cards get the other provider's review instead." />
+          <Toggle bind:checked={s.selfCheck} label="Check its own work" hint="Check the whole card and fix missed requirements before accepting it, including on Fast and after test repairs. Costs an extra run; a failed check retries instead of counting as reviewed. Paired cards use the other provider's review." />
           <Toggle bind:checked={s.pacing} label="Pace by the week" hint="Lean each card's effort a step up when its account's week is heading well short of its cap, or a step down when it is heading past it." />
         </div>
         <Field label="Run ahead" for="lookahead" hint="When the top card needs more than is left of the window budget, how many cards behind it autopilot may look at to start one that fits. Off keeps strict top-first order.">

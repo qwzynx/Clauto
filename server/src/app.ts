@@ -496,6 +496,9 @@ export function createApp(
     if (project && shipper.job(project.id)?.state === 'running') {
       return c.json({ error: `${project.name} is being merged and pushed right now. Try again in a moment.` }, 409);
     }
+    if (project && shipper.refineJob(project.id)?.state === 'running') {
+      return c.json({ error: `A follow-up prompt is running on a card in ${project.name}. Wait for it, or follow up there.` }, 409);
+    }
     const resume = b.resumeRunId
       ? db.sql.prepare('SELECT session_id, provider, project_id, status FROM runs WHERE id = ?').get(b.resumeRunId) as { session_id: string | null; provider: Provider; project_id: number | null; status: string } | undefined
       : undefined;
@@ -720,6 +723,18 @@ export function createApp(
       return c.json(view);
     } catch (e) {
       pushState();
+      return c.json({ error: (e as Error).message }, 409);
+    }
+  });
+  app.post('/api/projects/:id/refine', async (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    const { branch, prompt } = await c.req.json<{ branch: string; prompt: string }>();
+    if (typeof branch !== 'string' || !branch.startsWith('clauto/')) return c.json({ error: 'branch must be a card branch' }, 400);
+    if (typeof prompt !== 'string' || !prompt.trim()) return c.json({ error: 'empty prompt' }, 400);
+    try {
+      return c.json(await shipper.refine(p, branch, prompt));
+    } catch (e) {
       return c.json({ error: (e as Error).message }, 409);
     }
   });

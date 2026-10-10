@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { fade } from 'svelte/transition';
-  import type { BranchChange, CardFate, ChangesView, Project, ShipJob } from '../../../shared/types.ts';
+  import type { BranchChange, CardFate, ChangesView, Project, RefineJob, ShipJob } from '../../../shared/types.ts';
   import { api } from '../lib/api.ts';
   import { app, toast } from '../lib/store.svelte.ts';
   import { copyText } from '../lib/clipboard.ts';
@@ -11,6 +11,7 @@
   import SectionHeading from '../ui/SectionHeading.svelte';
   import ErrorState from '../ui/ErrorState.svelte';
   import Skeleton from '../ui/Skeleton.svelte';
+  import LogView from '../ui/LogView.svelte';
   import Spinner from '../ui/Spinner.svelte';
   import Icon from './Icon.svelte';
   import Segmented from './Segmented.svelte';
@@ -36,6 +37,10 @@
   let dropping = $state<{ branch: string; sha: string } | null>(null);
   let reverting = $state<{ sha: string; subject: string } | null>(null);
   let editing = $state(false);
+  // Prompting more on a card before merging it: the branch whose follow-up box is open, and what is typed there.
+  let refining = $state<string | null>(null);
+  let followUp = $state('');
+  let refineSending = $state(false);
 
   onMount(() => {
     load();
@@ -46,6 +51,7 @@
       view = await api.get<ChangesView>(`/projects/${project.id}/changes`);
       selected = new Set(view.branches.filter((b) => b.ready).map((b) => b.branch));
       if (view.job?.state === 'running') startedAt = view.job.startedAt;
+      if (view.refine?.state === 'running') refining = view.refine.branch;
       loadError = null;
     } catch (e) {
       loadError = (e as Error).message;
@@ -60,8 +66,39 @@
   // The job this dialog started (or found running), kept live by the event stream.
   const job = $derived<ShipJob | null>(startedAt !== null && app.ship[project.id]?.startedAt === startedAt ? app.ship[project.id] : null);
   const running = $derived(sending || job?.state === 'running');
+  // The latest follow-up in this project: live from the event stream, else as the view last saw it.
+  const refineJob = $derived<RefineJob | null>(app.refine[project.id] ?? view?.refine ?? null);
+  const refineRunning = $derived(refineJob?.state === 'running');
   // Discarding and dropping change the repo too, so only while nothing else does.
-  const canEdit = $derived(!!view && !view.blocker && !running && !editing);
+  const canEdit = $derived(!!view && !view.blocker && !running && !editing && !refineRunning);
+
+  // A follow-up that ended changed the branch: show its new commits and test result.
+  let refreshedFor = 0;
+  $effect(() => {
+    if (refineJob && refineJob.state !== 'running' && refreshedFor !== refineJob.runId) {
+      const first = refreshedFor === 0 && view?.refine?.runId === refineJob.runId && view.refine.state !== 'running';
+      refreshedFor = refineJob.runId;
+      if (!first) load();
+    }
+  });
+
+  async function refine(b: BranchChange) {
+    const prompt = followUp.trim();
+    if (!prompt || refineSending) return;
+    refineSending = true;
+    try {
+      app.refine[project.id] = await api.post<RefineJob>(`/projects/${project.id}/refine`, { branch: b.branch, prompt });
+      followUp = '';
+    } catch (e) {
+      toast('error', 'Could not send the follow-up', (e as Error).message);
+    } finally {
+      refineSending = false;
+    }
+  }
+
+  async function stopRefine() {
+    if (refineJob) await api.post(`/runs/${refineJob.runId}/stop`).catch(() => {});
+  }
 
   let reloadedFor = 0;
   $effect(() => {
@@ -81,7 +118,7 @@
     removed: chosen.reduce((n, b) => n + b.removed, 0),
   });
   const base = $derived(view?.base ?? project.baseBranch);
-  const canShip = $derived(!!view && !view.blocker && !running && !editing && (chosen.length > 0 || (!!view.remote && view.unpushed.length > 0)));
+  const canShip = $derived(!!view && !view.blocker && !running && !editing && !refineRunning && (chosen.length > 0 || (!!view.remote && view.unpushed.length > 0)));
   const actionLabel = $derived.by(() => {
     if (!view) return 'Merge & push';
     if (!chosen.length) return `Push ${plural(view.unpushed.length, 'commit')}`;
@@ -352,6 +389,14 @@
               <TryButton {project} branch={b.branch} title={b.title} />
               <button
                 type="button"
+                class="btn btn-secondary btn-sm refine-btn"
+                onclick={() => { refining = refining === b.branch ? null : b.branch; discarding = null; }}
+                aria-expanded={refining === b.branch}
+                aria-label="Refine {b.title}"
+                title="Prompt more on this card before merging it"
+              ><Icon name="pencil" size={14} /><span class="lbl">Refine</span></button>
+              <button
+                type="button"
                 class="btn btn-ghost btn-icon btn-sm"
                 onclick={() => { discarding = asking ? null : { branch: b.branch, fate: 'backlog' }; discardingAll = null; }}
                 disabled={editing || (!canEdit && !asking)}
@@ -377,6 +422,50 @@
                     </button>
                   </span>
                 </div>
+              </div>
+            {/if}
+            {#if refining === b.branch}
+              {@const mine = refineJob?.branch === b.branch ? refineJob : null}
+              <div class="refine" role="group" aria-label="Refine {b.title}">
+                {#if mine}
+                  <div class="rstat" aria-live="polite">
+                    {#if mine.state === 'running'}
+                      <Spinner size={14} label="Working" /><span>{mine.step}…</span>
+                      <button type="button" class="btn btn-ghost btn-xs" onclick={stopRefine}><Icon name="stop" size={12} />Stop</button>
+                    {:else if mine.state === 'done'}
+                      <span class="ji good"><Icon name="circle-check" size={16} /></span>
+                      <span>{mine.summary ?? 'Done'}{mine.testsPassed ? ' · tests pass' : ''} · {plural(mine.commits, 'commit')} added</span>
+                    {:else}
+                      <span class="ji bad"><Icon name="circle-x" size={16} /></span><span>{mine.error}</span>
+                    {/if}
+                    <a class="btn btn-ghost btn-xs rlink" href="#/runs/{mine.runId}">Details</a>
+                  </div>
+                  {#if mine.state === 'running' || app.logs[mine.runId]?.length}
+                    <LogView lines={app.logs[mine.runId] ?? []} running={mine.state === 'running'} maxHeight="200px" label="Follow-up output" empty="Waiting for output…" />
+                  {/if}
+                {:else}
+                  <p class="rhint">Tell the AI what to change. It continues this card's own session on <code>{b.branch}</code>, commits the result there and runs the tests again. The card stays here, so you can try it and prompt again until it's right.</p>
+                {/if}
+                {#if !mine || mine.state !== 'running'}
+                  <textarea
+                    class="input"
+                    rows="3"
+                    bind:value={followUp}
+                    placeholder={mine ? 'Anything else to change?' : 'e.g. Use the same button style as the settings page, and keep the list sorted by date.'}
+                    aria-label="Follow-up prompt for {b.title}"
+                    disabled={refineSending}
+                    onkeydown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); refine(b); } }}
+                  ></textarea>
+                  <div class="drow">
+                    {#if view.blocker && !refineRunning}<span class="rwarn">{view.blocker}</span>{/if}
+                    <span class="dbtns">
+                      <button type="button" class="btn btn-ghost btn-sm" onclick={() => (refining = null)} disabled={refineSending}>Close</button>
+                      <button type="button" class="btn btn-primary btn-sm" onclick={() => refine(b)} disabled={!followUp.trim() || !canEdit || refineSending} aria-busy={refineSending || undefined}>
+                        {#if refineSending}<Spinner size={14} />{:else}<Icon name="send" size={14} />{/if}{mine ? 'Prompt again' : 'Send follow-up'}
+                      </button>
+                    </span>
+                  </div>
+                {/if}
               </div>
             {/if}
             <div class="bbody">
@@ -562,8 +651,50 @@
     margin-top: -6px;
     color: var(--ink-3);
   }
-  .bhead > :global(.try) {
+  .bhead > :global(.try),
+  .bhead > .btn.refine-btn {
     margin-top: -6px;
+  }
+  .bhead > .btn.refine-btn {
+    color: var(--ink-1);
+  }
+  .bhead > .btn.refine-btn:hover:not(:disabled),
+  .bhead > .btn.refine-btn[aria-expanded='true'] {
+    background: var(--hover);
+    color: var(--ink-1);
+  }
+  .refine {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 0 14px 12px 44px;
+    padding: 10px 12px;
+    border-radius: var(--r-md);
+    background: var(--surface-2, var(--hover));
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
+    min-width: 0;
+  }
+  .refine textarea {
+    min-height: 72px;
+  }
+  .rhint {
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+  .rstat {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .rlink {
+    margin-left: auto;
+  }
+  .rwarn {
+    color: var(--warning-ink);
+    overflow-wrap: anywhere;
   }
   .bhead > .btn:hover:not(:disabled),
   .bhead > .btn[aria-expanded='true'] {
@@ -810,9 +941,13 @@
     .bhead {
       padding: 12px 8px 12px 12px;
     }
-    .discard {
+    .discard,
+    .refine {
       margin-left: 12px;
       margin-right: 12px;
+    }
+    .refine-btn .lbl {
+      display: none;
     }
   }
   @media (pointer: coarse) {

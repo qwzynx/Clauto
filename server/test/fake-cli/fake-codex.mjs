@@ -35,7 +35,7 @@ if (args[0] === '--version') {
     out({ type: 'turn.failed', error: { message: 'Usage limit reached' } });
     process.exit(1);
   }
-  if (prompt.includes('[error-codex]')) {
+  if (prompt.includes('[error-codex]') || (prompt.includes('[error-once-codex]') && !resume)) {
     out({ type: 'turn.failed', error: { message: 'Task failed' } });
     process.exit(1);
   }
@@ -47,7 +47,7 @@ if (args[0] === '--version') {
   else if (schema) {
     writeFileSync(review ? 'review.txt' : 'codex-work.txt', review ? 'Reviewed and fixed\n' : 'Codex implementation\n');
     if (prompt.includes('Fix the problem') && existsSync('FAIL')) unlinkSync('FAIL');
-    result = { status: 'done', summary: review ? 'Reviewed the implementation' : 'Implemented the card', question: null, commits: [] };
+    result = { status: 'done', summary: review ? 'Reviewed the implementation' : 'Implemented the card', question: null, commits: [], remaining: [], verification: 'Simulated fixture verification.' };
   }
   out({ type: 'item.started', item: { type: 'command_execution', command: 'git diff' } });
   out({ type: 'item.completed', item: { type: 'agent_message', text: result ? JSON.stringify(result) : 'Codex says hello' } });

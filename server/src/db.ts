@@ -105,6 +105,10 @@ const MIGRATIONS: string[] = [
      id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, pushed_at INTEGER NOT NULL,
      base TEXT NOT NULL, remote TEXT NOT NULL, head TEXT NOT NULL, items TEXT NOT NULL, commits TEXT NOT NULL);
    CREATE INDEX project_reviews_project ON project_reviews(project_id, id);`,
+  // Recovery limits and the next instruction survive pauses, quota waits and restarts.
+  `ALTER TABLE tasks ADD COLUMN completion_retries INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE tasks ADD COLUMN review_retries INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE tasks ADD COLUMN pending_prompt TEXT;`,
 ];
 
 export const DEFAULT_SETTINGS: Settings = {

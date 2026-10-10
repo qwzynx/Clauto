@@ -15,10 +15,15 @@ const fixtures = fileURLToPath(new URL('./fixtures/', import.meta.url));
 /** A fake CLI that replays a captured stream and records its argv and stdin. */
 function replay(fixture: string) {
   const dir = mkdtempSync(join(tmpdir(), 'clauto-cli-'));
-  const bin = join(dir, 'cli');
+  const bin = join(dir, 'cli.mjs');
   writeFileSync(
     bin,
-    `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/argv"\ncat > "${dir}/stdin"\ncat "${join(fixtures, fixture)}"\n`,
+    `#!/usr/bin/env node
+import { readFileSync, writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(join(dir, 'argv'))}, process.argv.slice(2).join('\\n') + '\\n');
+writeFileSync(${JSON.stringify(join(dir, 'stdin'))}, readFileSync(0));
+process.stdout.write(readFileSync(${JSON.stringify(join(fixtures, fixture))}));
+`,
   );
   chmodSync(bin, 0o755);
   return { bin, dir };

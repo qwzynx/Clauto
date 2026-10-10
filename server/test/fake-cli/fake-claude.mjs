@@ -104,19 +104,33 @@ if (has('[error]')) {
   process.exit(1);
 }
 
+const checking = prompt.startsWith('Before Clauto takes your work');
+if (checking && (has('[check-error]') || (has('[check-error-once]') && !earlier.some((e) => e.session === session && e.prompt.startsWith('Before Clauto takes your work'))))) {
+  out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'simulated check failure', session_id: session, total_cost_usd: 0.01, usage: {}, permission_denials: [] });
+  process.exit(1);
+}
+
 out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Write', input: { file_path: 'work.txt' } }] }, session_id: session });
 
 let structured = { status: 'done', summary: 'made the change' };
-if (has('[needs-input]')) {
+if (has('[needs-input]') || (has('[needs-once]') && !resume)) {
   structured = { status: 'needs_input', summary: 'unclear', question: 'Which database should I use?' };
   appendFileSync('partial.txt', 'started\n');
 }
 else if (has('[fail-twice]')) writeFileSync('FAIL', 'x');
 else if (has('[fail-tests]')) {
-  if (prompt.includes('failed')) {
+  if (prompt.includes('Fix the problem') || earlier.some((e) => e.session === session && e.prompt.includes('Fix the problem'))) {
     if (existsSync('FAIL')) unlinkSync('FAIL');
   } else writeFileSync('FAIL', 'x');
 }
+else if (has('[second-fix]')) {
+  const repairs = earlier.filter((e) => e.session === session && e.prompt.includes('Fix the problem')).length + Number(prompt.includes('Fix the problem'));
+  if (repairs < 2) writeFileSync('FAIL', 'x');
+  else if (existsSync('FAIL')) unlinkSync('FAIL');
+}
+if (has('[incomplete-once]') && !resume) structured = { status: 'in_progress', summary: 'built the scaffold', remaining: ['Wire the feature into the app'] };
+if (has('[remaining-once]') && !resume) structured = { status: 'done', summary: 'built the scaffold', remaining: ['Wire the feature into the app'] };
+if (has('[malformed]') || (has('[malformed-once]') && !resume)) structured = { summary: 'I will implement this next.' };
 if (structured.status === 'done' && !has('[no-change]')) appendFileSync(has('[own-file]') ? `${session.slice(0, 8)}.txt` : 'work.txt', `${original.split('\n')[0]}\n`);
 if (has('[ai-commit]')) {
   execFileSync('git', ['add', '-A']);
@@ -131,6 +145,9 @@ if (has('[split]')) {
     { message: 'Add b and the work log\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n🤖 Generated with [Claude Code](https://claude.com/claude-code)', files: ['b.txt'] },
   ];
 }
+
+structured.verification = 'Simulated fixture verification.';
+if (has('[unverified-once]') && !resume) delete structured.verification;
 
 out({ type: 'assistant', message: { content: [{ type: 'text', text: structured.summary }] }, session_id: session });
 const reset = Math.floor(Date.now() / 1000) + 3 * 3600;

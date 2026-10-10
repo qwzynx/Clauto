@@ -52,6 +52,8 @@ interface Row {
   outcome: string | null;
   run_errors: number;
   test_fails: number;
+  completion_retries: number;
+  review_retries: number;
 }
 
 const ladderHash = (ladder: Rung[]) => createHash('sha1').update(ladder.map((r) => `${r.model}/${r.effort}`).join(',')).digest('hex').slice(0, 10);
@@ -114,7 +116,7 @@ export class Calibrator {
     if (t.size === null || (t.pick_src !== 'auto' && t.pick_src !== 'dial')) return '-';
     if (t.state === 'blocked') return t.run_errors >= 2 || t.test_fails >= 2 ? 'F' : '-';
     if (t.state === 'abandoned') return '-';
-    if (t.run_errors + t.test_fails > 0) return 'f';
+    if (t.run_errors + t.test_fails + t.completion_retries + t.review_retries > 0) return 'f';
     let mid = 0;
     try {
       mid = t.estimate ? JSON.parse(t.estimate).units?.mid ?? 0 : 0;
