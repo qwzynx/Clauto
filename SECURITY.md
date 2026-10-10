@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the latest release of Clauto receives security fixes. Update with `clauto update`.
+Clauto has no tagged release yet. Security fixes land on the `main` branch, which is what the installer and `clauto update` install. Once releases start, only the latest one will receive security fixes.
 
 ## Reporting a vulnerability
 
@@ -12,7 +12,7 @@ Include:
 - what you found and where (file, endpoint or command);
 - steps to reproduce it, or a proof of concept;
 - the impact as you see it;
-- your OS, Node version and Clauto version (`clauto status`).
+- your OS, Node version and the Clauto commit you're on (`git rev-parse --short HEAD` in the Clauto folder).
 
 You can expect an acknowledgement within 7 days, and updates as the fix progresses. Once a fix is released, you are welcome to publish your findings. Tell us if you'd like to be credited.
 

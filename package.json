@@ -9,7 +9,7 @@
   "homepage": "https://github.com/qwzynx/Clauto#readme",
   "repository": { "type": "git", "url": "git+https://github.com/qwzynx/Clauto.git" },
   "bugs": { "url": "https://github.com/qwzynx/Clauto/issues" },
-  "keywords": ["claude-code", "codex", "kanban", "obsidian", "autopilot", "usage"],
+  "keywords": ["claude-code", "codex", "codex-cli", "chatgpt", "obsidian", "obsidian-kanban", "kanban", "autopilot", "ai-agent", "usage-limits", "rate-limits", "pwa", "self-hosted", "local-first"],
   "engines": { "node": ">=24.12" },
   "workspaces": ["server", "web"],
   "bin": { "clauto": "bin/clauto" },

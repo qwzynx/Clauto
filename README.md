@@ -18,7 +18,7 @@
 
 <br />
 
-<img src="https://img.shields.io/badge/version-1.0.0-3987e5?style=flat-square" alt="Version 1.0.0" />
+<img src="https://img.shields.io/badge/status-pre--release-eb6834?style=flat-square" alt="Pre-release: no tagged release yet" />
 <img src="https://img.shields.io/badge/Node-%E2%89%A5%2024.12-5FA04E?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node 24.12 or later" />
 <img src="https://img.shields.io/badge/TypeScript-no_build_step-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
 <img src="https://img.shields.io/badge/Svelte-5-FF3E00?style=flat-square&logo=svelte&logoColor=white" alt="Svelte 5" />
@@ -204,6 +204,9 @@ Use it from your phone over your LAN with a PIN, or over Tailscale without one.
 ---
 
 ## ⚡ Install
+
+> [!NOTE]
+> **There's no tagged release yet.** The installer and `clauto update` follow the `main` branch, so you always get the latest code. The first release will be 1.0.0; see the [CHANGELOG](CHANGELOG.md) for what it will include.
 
 One command:
 
@@ -1074,7 +1077,7 @@ Clauto/
 
 ## 📜 License
 
-Copyright © 2026 qwzynx. All rights reserved. You may install and run Clauto for your own use; see [LICENSE](LICENSE) for the terms. Third-party components keep their own licenses ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Report security problems as described in [SECURITY.md](SECURITY.md). See the [CHANGELOG](CHANGELOG.md) for what's new.
+Copyright © 2026 qwzynx. All rights reserved. You may install and run Clauto for your own use; see [LICENSE](LICENSE) for the terms. Third-party components keep their own licenses ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Report security problems as described in [SECURITY.md](SECURITY.md). See the [CHANGELOG](CHANGELOG.md) for what's in the upcoming first release.
 
 > [!NOTE]
 > Clauto is not affiliated with or endorsed by Anthropic or OpenAI. Claude and Claude Code are trademarks of Anthropic; Codex and ChatGPT are trademarks of OpenAI.
