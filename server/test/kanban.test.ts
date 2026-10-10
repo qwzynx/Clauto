@@ -132,6 +132,13 @@ test('BoardStore edits atomically and refuses paths outside the guard', () => {
 
 const MULTI = '---\n\nkanban-plugin: board\n\n---\n\n## This week\n\n- [ ] Big card %%clauto:aaa111%%\n\tFirst paragraph.\n\n\tSecond paragraph.\n\t\n\t%% ↳ earlier note %%\n- [ ] Next card\n\n\n## Doing\n\n\n\n';
 
+test('the user\'s own <!-- --> and %% %% comments never reach a card\'s title or body, but Clauto\'s ↳ notes do', () => {
+  const text = '## This week\n\n- [ ] Fix it <!-- private --> %%clauto:bbb222%%\n\tKeep this <!-- inline --> text\n\t<!-- whole line -->\n\t%% obsidian\n\tmulti-line %%\n\t<!-- ↳ Needs input: which one? -->\n\tAnswer: the first\n';
+  const card = cards(findLane(parseBoard(text), 'This week')!)[0];
+  assert.equal(cardTitle(card), 'Fix it');
+  assert.equal(cardBody(card), 'Keep this  text\n↳ Needs input: which one?\nAnswer: the first');
+});
+
 test('a blank line between a card\'s paragraphs keeps the whole body in the card, round trip included', () => {
   for (const text of [MULTI, MULTI.replace(/\n/g, '\r\n')]) {
     const b = parseBoard(text);

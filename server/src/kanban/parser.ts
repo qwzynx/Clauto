@@ -164,15 +164,38 @@ export function cardChecked(card: CardItem): boolean {
 
 export function cardTitle(card: CardItem): string {
   const m = CARD_RE.exec(strip(card.lines[0]));
-  return (m?.[2] ?? '').replace(ID_RE, '').trim();
+  return dropComments((m?.[2] ?? '').replace(ID_RE, '')).trim();
+}
+
+/** Remove `<!-- … -->` and `%% … %%` comments (they may span lines); an unterminated one hides the rest. */
+function dropComments(text: string) {
+  return text.replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/%%[\s\S]*?(?:%%|$)/g, '');
 }
 
 export function cardBody(card: CardItem): string {
-  return card.lines
-    .slice(1)
-    // Keep history available to retry prompts without exposing comment syntax.
-    .map((l) => strip(l).replace(/^(\t| {1,4})/, '').replace(/^(?:%% (↳ .*?) %%|<!-- (↳ .*?) -->)$/, '$1$2'))
-    .join('\n');
+  const out: string[] = [];
+  let run: string[] = [];
+  // Lines that were only a comment vanish; blank lines the user wrote stay.
+  const keep = (lines: string[]) => {
+    if (!lines.length) return [];
+    const text = lines.join('\n');
+    const cleaned = dropComments(text).split('\n');
+    const before = text.split('\n');
+    // Same line count only when no comment spanned lines; otherwise filter what became blank.
+    return cleaned.length === before.length ? cleaned.filter((l, i) => l.trim() || !before[i].trim()) : cleaned.filter((l) => l.trim());
+  };
+  for (const raw of card.lines.slice(1)) {
+    const l = strip(raw).replace(/^(\t| {1,4})/, '');
+    const note = /^(?:%% (↳ .*?) %%|<!-- (↳ .*?) -->)$/.exec(l);
+    if (note) {
+      out.push(...keep(run));
+      run = [];
+      // Clauto's own history stays available to retry prompts, without its comment syntax.
+      out.push(note[1] ?? note[2]);
+    } else run.push(l);
+  }
+  out.push(...keep(run));
+  return out.join('\n');
 }
 
 export function cardView(card: CardItem): CardView {
