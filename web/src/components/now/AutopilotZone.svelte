@@ -8,7 +8,6 @@
   import AutopilotDial from '../AutopilotDial.svelte';
   import AutopilotProvider from '../AutopilotProvider.svelte';
   import LaneTable from './LaneTable.svelte';
-  import Popover from '../../ui/Popover.svelte';
   import ShipDialog from '../ShipDialog.svelte';
   import { app } from '../../lib/store.svelte.ts';
   import { autopilot, pending } from '../../lib/actions.ts';
@@ -62,9 +61,7 @@
   });
 
   let shipFor = $state<Project | null>(null);
-  let projectsOpen = $state(false);
-  let projectsAnchor = $state<HTMLButtonElement>();
-  const readyCount = $derived(s.boards.filter((b) => enabled.some((p) => p.id === b.projectId)).reduce((n, b) => n + (b.ready ?? 0), 0));
+  const shown = $derived(enabled.slice(0, 3));
   // The reason only when it says something the headline and task card don't.
   const reason = $derived(!current && ap.reason && !['stopped', 'starting'].includes(ap.reason) ? ap.reason : '');
 </script>
@@ -72,12 +69,7 @@
 <div class="az">
   <PanelHeader title="Autopilot" icon="sparkle">
     {#snippet actions()}
-      {#if enabled.length}
-        <button bind:this={projectsAnchor} type="button" class="btn btn-ghost btn-sm project-trigger" aria-expanded={projectsOpen} onclick={() => (projectsOpen = !projectsOpen)}>
-          {#if readyCount}<span class="badge badge-usage">{readyCount} ready</span>{/if}
-          {enabled.length} {enabled.length === 1 ? 'project' : 'projects'}<Icon name="chevron-down" size={12} />
-        </button>
-      {:else if !media.phone}
+      {#if !media.phone && s.projects.length > 0}
         <a href="#/projects" class="link link-nav plink">{enabled.length}/{s.projects.length} enabled</a>
       {/if}
     {/snippet}
@@ -159,16 +151,14 @@
     </section>
   </div>
 
+  {#if shown.length}
+    <div class="lanes"><LaneTable projects={shown} boards={s.boards} more={enabled.length - shown.length} onship={(p) => (shipFor = p)} /></div>
+  {/if}
+
   {#if media.phone && s.projects.length > 0}
     <a href="#/projects" class="link link-nav plink-b">{enabled.length}/{s.projects.length} enabled</a>
   {/if}
 </div>
-
-<Popover bind:open={projectsOpen} anchor={projectsAnchor} width={720} placement="bottom-end" sheetOnPhone title="Autopilot projects">
-  <div class="project-detail"><PanelHeader title="Project queue">{#snippet actions()}<a href="#/projects" class="link">Manage projects</a>{/snippet}</PanelHeader>
-    <LaneTable projects={enabled} boards={s.boards} onship={(p) => { projectsOpen = false; shipFor = p; }} />
-  </div>
-</Popover>
 
 {#if shipFor}<ShipDialog project={shipFor} onclose={() => (shipFor = null)} />{/if}
 
@@ -367,8 +357,7 @@
     font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
   }
-  .project-detail { padding: 12px; min-width: 0; }
-  .project-trigger { color: var(--ink-3); font-size: calc(11px * var(--fs)); }
+  .lanes { margin-top: 12px; min-width: 0; }
   .eff-head { margin-bottom: 8px; }
   .eff-note { font-size: calc(10px * var(--fs)); }
   .az-main { display: flex; flex-direction: column; }

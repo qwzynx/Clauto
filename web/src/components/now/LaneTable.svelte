@@ -5,7 +5,7 @@
   import { a11y } from '../../lib/a11y.svelte.ts';
 
   // Enabled projects with their lane counts. ≥1024: a table (at 100% text or smaller: its columns are sized for that);
-  // below, and with larger text: two-line rows.
+  // below, and with larger text: two-line rows. Each row opens Review & push for its project.
   let {
     projects,
     boards,
@@ -18,13 +18,14 @@
   const rank = (p: Project) => projects.findIndex((x) => x.id === p.id) + 1;
 </script>
 
+<!-- The whole row opens Review & push: the name is the button and its ::after stretches over the row. -->
+{#snippet name(p: Project)}
+  {@const r = board(p)?.ready ?? 0}
+  <button type="button" class="row-btn pname" title={p.name} aria-label="Review & push {p.name}{r ? ` (${r} ready)` : ''}" onclick={() => onship(p)}>{p.name}</button>
+{/snippet}
 {#snippet ready(p: Project)}
   {@const r = board(p)?.ready ?? 0}
-  {#if r > 0}
-    <button type="button" class="ready" aria-label="Review & push {p.name} ({r} ready)" onclick={() => onship(p)}>
-      <span class="badge badge-usage tabular">{r}</span><Icon name="chevron" size={14} />
-    </button>
-  {/if}
+  <span class="ready" aria-hidden="true">{#if r > 0}<span class="badge badge-usage tabular">{r}</span>{/if}<Icon name="chevron" size={14} /></span>
 {/snippet}
 
 {#if media.lg && a11y.textSize <= 100}
@@ -41,7 +42,7 @@
       {#each projects as p (p.id)}
         {@const b = board(p)}
         <tr>
-          <td class="name"><span class="rank tabular">{rank(p)}</span><a href="#/projects/{p.id}" class="pname" title={p.name}>{p.name}</a></td>
+          <td class="name"><span class="rank tabular">{rank(p)}</span>{@render name(p)}</td>
           {#if b?.error}
             <td colspan="5" class="err" title={b.error}><Icon name="alert" size={14} /> board error: {b.error}</td>
             <td></td>
@@ -66,7 +67,7 @@
       <li class="r">
         <div class="r1">
           <span class="rank tabular">{rank(p)}</span>
-          <a href="#/projects/{p.id}" class="pname" title={p.name}>{p.name}</a>
+          {@render name(p)}
         </div>
         {#if b?.error}
           <span class="err r2" title={b.error}><Icon name="alert" size={14} /> board error: {b.error}</span>
@@ -105,7 +106,7 @@
     column-gap: 10px;
     align-items: center;
     min-width: 0;
-    padding: 7px 0;
+    padding: 7px 6px;
     border-top: 1px solid var(--line-subtle);
   }
   .r:first-child {
@@ -147,9 +148,35 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .pname:hover {
-    text-decoration: underline;
-    text-underline-offset: 3px;
+  .row-btn {
+    padding: 0;
+    text-align: left;
+  }
+  .row-btn::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: var(--r-sm);
+  }
+  .row-btn:focus-visible {
+    outline: none;
+  }
+  .row-btn:focus-visible::after {
+    outline: var(--focus-w, 2px) solid var(--focus);
+    outline-offset: -2px;
+  }
+  .r,
+  .lt tbody tr {
+    position: relative;
+    cursor: pointer;
+  }
+  .r:hover,
+  .lt tbody tr:hover {
+    background: var(--hover);
+  }
+  .r:hover .ready,
+  .lt tbody tr:hover .ready {
+    color: var(--ink-1);
   }
   .counts {
     display: inline-flex;
@@ -182,21 +209,15 @@
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    min-width: 32px;
+    justify-content: flex-end;
     min-height: 32px;
     padding: 0 4px;
     border-radius: var(--r-sm);
     color: var(--ink-3);
   }
-  .ready:hover {
-    background: var(--hover);
-    color: var(--ink-1);
-  }
   @media (pointer: coarse) {
     .ready {
-      min-width: 44px;
       min-height: 44px;
-      justify-content: flex-end;
     }
   }
   .more {
