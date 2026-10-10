@@ -2,7 +2,7 @@
 // validation and the data controls. Peers are simulated the way @hono/node-server reports them.
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostname, networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AppState, ModelOptions, Settings } from '../../shared/types.ts';
@@ -814,4 +814,24 @@ test('retention: with a period set, old finished runs lose their text and old hi
   assert.equal(invalidated, 1);
   // running it again changes nothing
   assert.deepEqual(inst.prune(), { runsBlanked: 0, boardEventsDeleted: 0, usageSnapshotsDeleted: 0 });
+});
+
+test('connecting a plain task list moves its ticked tasks into Done, once', async () => {
+  const inst = fixture();
+  const dir = mkdtempSync(join(root, 'list-'));
+  const list = join(dir, 'TODO.md');
+  writeFileSync(list, '## Auth\n\n- [x] Hash passwords\n- Add login\n');
+  const res = await call(inst, '/api/projects', { json: { name: 'List', dir, kanbanPath: list } });
+  assert.equal(res.status, 200);
+  const { id } = (await res.json()) as { id: number };
+  assert.equal(readFileSync(list, 'utf8'), '## Auth\n\n- Add login\n\n## Done\n\n- [x] Hash passwords\n');
+
+  // Ticked later, a task stays where it is: only connecting a list (a new path) tidies it.
+  writeFileSync(list, '## Auth\n\n- [x] Add login\n');
+  await call(inst, `/api/projects/${id}`, { method: 'PUT', json: { name: 'List again' } });
+  assert.equal(readFileSync(list, 'utf8'), '## Auth\n\n- [x] Add login\n');
+  const other = join(dir, 'TASKS.md');
+  writeFileSync(other, '- [x] a\n- b\n');
+  await call(inst, `/api/projects/${id}`, { method: 'PUT', json: { kanbanPath: other } });
+  assert.equal(readFileSync(other, 'utf8'), '- b\n\n## Done\n\n- [x] a\n');
 });

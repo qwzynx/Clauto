@@ -178,7 +178,9 @@ export function taskPrompt(card: CardView, ladder: Rung[], boardFile?: string): 
     // an unreadable link never stops the task
   }
   const own = text.split('\n').filter((l) => !l.trimStart().startsWith('↳')).join('\n').trim();
-  return { prompt: section ? `${text}\n\n${section}` : text, tag, own, notes };
+  // On a plain list a task is often a few words under a heading that says what it's about.
+  const where = card.section ? `${text}\n\n(From the "${card.section}" section of the project's task list.)` : text;
+  return { prompt: section ? `${where}\n\n${section}` : where, tag, own, notes };
 }
 
 /** What autopilot decided about a card before starting it (see Autopilot.plan): what it runs on and why, and what it will cost. */

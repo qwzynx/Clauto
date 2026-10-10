@@ -129,6 +129,16 @@ export function createApp(opts: { db?: Db; installed?: (p: Provider) => boolean 
     return results.some((r) => r.status === 'fulfilled' && r.value);
   }
 
+  /** A board just connected to a project: a plain list's tasks that are already ticked off go into its Done section. */
+  function connectBoard(p: Project) {
+    try {
+      const file = resolveBoardFile(p.kanbanPath, guard);
+      if (file && existsSync(file)) store.collectDone(file);
+    } catch {
+      // a board that can't be read yet shows up in the project check instead
+    }
+  }
+
   function refreshProjects() {
     const projects = db.listProjects();
     guard.update(projects, [dataDir()]);
@@ -557,6 +567,8 @@ export function createApp(opts: { db?: Db; installed?: (p: Provider) => boolean 
   app.post('/api/projects', async (c) => {
     const cfg = normalizeProject(await c.req.json<Partial<ProjectConfig>>());
     const p = db.createProject(cfg);
+    guard.update(db.listProjects(), [dataDir()]);
+    connectBoard(p);
     refreshProjects();
     return c.json(p);
   });
@@ -566,6 +578,10 @@ export function createApp(opts: { db?: Db; installed?: (p: Provider) => boolean 
     if (!existing) return c.json({ error: 'not found' }, 404);
     const cfg = normalizeProject({ ...existing, ...(await c.req.json<Partial<ProjectConfig>>()) });
     db.updateProject(id, cfg);
+    if (cfg.kanbanPath !== existing.kanbanPath) {
+      guard.update(db.listProjects(), [dataDir()]);
+      connectBoard(db.getProject(id)!);
+    }
     refreshProjects();
     return c.json(db.getProject(id));
   });

@@ -328,10 +328,14 @@ export interface CardView {
   title: string;
   body: string;
   checked: boolean;
+  /** On a plain Markdown list: the "## Section" the task is under (or came from, while Clauto has it in Doing, Testing…). */
+  section?: string;
 }
 
 export interface BoardView {
   path: string;
+  /** An Obsidian Kanban board, or a plain Markdown list whose sections all feed This week. */
+  format: 'kanban' | 'list';
   lanes: { name: string; cards: CardView[] }[];
   missingLanes: string[];
 }

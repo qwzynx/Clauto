@@ -19,9 +19,13 @@ import {
   newBoardText,
   cardChecked,
   snapshot,
+  isKanbanText,
+  laneCards,
+  collectDone,
 } from '../src/kanban/parser.ts';
 import { BoardStore, renameRetry } from '../src/kanban/board.ts';
-import { PathGuard } from '../src/paths.ts';
+import { PathGuard, resolveBoardFile } from '../src/paths.ts';
+import { taskPrompt } from '../src/autopilot/task.ts';
 
 // LF whatever the checkout's line-ending setting (autocrlf turns the file into CRLF on Windows).
 const fixture = readFileSync(new URL('./fixtures/board.md', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -158,7 +162,7 @@ test('a blank line before anything that is not indented text still ends the card
 });
 
 test('note indentation is taken from the first text line even when a blank line comes first', () => {
-  const b = parseBoard('## A\n\n- [ ] one\n\n    spaced\n- [ ] two\n');
+  const b = parseBoard('---\nkanban-plugin: board\n---\n## A\n\n- [ ] one\n\n    spaced\n- [ ] two\n');
   appendNote(b, cards(findLane(b, 'A')!)[1], 'n');
   assert.match(serializeBoard(b), /- \[ \] two\n    %% ↳ n %%/);
 });
@@ -198,4 +202,131 @@ test('a board file that is held for a moment is renamed over again; other errors
   const missing = failing('ENOENT', 99);
   assert.throws(() => renameRetry('a', 'b', missing.rename), /ENOENT/);
   assert.equal(missing.calls(), 1);
+});
+
+// --- plain Markdown lists ---
+
+const TODO = [
+  '---',
+  'tags:',
+  '- project',
+  '---',
+  '',
+  '# My app',
+  '',
+  '- Set up CI',
+  '',
+  '## Auth',
+  '',
+  '- Add login page',
+  '  with a remember-me box',
+  '- [x] Hash passwords',
+  '* Rate limit the API',
+  '',
+  '## UI polish',
+  '',
+  '- [ ] Dark mode',
+  '- [docs](https://example.com) for the theme',
+  '',
+  '```sh',
+  '## not a heading',
+  '- not a task',
+  '```',
+  '',
+  '***',
+  '',
+  '## Backlog',
+  '',
+  '- Someday: plugins',
+  '',
+].join('\n');
+
+function todoFile(text = TODO) {
+  const dir = mkdtempSync(join(tmpdir(), 'clauto-list-'));
+  const file = join(dir, 'TODO.md');
+  writeFileSync(file, text);
+  return { dir, file, store: new BoardStore(new PathGuard([], [dir])) };
+}
+
+test('a plain list round-trips; its work sections are This week, top to bottom, and its own lanes are left alone', () => {
+  assert.ok(isKanbanText(fixture));
+  assert.ok(!isKanbanText(TODO));
+  for (const text of [TODO, TODO.replace(/\n/g, '\r\n')]) assert.equal(serializeBoard(parseBoard(text)), text);
+  const b = parseBoard(TODO);
+  assert.ok(b.plain);
+  // Front matter, code blocks and rules are no tasks and no headings; a ticked task and the Backlog aren't queued.
+  assert.deepEqual(laneCards(b, 'This week').map(cardTitle), ['Set up CI', 'Add login page', 'Rate limit the API', 'Dark mode', '[docs](https://example.com) for the theme']);
+  assert.equal(cardBody(laneCards(b, 'This week')[1]), 'with a remember-me box');
+  assert.deepEqual(laneCards(b, 'Backlog').map(cardTitle), ['Someday: plugins']);
+  assert.deepEqual(missingLanes(b), []);
+  const lanes = [...snapshot(b).values()].map((c) => `${c.lane}:${c.title}`);
+  assert.ok(lanes.includes('Done:Hash passwords') && lanes.includes('This week:Rate limit the API'));
+});
+
+test('a plain list task goes through Doing, Testing and Done at the end of the file, and back to its own section', () => {
+  const { file, store } = todoFile();
+  const view = store.view(file);
+  assert.equal(view.format, 'list');
+  assert.deepEqual(view.lanes.map((l) => `${l.name}:${l.cards.length}`), ['Backlog:1', 'This week:5', 'Done:1']);
+  assert.equal(view.lanes[1].cards[1].section, 'Auth');
+
+  const card = store.claim(file, 'This week', 1, 'Add login page')!;
+  assert.equal(card.section, 'Auth');
+  assert.deepEqual(store.move(file, card.id, 'Doing', 'picked up'), { from: 'This week', to: 'Doing' });
+  assert.equal(store.topCard(file, 'This week')!.title, 'Set up CI');
+  store.move(file, card.id, 'Testing', 'ready -->');
+  store.move(file, card.id, 'Done');
+  const text = readFileSync(file, 'utf8');
+  // Clauto's sections come after everything else, in lane order; the user's text is untouched.
+  assert.ok(text.replace(/ <!-- clauto:\w+ -->/g, '').startsWith(TODO.slice(0, TODO.indexOf('- Add login page'))));
+  assert.ok(text.endsWith(`- Someday: plugins\n\n## Doing\n\n\n## Testing\n\n\n## Done\n\n- [x] Add login page <!-- clauto:${card.id} § Auth -->\n  with a remember-me box\n  <!-- ↳ picked up -->\n  <!-- ↳ ready - -> -->\n`), text);
+  assert.equal(serializeBoard(parseBoard(text)), text);
+  assert.deepEqual(store.card(file, card.id), { lane: 'Done', card: { id: card.id, title: 'Add login page', body: 'with a remember-me box\n↳ picked up\n↳ ready - ->', checked: true, section: 'Auth' } });
+
+  // Requeued, it is open again at the top of the section it came from.
+  assert.deepEqual(store.move(file, card.id, 'This week'), { from: 'Done', to: 'This week' });
+  assert.ok(readFileSync(file, 'utf8').includes(`## Auth\n\n- [ ] Add login page <!-- clauto:${card.id} -->\n  with a remember-me box`));
+  assert.equal(store.card(file, card.id)!.lane, 'This week');
+});
+
+test('a plain list without headings works too, and its new sections keep CRLF line endings', () => {
+  for (const nl of ['\n', '\r\n']) {
+    const { file, store } = todoFile(['# TODO', '', '- a', '- b', ''].join(nl));
+    const a = store.topCard(file, 'This week')!;
+    assert.equal(a.section, undefined);
+    store.move(file, a.id, 'Done');
+    assert.equal(readFileSync(file, 'utf8'), ['# TODO', '', '- b', '', '## Done', '', `- [x] a <!-- clauto:${a.id} -->`, ''].join(nl));
+    store.move(file, a.id, 'This week');
+    assert.deepEqual(store.topCards(file, 'This week', 5).map((c) => c.title), ['a', 'b']);
+    // Ideas and other new cards are written the plain way too.
+    const b = parseBoard(readFileSync(file, 'utf8'));
+    moveCard(b, a.id, 'Icebox');
+    assert.match(serializeBoard(b), /## Icebox/);
+  }
+});
+
+test('a task ticked off in place counts as Done; moved back to This week it is unticked where it stands', () => {
+  const b = parseBoard('## Work\n\n- [x] shipped <!-- clauto:aaa111 -->\n- next\n');
+  assert.equal([...snapshot(b).values()][0].lane, 'Done');
+  assert.deepEqual(moveCard(b, 'aaa111', 'This week'), { from: 'Done', to: 'This week' });
+  assert.equal(serializeBoard(b), '## Work\n\n- [ ] shipped <!-- clauto:aaa111 -->\n- next\n');
+});
+
+test('a folder without a Kanban board finds its TODO.md; a task tells the AI which section it is from', () => {
+  const { dir, file, store } = todoFile();
+  writeFileSync(join(dir, 'notes.md'), '# Notes\n');
+  assert.equal(resolveBoardFile(dir, new PathGuard([], [dir])), file);
+  const card = store.claim(file, 'This week', 1, 'Add login page')!;
+  assert.equal(taskPrompt(card, []).prompt, 'Add login page\n\nwith a remember-me box\n\n(From the "Auth" section of the project\'s task list.)');
+});
+
+test('collecting a plain list\'s ticked tasks keeps their order, above what Done already holds; a board is left alone', () => {
+  const text = '# App\n\n- [x] one\n\n## A\n\n- [x] two\n  details\n- open\n\n## Done\n\n- [x] older\n';
+  const b = parseBoard(text);
+  assert.equal(collectDone(b), 2);
+  assert.equal(serializeBoard(b), '# App\n\n\n## A\n\n- open\n\n## Done\n\n- [x] one\n- [x] two\n  details\n- [x] older\n');
+  assert.equal(collectDone(b), 0);
+  const board = parseBoard(fixture);
+  assert.equal(collectDone(board), 0);
+  assert.equal(serializeBoard(board), fixture);
 });

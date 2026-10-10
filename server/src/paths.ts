@@ -73,7 +73,10 @@ function head(file: string, bytes = 400): string {
 /** The board found in each folder: the app state asks for it on every push, and a rescan reads every note's head. */
 const found = new Map<string, string>();
 
-/** A kanban path may be the board file itself or a folder holding it. */
+/** A folder without a Kanban board may hold a plain task list under one of these names, picked in this order. */
+const LIST_NAMES = ['todo.md', 'tasks.md', 'roadmap.md', 'backlog.md'];
+
+/** A kanban path may be the board file (an Obsidian board or a plain Markdown list) or a folder holding it. */
 export function resolveBoardFile(kanbanPath: string, guard: PathGuard): string | null {
   guard.assert(kanbanPath);
   if (!isDir(kanbanPath)) return kanbanPath.endsWith('.md') ? kanbanPath : null;
@@ -93,5 +96,8 @@ export function resolveBoardFile(kanbanPath: string, guard: PathGuard): string |
     found.set(kanbanPath, full);
     return full;
   }
-  return null;
+  const list = LIST_NAMES.map((n) => files.find((f) => f.toLowerCase() === n)).find(Boolean);
+  if (!list) return null;
+  found.set(kanbanPath, join(kanbanPath, list));
+  return join(kanbanPath, list);
 }

@@ -17,14 +17,20 @@ import {
   moveCard,
   removeCard,
   addMissingLanes,
+  collectDone,
   newBoardText,
+  newCard,
   cardView,
+  cardLane,
+  cardSection,
+  laneCards,
+  laneKey,
   missingLanes,
   type Board,
   type CardItem,
   type Lane,
 } from './parser.ts';
-import type { BoardView, CardView } from '../../../shared/types.ts';
+import { LANES, type BoardView, type CardView } from '../../../shared/types.ts';
 
 export function hash(text: string) {
   return createHash('sha1').update(text).digest('hex');
@@ -50,12 +56,21 @@ export function renameRetry(from: string, to: string, rename: (a: string, b: str
   }
 }
 
-/** Does another card on the board carry `id`, other than ones queued behind `card` in its own lane? */
-function sharesId(b: Board, lane: Lane, card: CardItem, id: string): boolean {
-  const queue = cards(lane);
-  return b.lanes.some((l) =>
-    cards(l).some((c) => c !== card && cardId(c) === id && !(l === lane && queue.indexOf(c) > queue.indexOf(card))),
-  );
+/** Does another card on the board carry `id`, other than ones queued behind `card` in `queue`? */
+function sharesId(b: Board, queue: CardItem[], card: CardItem, id: string): boolean {
+  const at = queue.indexOf(card);
+  return b.lanes.some((l) => cards(l).some((c) => c !== card && cardId(c) === id && !(queue.indexOf(c) > at)));
+}
+
+/** A card as the UI and tasks see it: on a plain list, with the section it belongs to. */
+function viewOf(b: Board, lane: Lane, card: CardItem): CardView {
+  const section = cardSection(b, lane, card);
+  return section ? { ...cardView(card), section } : cardView(card);
+}
+
+function viewIn(b: Board, card: CardItem): CardView {
+  const lane = b.lanes.find((l) => l.items.includes(card));
+  return lane ? viewOf(b, lane, card) : cardView(card);
 }
 
 /**
@@ -80,10 +95,22 @@ export class BoardStore {
 
   view(file: string): BoardView {
     const { board } = this.read(file);
+    if (!board.plain) {
+      return {
+        path: file,
+        format: 'kanban',
+        lanes: board.lanes.map((l) => ({ name: l.name, cards: cards(l).map(cardView) })),
+        missingLanes: missingLanes(board),
+      };
+    }
+    // A plain list as the standard lanes: This week always, the others when the file has them or a card is in them.
+    const by = new Map<string, CardView[]>(LANES.map((n) => [laneKey(n), []]));
+    for (const lane of board.lanes) for (const card of cards(lane)) by.get(laneKey(cardLane(board, lane, card)))?.push(viewOf(board, lane, card));
     return {
       path: file,
-      lanes: board.lanes.map((l) => ({ name: l.name, cards: cards(l).map(cardView) })),
-      missingLanes: missingLanes(board),
+      format: 'list',
+      lanes: LANES.filter((n) => n === 'This week' || findLane(board, n) || by.get(laneKey(n))!.length).map((n) => ({ name: n, cards: by.get(laneKey(n))! })),
+      missingLanes: [],
     };
   }
 
@@ -131,12 +158,12 @@ export class BoardStore {
    */
   topCard(file: string, laneName: string): (CardView & { id: string }) | null {
     return this.mutate(file, (b) => {
-      const lane = findLane(b, laneName);
-      const top = lane && cards(lane).find((c: CardItem) => cardView(c).title !== '');
+      const queue = laneCards(b, laneName);
+      const top = queue.find((c: CardItem) => cardView(c).title !== '');
       if (!top) return null;
       const id = cardId(top);
-      if (!id || sharesId(b, lane, top, id)) setCardId(top, newCardId());
-      return cardView(top) as CardView & { id: string };
+      if (!id || sharesId(b, queue, top, id)) setCardId(top, newCardId());
+      return viewIn(b, top) as CardView & { id: string };
     });
   }
 
@@ -145,25 +172,26 @@ export class BoardStore {
    * missing or copied from another card). Only the card that is chosen gets one, with claim().
    */
   topCards(file: string, laneName: string, n: number): CardView[] {
-    const lane = findLane(this.read(file).board, laneName);
-    return lane ? cards(lane).map(cardView).filter((c) => c.title !== '').slice(0, n) : [];
+    const b = this.read(file).board;
+    return laneCards(b, laneName).map((c) => viewIn(b, c)).filter((c) => c.title !== '').slice(0, n);
   }
 
   /** Give the card at `index` of topCards() (checked by its title, in case the board changed since) its Clauto id, like topCard does. */
   claim(file: string, laneName: string, index: number, title: string): (CardView & { id: string }) | null {
     return this.mutate(file, (b) => {
-      const lane = findLane(b, laneName);
-      const card = lane && cards(lane).filter((c: CardItem) => cardView(c).title !== '')[index];
-      if (!lane || !card || cardView(card).title !== title) return null;
+      const queue = laneCards(b, laneName);
+      const card = queue.filter((c: CardItem) => cardView(c).title !== '')[index];
+      if (!card || cardView(card).title !== title) return null;
       const id = cardId(card);
-      if (!id || sharesId(b, lane, card, id)) setCardId(card, newCardId());
-      return cardView(card) as CardView & { id: string };
+      if (!id || sharesId(b, queue, card, id)) setCardId(card, newCardId());
+      return viewIn(b, card) as CardView & { id: string };
     });
   }
 
   card(file: string, id: string): { lane: string; card: CardView } | null {
-    const found = findCard(this.read(file).board, id);
-    return found ? { lane: found.lane.name, card: cardView(found.card) } : null;
+    const b = this.read(file).board;
+    const found = findCard(b, id);
+    return found ? { lane: cardLane(b, found.lane, found.card), card: viewOf(b, found.lane, found.card) } : null;
   }
 
   move(file: string, id: string, toLane: string, note?: string): { from: string; to: string } {
@@ -186,8 +214,9 @@ export class BoardStore {
     return this.mutate(file, (b) => {
       const found = findCard(b, id);
       if (!found) return null;
+      const lane = cardLane(b, found.lane, found.card);
       removeCard(found.lane, found.card);
-      return found.lane.name;
+      return lane;
     });
   }
 
@@ -200,7 +229,7 @@ export class BoardStore {
       const indent = detectIndent(b);
       return items.map((it) => {
         const id = newCardId();
-        const card: CardItem = { kind: 'card', lines: [`- [ ] ${it.title} %%clauto:${id}%%${cr}`] };
+        const card = newCard(b, it.title, id);
         for (const line of it.body.split('\n').filter((l) => l.trim())) card.lines.push(indent + line.trim() + cr);
         appendNote(b, card, it.note);
         insertCardBottom(lane, card);
@@ -211,5 +240,10 @@ export class BoardStore {
 
   addMissingLanes(file: string) {
     this.mutate(file, (b) => addMissingLanes(b));
+  }
+
+  /** On a plain list, move the tasks already ticked off into its Done section. Returns how many moved. */
+  collectDone(file: string): number {
+    return this.mutate(file, (b) => collectDone(b));
   }
 }

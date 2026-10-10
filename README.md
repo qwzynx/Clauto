@@ -401,7 +401,7 @@ In **Projects → Add project**, set:
 | Field | What it's for |
 | :-- | :-- |
 | **Project folder** | The git repo the AI works in. |
-| **Kanban board** | The Obsidian Kanban `.md` file, or the folder it's in. Clauto reads and writes only this file in your vault, plus it reads the notes a card links to (see [Linked notes](#-linked-notes)). Use *Create board / Add missing lanes* to get the standard lanes. You can also copy [`templates/Project Board.md`](templates/Project%20Board.md) into your vault's templates folder and make boards from it in Obsidian. |
+| **Kanban board** | The Obsidian Kanban `.md` file, a [plain Markdown task list](#-plain-markdown-lists), or the folder it's in (a folder with no Kanban board falls back to its `TODO.md`, `TASKS.md`, `ROADMAP.md` or `BACKLOG.md`). Clauto reads and writes only this file in your vault, plus it reads the notes a card links to (see [Linked notes](#-linked-notes)). Use *Create board / Add missing lanes* to get the standard lanes. You can also copy [`templates/Project Board.md`](templates/Project%20Board.md) into your vault's templates folder and make boards from it in Obsidian. |
 | **Test command** | Run after every card. A failure gets one fix attempt, then the card is blocked. |
 | **Base branch** | Every new card's `clauto/<slug>` branch starts here. |
 | **Model & effort** | The **dial** (Low / Auto / Max), or a pinned model and effort, plus the autopilot provider. |
@@ -607,6 +607,31 @@ flowchart LR
 
 > [!NOTE]
 > **Blocked.** A card goes to Blocked when the AI asks a question, its runs error twice or its tests fail twice, or it needs a permission you haven't allowed. Clauto writes why on the card and commits any partial work to the task branch. Answer on the card and drag it back to This week to retry it as a new round. The retry continues on the same branch, and the partial-work commit is folded into the final commits.
+
+### 📄 Plain Markdown lists
+
+You don't need Obsidian. Any `.md` file without Kanban front matter works as a task list: `## Section` headings with bullets under them (`- task`, `* task` or `- [ ] task`, with indented lines as the task's details).
+
+- **Every section is work to do**, top to bottom, and its open tasks count as This week. Ticked tasks (`- [x]`) are skipped, and so are bullets in code blocks or front matter.
+- **Clauto keeps its own sections at the end of the file.** It adds `## Doing`, `## Testing`, `## Blocked` and `## Done` there the first time a task goes to one of them. Tasks in Done get a ticked box.
+- **Connecting a list tidies it once.** When you save a project with a new list, tasks already ticked off move into `## Done`, in their order. Tasks you tick later stay where they are and count as done.
+- **A requeued task goes back to the top of the section it came from.** Clauto remembers that section in the task's hidden marker, and also tells the AI which section the task is from.
+- **Sections named after a lane are left alone.** A `## Backlog` or `## Icebox` you write yourself isn't worked on. Add `## Icebox` if you want Clauto's ideas.
+- **Ids and notes are HTML comments** (`<!-- clauto:1b8f1a -->`, `<!-- ↳ … -->`), so they stay hidden on GitHub, in VS Code's preview and in Obsidian.
+
+```markdown
+## Auth
+
+- Rate limit the API
+
+## Done
+
+- [x] Add login page <!-- clauto:1b8f1a § Auth -->
+  with a remember-me box
+  <!-- ↳ 2026-10-10 14:02 · made the change · 3% (est 2–7%) · tests pass -->
+```
+
+A list inside the repo is fine: like a board, it's never committed as the AI's work.
 
 ### 🧊 Icebox ideas
 

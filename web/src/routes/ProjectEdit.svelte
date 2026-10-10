@@ -327,7 +327,7 @@
             label="Kanban board"
             for="f-kanban"
             layout="row"
-            hint="The Obsidian Kanban .md file, or the folder it's in. Clauto reads and writes only this file in your vault."
+            hint="An Obsidian Kanban board, or any Markdown task list (## sections with - bullets, like a TODO.md), or the folder it's in. Clauto reads and writes only this file."
             error={shown('kanbanPath')}
           >
             <div class="pathrow">
@@ -494,7 +494,7 @@
                 </li>
                 {#if l.name.toLowerCase() === 'this week' && l.cards.length}
                   <li class="next">
-                    {#each l.cards.slice(0, 5) as c, i (c.id ?? `${i}:${c.title}`)}<div class="nx" class:first={i === 0} title={c.title}>{#if i === 0}<span class="nl">next</span>{/if}{c.title}</div>{/each}
+                    {#each l.cards.slice(0, 5) as c, i (c.id ?? `${i}:${c.title}`)}<div class="nx" class:first={i === 0} title={c.section ? `${c.title} (${c.section})` : c.title}>{#if i === 0}<span class="nl">next</span>{/if}{c.title}{#if c.section}<span class="sec"> · {c.section}</span>{/if}</div>{/each}
                   </li>
                 {/if}
                 {#if l.name.toLowerCase() === 'testing' && l.cards.length && project}
@@ -509,6 +509,9 @@
                 {/if}
               {/each}
             </ul>
+            {#if board.format === 'list'}
+              <p class="desc list-note">A plain task list: every section's open tasks count as This week, top to bottom. Clauto adds Doing, Testing and Done sections at the end of the file as tasks get there, and moved tasks you had already ticked into Done when the list was connected.</p>
+            {/if}
           {:else if boardLoading}
             <div class="stack-s"><Skeleton h={22} w="60%" /><Skeleton h={22} w="45%" /><Skeleton h={22} w="55%" /></div>
           {:else}
@@ -822,6 +825,12 @@
   .nx.first {
     color: var(--ink-1);
     font-weight: 500;
+  }
+  .sec {
+    color: var(--ink-4);
+  }
+  .list-note {
+    margin: 12px 0 0;
   }
   .nl {
     margin-right: 6px;
