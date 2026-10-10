@@ -26,19 +26,21 @@
 
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { PROVIDER_SHORT } from '../../../shared/types.ts';
-  import { app } from '../lib/store.svelte.ts';
+  import { PROVIDER_NAMES, PROVIDER_SHORT, type Provider } from '../../../shared/types.ts';
+  import { app, providers } from '../lib/store.svelte.ts';
   import { setDesktopWidget } from '../lib/actions.ts';
-  import { clockTime, countdownShort, pct } from '../lib/format.ts';
+  import { countdownShort, pct } from '../lib/format.ts';
   import { dur } from '../lib/motion.svelte.ts';
-  import { averageRateLeft } from '../shell/status.svelte.ts';
+  import { averageGauges, gauges, type GaugeView } from '../shell/status.svelte.ts';
   import { blob, easeInOut, easeOut, easeOutBack, fillPath, morph, panel, rimPath } from '../components/widget/shape.ts';
+  import { heat, heatInk } from '../components/widget/heat.ts';
   import StatusDot from '../ui/StatusDot.svelte';
   import Icon from '../components/Icon.svelte';
 
   // The desktop widget. Its window (desktop/main.js) is a see-through strip down one side of the screen;
-  // this page draws in it a circle grown out of the edge, with what is left of the window budget per hour,
-  // and opens it into a panel grown out of the edge the same way. The mouse goes through the strip
+  // this page draws in it a circle grown out of the edge, with how much of the 5-hour limit is used on
+  // average over the accounts, coloured by how close that is to 100%, and opens it into a panel grown
+  // out of the edge the same way, with each account's 5-hour and weekly use. The mouse goes through the strip
   // everywhere but the widget. Drag the circle along the edge to move it, or away from the edge to carry
   // it to the other side. Opened in a browser it draws the same at the right of the page.
   const bridge = typeof window !== 'undefined' ? window.clautoWidget : undefined;
@@ -58,9 +60,17 @@
   /** Gone from under the pointer this long, the open panel folds. */
   const LINGER_MS = 1400;
 
-  const avg = $derived(averageRateLeft());
   const live = $derived(app.connected && !!app.state);
-  const tone = $derived(live ? avg.tone : 'off');
+  // The average of the accounts that report usage, like the Usage panel's Average row.
+  const avg = $derived(live ? averageGauges() : null);
+  const used = $derived(avg?.window.value ?? null);
+  const week = $derived(avg?.week.value ?? null);
+  const counted = $derived(avg?.of.length ?? 0);
+  const rows = $derived(
+    live && app.state
+      ? providers().map((p) => ({ p, g: gauges(p)!, source: app.state!.providerUsage[p].source, error: app.state!.providerErrors[p] }))
+      : [],
+  );
 
   let W = $state(340);
   let H = $state(typeof window !== 'undefined' ? window.innerHeight : 800);
@@ -293,21 +303,25 @@
     }
   }
 
-  /** "1.8", "12", "99+"; "–" without a reading. */
-  function rate(n: number | null): string {
-    if (n === null || !Number.isFinite(n)) return '–';
-    if (n >= 99.5) return '99+';
-    return n < 10 ? n.toFixed(1).replace(/\.0$/, '') : String(Math.round(n));
-  }
+  /** "42", "4.2"; "–" without a reading. The % sign is drawn on its own. */
+  const num = (v: number | null) => pct(v).replace('%', '');
   const RING_LEN = 2 * Math.PI * RING;
-  const share = $derived(live && avg.leftShare !== null ? Math.max(0, Math.min(1, avg.leftShare)) : 0);
+  const share = $derived(used === null ? 0 : Math.max(0, Math.min(1, used / 100)));
   const summary = $derived(
     !live
-      ? 'Window rate left: not connected to Clauto'
-      : avg.perHour === null
-        ? 'Window rate left: no usage reading yet'
-        : `Window rate left: ${rate(avg.perHour)}% an hour on average${tone === 'warning' ? ', and use is running faster than that' : ''}`,
+      ? '5-hour limit: not connected to Clauto'
+      : used === null
+        ? '5-hour limit: no usage reading yet'
+        : `5-hour limit: ${pct(used)} used${counted > 1 ? ` on average over ${counted} accounts` : ''}`,
   );
+  /** Where a reading comes from, when it isn't the provider's own report. */
+  function note(r: { p: Provider; source: string; error: string | null }): string {
+    if (r.error && (r.source === 'none' || r.source === 'api')) return 'check this account in Clauto';
+    if (r.source === 'none') return 'no reading yet';
+    if (r.source === 'local') return 'estimated by Clauto';
+    if (r.source === 'api') return 'API key: % of your spending budget';
+    return '';
+  }
   /** The panel's text slides out of the edge as it appears. */
   const reveal = $derived(
     `opacity: ${content}; transform: translateX(${(1 - content) * 14 * (edge === 'right' ? 1 : -1)}px); visibility: ${content > 0.01 ? 'visible' : 'hidden'};`,
@@ -323,7 +337,7 @@
   class:wg-browser={!bridge}
   class:wg-idle={idle}
   class:wg-hidden={hidden || !placed}
-  data-tone={tone}
+  style:--heat={heat(live ? used : null)}
   bind:clientWidth={W}
   bind:clientHeight={H}
 >
@@ -357,47 +371,46 @@
       <circle class="wg-arc" cx="24" cy="24" r={RING} stroke-dasharray="{share * RING_LEN} {RING_LEN}" transform="rotate(-90 24 24)" />
     </svg>
     <span class="wg-value tabular">
-      <span class="wg-num">{live ? rate(avg.perHour) : '–'}</span>
-      <span class="wg-unit">%/h</span>
+      <span class="wg-num">{num(used)}{#if used !== null}<small>%</small>{/if}</span>
+      <span class="wg-unit">5h</span>
     </span>
   </button>
 
   <div class="wg-head wg-hit" style="{edge}: {DIST + R + 8}px; top: {cy - HEAD}px; width: {PW - DIST - R - 22}px; height: {2 * HEAD}px; {reveal}" aria-hidden={!open}>
-    <div class="wg-big tabular">{live ? rate(avg.perHour) : '–'}<span>% / hour left</span></div>
-    <div class="wg-sub">
+    <div class="wg-big tabular" style:color={heatInk(used)}>{pct(used)}<span>of the 5-hour limit</span></div>
+    <div class="wg-sub tabular">
       {#if !live}
         {app.auth.needed ? 'Open Clauto to sign in' : 'Connecting to Clauto…'}
-      {:else if avg.accounts.length > 1}
-        Average of {avg.accounts.length} accounts, 5-hour window
+      {:else if used === null}
+        No usage reading yet
       {:else}
-        Of the 5-hour window budget
+        Week {pct(week)}{counted > 1 ? ` · average of ${counted} accounts` : ''}
       {/if}
     </div>
   </div>
 
-  <section class="wg-body wg-hit" style="{edge}: 14px; width: {PW - 28}px; top: {bodyTop}px; height: {bodyShown}px; overflow-y: {bodyNatural > bodyShown ? 'auto' : 'hidden'}; {reveal}" aria-label="Window rate left by account" inert={!open}>
+  {#snippet limit(label: string, g: GaugeView, what: string)}
+    <div class="wg-limit">
+      <span class="wg-limit-name">{label}</span>
+      <span class="wg-bar" title="{what}: {pct(g.limit)}">
+        <span class="wg-bar-fill" style="width: {Math.max(0, Math.min(100, g.value ?? 0))}%; background: {heat(g.value)}"></span>
+        <span class="wg-bar-mark" style="left: {Math.max(0, Math.min(100, g.limit))}%"></span>
+      </span>
+      <strong class="wg-limit-pct tabular" style:color={heatInk(g.value)}>{pct(g.value)}</strong>
+      <span class="wg-limit-reset tabular">{g.resetsAt ? `↻ ${countdownShort(g.resetsAt, app.now)}` : ''}</span>
+    </div>
+  {/snippet}
+
+  <section class="wg-body wg-hit" style="{edge}: 14px; width: {PW - 28}px; top: {bodyTop}px; height: {bodyShown}px; overflow-y: {bodyNatural > bodyShown ? 'auto' : 'hidden'}; {reveal}" aria-label="5-hour and weekly use by account" inert={!open}>
     <div class="wg-body-in" bind:offsetHeight={bodyNatural}>
-      {#if live && !avg.accounts.length}
-        <p class="wg-empty">No usage reading yet. Clauto checks every few minutes.</p>
-      {/if}
-      {#each live ? avg.accounts : [] as r (r.provider)}
-        <div class="wg-account" class:wg-over={r.over}>
+      {#each rows as r (r.p)}
+        <div class="wg-account" aria-label="{PROVIDER_NAMES[r.p]}: 5-hour {pct(r.g.window.value)}, week {pct(r.g.week.value)}">
           <div class="wg-account-head">
-            <span class="wg-name"><span class="wg-mark" class:wg-codex={r.provider === 'codex'} aria-hidden="true">{r.provider === 'claude' ? '✳' : '⌘'}</span>{PROVIDER_SHORT[r.provider]}</span>
-            <strong class="tabular">{rate(r.perHour)}%/h</strong>
+            <span class="wg-name"><span class="wg-mark" class:wg-codex={r.p === 'codex'} aria-hidden="true">{r.p === 'claude' ? '✳' : '⌘'}</span>{PROVIDER_SHORT[r.p]}</span>
+            {#if note(r)}<span class="wg-note">{note(r)}</span>{/if}
           </div>
-          {#if r.fresh}
-            <p class="wg-line">No window running: {pct(r.budget)} budget over the next 5h</p>
-          {:else}
-            <p class="wg-line tabular">{pct(r.used)} of {pct(r.budget)} used · resets in {countdownShort(r.resetsAt, app.now)}</p>
-            {#if r.leftPct <= 0}
-              <p class="wg-line wg-warn">Budget used up until the reset</p>
-            {:else if r.pace !== null}
-              <p class="wg-line tabular" class:wg-warn={r.over}>
-                Pace now {rate(r.pace)}%/h{#if r.budgetAt} · budget runs out at {clockTime(r.budgetAt)}{/if}
-              </p>
-            {/if}
-          {/if}
+          {@render limit('5-hour', r.g.window, 'Autopilot budget')}
+          {@render limit('Week', r.g.week, 'Weekly cap today')}
         </div>
       {/each}
       <footer class="wg-foot">
@@ -415,7 +428,7 @@
 
 <style>
   .wg-strip {
-    --tone: var(--usage);
+    --heat: var(--neutral);
     position: fixed;
     inset: 0;
     overflow: hidden;
@@ -429,12 +442,6 @@
   .wg-browser {
     inset: 0 0 0 auto;
     width: 340px;
-  }
-  .wg-strip[data-tone='warning'] {
-    --tone: var(--warning-ink);
-  }
-  .wg-strip[data-tone='off'] {
-    --tone: var(--ink-4);
   }
   .wg-hidden {
     visibility: hidden;
@@ -501,10 +508,12 @@
   }
   .wg-arc {
     fill: none;
-    stroke: var(--tone);
+    stroke: var(--heat);
     stroke-width: 3.5;
     stroke-linecap: round;
-    transition: stroke-dasharray var(--dur-4, 320ms) var(--ease-out, ease-out);
+    transition:
+      stroke-dasharray var(--dur-4, 320ms) var(--ease-out, ease-out),
+      stroke var(--dur-4, 320ms) var(--ease-out, ease-out);
   }
   .wg-value {
     position: relative;
@@ -517,6 +526,11 @@
     font-size: 13px;
     font-weight: 650;
     letter-spacing: -0.03em;
+  }
+  .wg-num small {
+    margin-left: 0.5px;
+    font-size: 8px;
+    font-weight: 600;
   }
   .wg-unit {
     margin-top: 1px;
@@ -545,7 +559,6 @@
     line-height: calc(26px * var(--fs, 1));
     font-weight: 650;
     letter-spacing: -0.04em;
-    color: var(--tone);
   }
   .wg-big span {
     margin-left: 4px;
@@ -554,9 +567,7 @@
     letter-spacing: 0;
     color: var(--ink-3);
   }
-  .wg-sub,
-  .wg-line,
-  .wg-empty {
+  .wg-sub {
     color: var(--ink-3);
     font-size: calc(11px * var(--fs, 1));
     line-height: calc(15px * var(--fs, 1));
@@ -569,9 +580,6 @@
   /* Its own block, so the first row's margin counts in its measured height. */
   .wg-body-in {
     display: flow-root;
-  }
-  .wg-empty {
-    padding-top: 8px;
   }
   .wg-account {
     padding: 8px 2px 0;
@@ -596,9 +604,54 @@
   .wg-mark.wg-codex {
     color: var(--series-aqua);
   }
-  .wg-over strong,
-  .wg-line.wg-warn {
-    color: var(--warning-ink);
+  .wg-note {
+    color: var(--ink-3);
+    font-size: calc(10px * var(--fs, 1));
+  }
+  .wg-limit {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) 38px 52px;
+    align-items: center;
+    gap: 8px;
+    margin-top: 5px;
+  }
+  .wg-limit-name,
+  .wg-limit-reset {
+    color: var(--ink-3);
+    font-size: calc(11px * var(--fs, 1));
+  }
+  .wg-limit-reset {
+    text-align: right;
+    white-space: nowrap;
+  }
+  .wg-limit-pct {
+    text-align: right;
+    font-weight: 650;
+  }
+  /* How much is used, with a mark at Clauto's own limit for autopilot: the window budget, or today's weekly cap. */
+  .wg-bar {
+    position: relative;
+    height: 6px;
+    border-radius: var(--r-full, 999px);
+    background: var(--usage-track);
+  }
+  .wg-bar-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    border-radius: inherit;
+    transition:
+      width var(--dur-4, 320ms) var(--ease-out, ease-out),
+      background var(--dur-4, 320ms) var(--ease-out, ease-out);
+  }
+  .wg-bar-mark {
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    width: 2px;
+    margin-left: -1px;
+    border-radius: 1px;
+    background: var(--ink-3);
+    opacity: 0.6;
   }
   .wg-foot {
     display: flex;

@@ -37,7 +37,7 @@
       ? (widget.error ?? 'The desktop widget stopped')
       : widget.state === 'installing'
         ? 'Installing the desktop widget: a one-time download of about 100 MB'
-        : 'A small always-on-top circle at the side of your screen: what is left of the 5-hour window budget per hour. Click it for each account.',
+        : 'A small always-on-top circle at the side of your screen: how much of the 5-hour limit is used, on average. Click it for every provider\'s 5-hour and weekly use.',
   );
   // A failed switch goes back to what the server has: remount it after every request.
   let widgetSync = $state(0);

@@ -1,7 +1,7 @@
 {
   "name": "clauto-widget",
   "private": true,
-  "description": "Clauto's desktop widget: what is left of the window budget per hour, always on top. Started and stopped by the Clauto server (server/src/widget.ts).",
+  "description": "Clauto's desktop widget: how much of the 5-hour and weekly limits is used, always on top. Started and stopped by the Clauto server (server/src/widget.ts).",
   "type": "module",
   "main": "main.js",
   "license": "UNLICENSED",

@@ -1,5 +1,5 @@
 // The desktop widget: a small always-on-top window on this computer's desktop, outside the browser, showing
-// how much of the window budget is left per hour. It is the web UI's #/widget page in a frameless Electron
+// how much of the 5-hour limit is used, and each provider's 5-hour and weekly use when it is opened. It is the web UI's #/widget page in a frameless Electron
 // window (desktop/), which Clauto installs the first time it is turned on and runs while it is on.
 import { spawn, spawnSync } from 'node:child_process';
 import crossSpawn from 'cross-spawn';
