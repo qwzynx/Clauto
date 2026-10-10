@@ -829,6 +829,10 @@ test('review: push unpushed commits without merging waiting card branches', asyn
   const after = await apiGet(f, `/projects/${p.id}/changes`);
   assert.deepEqual(after.unpushed, []);
   assert.equal(after.branches[0].branch, 'clauto/waiting');
+  const report = await apiGet(f, `/projects/${p.id}/report`);
+  assert.equal(report.length, 1);
+  assert.deepEqual(report[0].items, [{ title: 'Local change', summary: null }]);
+  assert.equal(report[0].head, tip);
 });
 
 test('review: reverting an unpushed commit preserves history, remote and original checkout', async () => {
@@ -919,6 +923,11 @@ test('review and push: ready branches merge into main as linear history, get pus
   assert.match(readFileSync(f.boardFile, 'utf8'), /merged into main and pushed · 1 commit/);
   assert.equal(f.inst.shipper.readyCount(p.id), 0);
   assert.equal((await apiGet(f, `/projects/${p.id}/changes`)).branches.length, 0);
+  const report = await apiGet(f, `/projects/${p.id}/report`);
+  assert.equal(report.length, 1);
+  assert.deepEqual(report[0].items.map((i: any) => i.title), ['[own-file] One', '[own-file] Two']);
+  assert.ok(report[0].items.every((i: any) => i.summary));
+  assert.equal(report[0].commits.length, 2);
 });
 
 test('review and push: with a push branch, cards merge into that branch and only it is pushed', async () => {
@@ -1004,6 +1013,74 @@ test('review and push: a conflicting branch is skipped and kept; a dirty tree bl
   assert.equal(sh(f.repo, 'branch', '--list', 'clauto/*', '--format=%(refname:short)'), branches[1]);
   assert.deepEqual(lanes(f.boardFile).Done, ['Add feature A']);
   assert.deepEqual(lanes(f.boardFile).Testing, ['Add feature B']);
+  const report = await apiGet(f, `/projects/${p.id}/report`);
+  assert.deepEqual(report[0].items.map((i: any) => i.title), ['Add feature A']);
+});
+
+test('project report: failed pushes retain summaries across restart, successful retries append once', async () => {
+  const f = fixture([], { remote: true });
+  const p = addProject(f, { testCommand: '' });
+  sh(f.repo, 'checkout', '-qb', 'clauto/report');
+  writeFileSync(join(f.repo, 'report.txt'), 'report\n');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'Implement report');
+  sh(f.repo, 'checkout', '-q', 'main');
+  f.db.sql.prepare(`INSERT INTO tasks (project_id, card_id, title, round, state, branch, summary, created_at, updated_at)
+    VALUES (?, 'report', 'Project report', 1, 'testing', 'clauto/report', 'Saved a report after each push.', 1, 1)`).run(p.id);
+  sh(f.repo, 'config', 'remote.origin.pushurl', join(f.base, 'missing-remote.git'));
+  await f.inst.shipper.start(p, ['clauto/report']);
+  await until(() => !f.inst.shipper.running, 15000, 'failed push finished');
+  assert.equal(f.inst.shipper.job(p.id)?.pushed, false);
+  assert.deepEqual(await apiGet(f, `/projects/${p.id}/report`), []);
+  assert.equal(sh(f.repo, 'branch', '--list', 'clauto/report'), '');
+
+  f.inst.close();
+  f.db = new Db(join(f.base, 'c.db'));
+  f.inst = createApp({ db: f.db });
+  sh(f.repo, 'config', '--unset', 'remote.origin.pushurl');
+  await f.inst.shipper.start(p, []);
+  await until(() => !f.inst.shipper.running, 15000, 'retry finished');
+  const report = await apiGet(f, `/projects/${p.id}/report`);
+  assert.equal(report.length, 1);
+  assert.deepEqual(report[0].items, [{ title: 'Project report', summary: 'Saved a report after each push.' }]);
+  assert.equal(report[0].commits.length, 1);
+  assert.equal(f.db.sql.prepare('SELECT * FROM review_work').all().length, 0);
+  await assert.rejects(f.inst.shipper.start(p, []), /Nothing to merge or push/);
+  assert.equal((await apiGet(f, `/projects/${p.id}/report`)).length, 1);
+
+  writeFileSync(join(f.repo, 'another.txt'), 'another\n');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'Another change');
+  await f.inst.shipper.start(p, []);
+  await until(() => !f.inst.shipper.running, 15000, 'next push finished');
+  const next = await apiGet(f, `/projects/${p.id}/report`);
+  assert.equal(next.length, 2);
+  assert.equal(next[0].items[0].title, 'Another change');
+  assert.deepEqual(next[1], report[0]);
+});
+
+test('project report: failed tests and local-only merges do not record a pushed review', async () => {
+  const f = fixture([]);
+  const p = addProject(f, { testCommand: 'node -e "process.exit(1)"' });
+  sh(f.repo, 'checkout', '-qb', 'clauto/local');
+  writeFileSync(join(f.repo, 'local.txt'), 'local\n');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'Local work');
+  sh(f.repo, 'checkout', '-q', 'main');
+  const before = sh(f.repo, 'rev-parse', 'main');
+  await f.inst.shipper.start(p, ['clauto/local']);
+  await until(() => !f.inst.shipper.running, 15000, 'tests failed');
+  assert.match(f.inst.shipper.job(p.id)?.error ?? '', /Tests failed/);
+  assert.equal(sh(f.repo, 'rev-parse', 'main'), before);
+  assert.deepEqual(await apiGet(f, `/projects/${p.id}/report`), []);
+  assert.equal(f.db.sql.prepare('SELECT * FROM review_work').all().length, 0);
+
+  await f.inst.shipper.start({ ...p, testCommand: '' }, ['clauto/local']);
+  await until(() => !f.inst.shipper.running, 15000, 'local merge finished');
+  assert.equal(f.inst.shipper.job(p.id)?.state, 'done');
+  assert.equal(f.inst.shipper.job(p.id)?.pushed, false);
+  assert.deepEqual(await apiGet(f, `/projects/${p.id}/report`), []);
+  assert.equal(f.db.sql.prepare('SELECT * FROM review_work').all().length, 1);
 });
 
 test('related cards get independent branches from the configured base and can be merged separately', async () => {

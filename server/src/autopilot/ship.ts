@@ -4,6 +4,8 @@ import type { Ctx, TaskRow } from './task.ts';
 import { runTests, stamp } from './task.ts';
 import { isDir } from '../paths.ts';
 import * as g from './git.ts';
+import { reviewSummary } from '../../../shared/review.ts';
+import { rememberReviewWork, recordPushedReview, type ReviewWork } from './report.ts';
 
 /**
  * The review-and-push flow for a project, which works like a pull request: list the
@@ -71,7 +73,7 @@ export class Shipper {
       ref = await this.startPoint(p, base, remote);
       startsFrom = ref === tracking ? `${remote}/${base}` : ref;
     } else if (tracking) {
-      unpushed = await g.commits(p.dir, (await g.refExists(p.dir, tracking)) ? `${tracking}..${base}` : base, 50);
+      unpushed = await g.commits(p.dir, (await g.refExists(p.dir, tracking)) ? `${tracking}..${base}` : base);
     }
 
     const tasks = this.tasksByBranch(p.id);
@@ -295,6 +297,7 @@ export class Shipper {
       }
 
       const start = await g.revParse(dir, base);
+      const work: ReviewWork[] = [];
       for (const b of branches) {
         step(`merging ${b.title}`);
         if (!(await g.isAncestor(dir, base, b.branch))) {
@@ -308,8 +311,10 @@ export class Shipper {
           }
           await g.checkout(dir, base);
         }
+        const before = await g.revParse(dir, base);
         await g.gitOk(dir, ['merge', '-q', '--ff-only', b.branch]);
         job.merged.push(b.branch);
+        work.push({ head: await g.revParse(dir, base), items: reviewSummary([b]), commits: await g.commits(dir, `${before}..${base}`) });
       }
 
       if (job.merged.length && p.testCommand.trim()) {
@@ -323,12 +328,19 @@ export class Shipper {
         }
       }
 
+      rememberReviewWork(this.c.db, p.id, work);
+
       if (remote && (job.merged.length || view.unpushed.length)) {
+        const tracking = `refs/remotes/${remote}/${base}`;
+        const commits = await g.commits(dir, (await g.refExists(dir, tracking)) ? `${tracking}..${base}` : base);
+        const head = await g.revParse(dir, base);
         step(`pushing ${base} to ${remote}`);
         // Never with --force: if the remote moved on, the push fails and nothing is lost.
         const r = await g.git(dir, ['push', '-q', remote, base]);
-        if (r.code === 0) job.pushed = true;
-        else job.error = `Merged into ${base}, but the push failed: ${(r.err || r.out).split('\n').slice(-2).join(' ')}`;
+        if (r.code === 0) {
+          job.pushed = true;
+          if (commits.length) recordPushedReview(this.c.db, p.id, { pushedAt: Date.now(), base, remote, head, commits });
+        } else job.error = `Merged into ${base}, but the push failed: ${(r.err || r.out).split('\n').slice(-2).join(' ')}`;
       }
 
       await this.finishCards(p, base, branches, job);

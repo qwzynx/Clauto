@@ -15,6 +15,7 @@
   import TryButton from '../components/TryButton.svelte';
   import FolderPicker from '../components/FolderPicker.svelte';
   import FormBar from '../components/projects/FormBar.svelte';
+  import ProjectReport from '../components/projects/ProjectReport.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
   import Panel from '../ui/Panel.svelte';
   import PanelHeader from '../ui/PanelHeader.svelte';
@@ -309,6 +310,7 @@
     }}
   >
     <div class="stack">
+      {#if project}<ProjectReport projectId={project.id} />{/if}
       <Panel labelledby="s-where">
         <PanelHeader title="Where" id="s-where" />
         <div class="fields">

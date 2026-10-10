@@ -17,6 +17,7 @@ mkdirSync(process.env.CLAUTO_DATA_DIR, { recursive: true });
 
 const { createApp } = await import('../src/app.ts');
 const { Db } = await import('../src/db.ts');
+const { rememberReviewWork, recordPushedReview } = await import('../src/autopilot/report.ts');
 
 type Inst = ReturnType<typeof createApp>;
 let n = 0;
@@ -596,7 +597,7 @@ test('export: everything but the secrets, as a dated download', async () => {
   const raw = await res.text();
   for (const secret of ['pinHash', 'cookieSecret', 'apiKey', 'SECRETKEYVALUE', 'EXPORT-LOG-LINE']) assert.ok(!raw.includes(secret), secret);
   const out = JSON.parse(raw) as Record<string, any>;
-  assert.deepEqual(Object.keys(out), ['version', 'exportedAt', 'settings', 'projects', 'runs', 'tasks', 'board_events', 'usage_snapshots']);
+  assert.deepEqual(Object.keys(out), ['version', 'exportedAt', 'settings', 'projects', 'runs', 'tasks', 'board_events', 'usage_snapshots', 'project_reviews', 'review_work']);
   assert.match(out.version, /^\d+\.\d+/);
   assert.ok(!Number.isNaN(Date.parse(out.exportedAt)));
   assert.equal(out.settings.billing, 'subscription');
@@ -623,6 +624,34 @@ test('export pages through a big history', async () => {
 });
 
 // --- deleting a project, clearing data, retention ---
+
+test('project reports are isolated, exported, and removed by history clearing or project purge', async () => {
+  const inst = fixture();
+  const a = await addProject(inst, 'Report A');
+  const b = await addProject(inst, 'Report B');
+  assert.deepEqual(await (await call(inst, `/api/projects/${a.id}/report`)).json(), []);
+  assert.equal((await call(inst, '/api/projects/999999/report')).status, 404);
+  const seed = (id: number) => {
+    rememberReviewWork(inst.db, id, [{ head: 'abc1234', items: [{ title: `Work for ${id}`, summary: 'Implemented the feature.' }], commits: [{ sha: 'abc1234', subject: 'Implement feature' }] }]);
+    recordPushedReview(inst.db, id, { pushedAt: 123, base: 'main', remote: 'origin', head: 'abc1234', commits: [{ sha: 'abc1234', subject: 'Implement feature' }] });
+  };
+  seed(a.id);
+  seed(b.id);
+  const report = await (await call(inst, `/api/projects/${a.id}/report`)).json() as any[];
+  assert.equal(report.length, 1);
+  assert.equal(report[0].items[0].title, `Work for ${a.id}`);
+  assert.equal((await (await call(inst, '/api/export')).json() as any).project_reviews.length, 2);
+  const same = { host: 'localhost:5173', origin: 'http://localhost:5173', 'sec-fetch-site': 'same-origin' };
+  await call(inst, `/api/projects/${a.id}?purge=1`, { method: 'DELETE', headers: same });
+  assert.equal(count(inst, 'project_reviews'), 1);
+  assert.equal((await (await call(inst, `/api/projects/${b.id}/report`)).json() as any[]).length, 1);
+  await call(inst, `/api/projects/${b.id}`, { method: 'DELETE', headers: same });
+  const next = await addProject(inst, 'New project');
+  assert.notEqual(next.id, b.id, 'a new project must not inherit the removed project report');
+  assert.deepEqual(await (await call(inst, `/api/projects/${next.id}/report`)).json(), []);
+  await call(inst, '/api/data/clear', { json: { scope: 'history' } });
+  assert.equal(count(inst, 'project_reviews'), 0);
+});
 
 test('removing a project keeps its history; purging erases it, and only it', async () => {
   const inst = fixture();
@@ -666,7 +695,7 @@ test('removing a project keeps its history; purging erases it, and only it', asy
   const purge = await call(inst, `/api/projects/${a.id}?purge=1`, { method: 'DELETE', headers: same });
   assert.equal(purge.status, 200);
   const { purged } = (await purge.json()) as { purged: Record<string, number> };
-  assert.deepEqual(purged, { runs: 3, tasks: 2, boardEvents: 1, meta: 2 });
+  assert.deepEqual(purged, { runs: 3, tasks: 2, boardEvents: 1, reviews: 0, reviewWork: 0, meta: 2 });
   assert.equal(inst.db.getProject(a.id), undefined);
   for (const [table, col] of [['runs', 'project_id'], ['tasks', 'project_id'], ['board_events', 'project_id']]) assert.equal(count(inst, table, `${col} = ${a.id}`), 0, table);
   assert.equal(inst.db.getMeta(`snap:${a.id}:board.md`, null), null);

@@ -426,6 +426,22 @@ export interface CommitInfo {
   subject: string;
 }
 
+export interface ReviewSummaryItem {
+  title: string;
+  summary: string | null;
+}
+
+/** A permanent snapshot of a review successfully pushed from Clauto. */
+export interface ProjectReview {
+  id: number;
+  pushedAt: number;
+  base: string;
+  remote: string;
+  head: string;
+  items: ReviewSummaryItem[];
+  commits: CommitInfo[];
+}
+
 /** One clauto/* task branch, as shown in the review-and-push dialog. */
 export interface BranchChange {
   branch: string;

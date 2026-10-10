@@ -97,6 +97,14 @@ const MIGRATIONS: string[] = [
                     run_errors = CASE WHEN tests_passed IS NULL THEN attempts ELSE 0 END;
    CREATE INDEX runs_task ON runs(task_id);
    CREATE INDEX board_events_card ON board_events(project_id, card_id, id);`,
+  // Review snapshots survive task cleanup and branch deletion. Work waits here until a successful push.
+  `CREATE TABLE review_work (
+     id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, head TEXT NOT NULL, items TEXT NOT NULL, commits TEXT NOT NULL,
+     UNIQUE(project_id, head));
+   CREATE TABLE project_reviews (
+     id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, pushed_at INTEGER NOT NULL,
+     base TEXT NOT NULL, remote TEXT NOT NULL, head TEXT NOT NULL, items TEXT NOT NULL, commits TEXT NOT NULL);
+   CREATE INDEX project_reviews_project ON project_reviews(project_id, id);`,
 ];
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -301,9 +309,13 @@ export class Db {
 
   createProject(cfg: ProjectConfig): Project {
     const max = this.sql.prepare('SELECT COALESCE(MAX(priority), -1) AS m FROM projects').get() as { m: number };
+    // Removed projects may keep their reports; never give that history to a new project.
+    const next = this.sql.prepare(`SELECT COALESCE(MAX(id), 0) + 1 AS id FROM (
+      SELECT id FROM projects UNION ALL SELECT project_id FROM project_reviews UNION ALL SELECT project_id FROM review_work
+    )`).get() as { id: number };
     const res = this.sql
-      .prepare('INSERT INTO projects (priority, config, created_at) VALUES (?, ?, ?)')
-      .run(max.m + 1, JSON.stringify(cfg), Date.now());
+      .prepare('INSERT INTO projects (id, priority, config, created_at) VALUES (?, ?, ?, ?)')
+      .run(next.id, max.m + 1, JSON.stringify(cfg), Date.now());
     return this.getProject(Number(res.lastInsertRowid))!;
   }
 

@@ -16,6 +16,8 @@
   import Segmented from './Segmented.svelte';
   import LaneChip from './LaneChip.svelte';
   import TryButton from './TryButton.svelte';
+  import { reviewSummary } from '../../../shared/review.ts';
+  import ReviewSummary from './projects/ReviewSummary.svelte';
 
   // Review & push: pick the finished cards, merge them into the base branch and push. Frozen props.
   let { project, onclose }: { project: Project; onclose: () => void } = $props();
@@ -70,6 +72,7 @@
   });
 
   const chosen = $derived(view?.branches.filter((b) => selected.has(b.branch)) ?? []);
+  const summary = $derived(view ? reviewSummary(view.branches, view.unpushed) : []);
   const totals = $derived({
     cards: chosen.reduce((n, b) => n + Math.max(1, b.cards.length), 0),
     commits: chosen.reduce((n, b) => n + b.commits.length, 0),
@@ -235,6 +238,14 @@
       {:else}This repo has no remote, so the cards you pick are merged into <code>{base}</code> only.{/if}
       {#if view.startsFrom}<code>{base}</code> doesn't exist here yet, so it's created from <code>{view.startsFrom}</code>.{/if}
     </p>
+
+    {#if summary.length}
+      <section class="overview well" aria-labelledby="review-summary">
+        <h3 id="review-summary">Summary of changes</h3>
+        <p>All work in this review. Choose which cards to merge below.</p>
+        <ReviewSummary items={summary} compact />
+      </section>
+    {/if}
 
     {#if loadError}
       <div class="callout warn" role="alert"><Icon name="alert" size={16} /><span>Couldn't refresh: {loadError}</span></div>
@@ -416,6 +427,9 @@
 </Dialog>
 
 <style>
+  .overview { margin-bottom: 16px; padding: 14px; }
+  .overview h3 { font-size: calc(14px * var(--fs, 1)); font-weight: 600; margin: 0 0 4px; }
+  .overview > p { font-size: calc(12px * var(--fs, 1)); color: var(--ink-3); margin: 0 0 12px; }
   /* Tailwind's reset zeroes the UA `margin: auto` that centres a modal <dialog> (see foundationRequests). */
   :global(dialog.dlg:not(.sheet)) {
     margin: auto;

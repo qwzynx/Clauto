@@ -25,6 +25,7 @@ import { Hub } from './hub.ts';
 import { Notifier } from './notify.ts';
 import { Autopilot } from './autopilot/loop.ts';
 import { Shipper } from './autopilot/ship.ts';
+import { projectReport } from './autopilot/report.ts';
 import { Previewer } from './autopilot/preview.ts';
 import { ACTIVE_STATES, allowedToolsFor, DEFAULT_CLAUDE_TOOLS } from './autopilot/task.ts';
 import { branchNameProblem, branchNames, isRepo } from './autopilot/git.ts';
@@ -619,6 +620,11 @@ export function createApp(opts: { db?: Db; installed?: (p: Provider) => boolean 
     return c.json(store.view(file));
   });
   // review and push: works like a pull request for the project's finished task branches
+  app.get('/api/projects/:id/report', (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    return c.json(projectReport(db, p.id));
+  });
   app.get('/api/projects/:id/changes', async (c) => {
     const p = db.getProject(Number(c.req.param('id')));
     if (!p) return c.json({ error: 'not found' }, 404);
@@ -747,14 +753,17 @@ export function createApp(opts: { db?: Db; installed?: (p: Provider) => boolean 
     if (!trusted(c)) return c.json({ error: 'Clear data from this computer or your tailnet.' }, 403);
     const { scope } = await c.req.json<{ scope: string }>();
     if (!['runs', 'history', 'usage', 'all'].includes(scope)) return c.json({ error: 'scope must be runs, history, usage or all' }, 400);
-    if (autopilot.working || runner.activeCount > 0) return c.json({ error: 'Autopilot or a prompt is running. Stop it first, then clear.' }, 409);
-    const counts = db.tx(() => ({
-      runsBlanked: scope === 'runs' ? blankRuns(Date.now()) : 0,
-      runsDeleted: scope === 'history' || scope === 'all' ? affected("DELETE FROM runs WHERE status != 'running'") : 0,
-      tasksDeleted: scope === 'history' || scope === 'all' ? affected(`DELETE FROM tasks WHERE state NOT IN (${ACTIVE_STATES.map((s) => `'${s}'`).join(',')})`) : 0,
-      boardEventsDeleted: scope === 'history' || scope === 'all' ? affected('DELETE FROM board_events') : 0,
-      usageSnapshotsDeleted: scope === 'usage' || scope === 'all' ? affected('DELETE FROM usage_snapshots') : 0,
-    }));
+    if (autopilot.working || runner.activeCount > 0 || shipper.running) return c.json({ error: 'Autopilot, a prompt or a review is running. Stop it first, then clear.' }, 409);
+    const counts = db.tx(() => {
+      if (scope === 'history' || scope === 'all') db.sql.exec('DELETE FROM project_reviews; DELETE FROM review_work;');
+      return {
+        runsBlanked: scope === 'runs' ? blankRuns(Date.now()) : 0,
+        runsDeleted: scope === 'history' || scope === 'all' ? affected("DELETE FROM runs WHERE status != 'running'") : 0,
+        tasksDeleted: scope === 'history' || scope === 'all' ? affected(`DELETE FROM tasks WHERE state NOT IN (${ACTIVE_STATES.map((s) => `'${s}'`).join(',')})`) : 0,
+        boardEventsDeleted: scope === 'history' || scope === 'all' ? affected('DELETE FROM board_events') : 0,
+        usageSnapshotsDeleted: scope === 'usage' || scope === 'all' ? affected('DELETE FROM usage_snapshots') : 0,
+      };
+    });
     // What autopilot learned about card sizes came from the tasks that are gone now.
     if (scope === 'history' || scope === 'all') affected("DELETE FROM meta WHERE key LIKE 'sizing:%'");
     estimator.invalidate();
@@ -779,6 +788,8 @@ export function createApp(opts: { db?: Db; installed?: (p: Provider) => boolean 
       runs: affected('DELETE FROM runs WHERE project_id = ?', id),
       tasks: affected('DELETE FROM tasks WHERE project_id = ?', id),
       boardEvents: affected('DELETE FROM board_events WHERE project_id = ?', id),
+      reviews: affected('DELETE FROM project_reviews WHERE project_id = ?', id),
+      reviewWork: affected('DELETE FROM review_work WHERE project_id = ?', id),
       // As text: a number would be bound as a real and read "snap:1.0:…".
       meta: affected("DELETE FROM meta WHERE key LIKE 'snap:' || ? || ':%' OR key = 'ideas:' || ? OR key = 'sizing:' || ?", String(id), String(id), String(id)),
     };
@@ -1068,7 +1079,7 @@ function safeFileName(name: string): string {
 function* exportChunks(db: Db, head: Record<string, unknown>, runColumns: string[]): Generator<Uint8Array> {
   const bytes = (s: string) => Buffer.from(s);
   yield bytes(`{${Object.entries(head).map(([k, v]) => `${JSON.stringify(k)}:${JSON.stringify(v)}`).join(',')}`);
-  const tables: [string, string][] = [['runs', runColumns.join(', ')], ['tasks', '*'], ['board_events', '*'], ['usage_snapshots', '*']];
+  const tables: [string, string][] = [['runs', runColumns.join(', ')], ['tasks', '*'], ['board_events', '*'], ['usage_snapshots', '*'], ['project_reviews', '*'], ['review_work', '*']];
   for (const [table, columns] of tables) {
     yield bytes(`,\n${JSON.stringify(table)}:[`);
     const page = db.sql.prepare(`SELECT ${columns} FROM ${table} WHERE id > ? ORDER BY id LIMIT 200`);
