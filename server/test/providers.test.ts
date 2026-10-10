@@ -22,7 +22,7 @@ const CODEX_LADDER = [
   { model: 'gpt-5-codex', effort: 'medium' as const },
   { model: 'gpt-5-codex', effort: 'high' as const },
 ];
-const base: Settings = { ...DEFAULT_SETTINGS, codexLadder: CODEX_LADDER };
+const base: Settings = { ...DEFAULT_SETTINGS, providers: ['claude', 'codex'], codexLadder: CODEX_LADDER };
 
 /** An autopilot over two accounts whose usage the test sets, with `settings` read live. */
 function setup(settings: () => Settings = () => base) {
@@ -188,4 +188,27 @@ test("each account is held to its own limits once Codex has them", () => {
   s = { ...s, perProviderLimits: false };
   codex.setWeeklyCapHit(false);
   assert.equal(ap.gate(0, 'codex'), null);
+});
+
+test("a provider you didn't add is never read or run: Auto picks among the ones you did, and a project on it waits saying so", async () => {
+  const { db, ap, claude, codex, use } = setup(() => ({ ...base, providers: ['claude'] }));
+  use(claude, 30, 60);
+  use(codex, 0, 0);
+  const d = ap.decide(project(), '', card('Fix the login bug'));
+  assert.equal(d.provider, 'claude', 'even with less room');
+  assert.match(d.plan.route.why, /auto → Claude: the only provider added/);
+  // A tag naming its model has no say either, and isn't passed on to Claude.
+  const tagged = ap.decide(project(), '', card('Fix the login bug #gpt-5-codex high'));
+  assert.equal(tagged.provider, 'claude');
+  assert.notEqual(tagged.plan.choice.model, 'gpt-5-codex');
+
+  const gate = ap.gate(0, 'codex');
+  assert.equal(gate?.kind, 'off');
+  assert.match(gate!.reason, /Codex isn't added/);
+  assert.equal(ap.decide(project({ provider: 'codex' }), '', card('Fix the login bug')).gate?.kind, 'off');
+  assert.equal(ap.decide(project({ provider: 'both' }), '', card('Fix the login bug')).gate?.kind, 'off', 'a pair needs both');
+  assert.equal(await ap.syncUsage('codex'), false);
+  // Autopilot set to run everything on it (saved before it was taken away) goes back to each project's choice.
+  db.setMeta('autopilotProvider', 'codex');
+  assert.equal(new Autopilot((ap as unknown as { c: Ctx }).c).status.provider, 'project');
 });

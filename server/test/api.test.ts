@@ -11,6 +11,8 @@ const root = mkdtempSync(join(tmpdir(), 'clauto-api-'));
 process.env.CLAUTO_DATA_DIR = join(root, 'data');
 process.env.CLAUTO_NO_DESKTOP = '1';
 process.env.CLAUDE_CONFIG_DIR = join(root, 'claude');
+// No Codex CLI here: adding Codex checks it, and that must answer at once.
+process.env.CLAUTO_CODEX_BIN = join(root, 'no-codex');
 mkdirSync(process.env.CLAUTO_DATA_DIR, { recursive: true });
 
 const { createApp } = await import('../src/app.ts');
@@ -390,6 +392,75 @@ test("models to choose from: Claude's aliases, each with a name to read", async 
   assert.equal(r.models[1].label, 'Sonnet');
 });
 
+test('providers are added in settings: one you did not add is never checked, shown as missing or run', async () => {
+  const inst = fixture();
+  const state = async () => (await (await call(inst, '/api/state')).json()) as AppState;
+  assert.deepEqual(inst.db.getSettings().providers, ['claude']);
+  inst.runner.providerErrors.codex = 'Codex CLI is unavailable.';
+  assert.equal((await state()).providerErrors.codex, null, 'not added, so nothing is missing');
+  inst.runner.providerErrors.codex = null;
+  const prompt = { prompt: 'hi', dial: 0.5, provider: 'codex' };
+  for (const path of ['/api/estimate', '/api/prompt']) {
+    const res = await call(inst, path, { json: prompt });
+    assert.equal(res.status, 400, path);
+    assert.match(((await res.json()) as { error: string }).error, /Codex isn't added/);
+  }
+  assert.equal((await call(inst, '/api/usage/refresh', { json: { provider: 'codex' } })).status, 400);
+  assert.equal((await call(inst, '/api/autopilot/provider', { json: { provider: 'codex' } })).status, 400);
+
+  // Never empty, never a provider Clauto doesn't know.
+  for (const providers of [[], ['kimi'], 'codex', [null]]) assert.equal((await put(inst, { providers })).status, 400, JSON.stringify(providers));
+  assert.equal((await put(inst, { providers: ['codex'], defaultProvider: 'claude' })).status, 400);
+
+  // Added: checked at once, and its problem shows.
+  assert.equal((await put(inst, { providers: ['claude', 'codex', 'codex'], defaultProvider: 'codex' })).status, 200);
+  assert.deepEqual(inst.db.getSettings().providers, ['claude', 'codex']);
+  for (let i = 0; i < 100 && !inst.runner.providerErrors.codex; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.match((await state()).providerErrors.codex ?? '', /Codex/);
+  assert.equal((await call(inst, '/api/autopilot/provider', { json: { provider: 'codex' } })).status, 200);
+
+  // Taken away: the default and autopilot's provider move off it, and what it left behind is cleared.
+  inst.db.setMeta('providerDown:codex', { since: 1, error: 'x', checks: 0, nextCheckAt: 1 });
+  assert.equal((await put(inst, { providers: ['claude'] })).status, 200);
+  const s = inst.db.getSettings();
+  assert.deepEqual([s.providers, s.defaultProvider], [['claude'], 'claude']);
+  assert.equal(inst.autopilot.status.provider, 'project');
+  assert.equal(inst.db.getMeta('providerDown:codex', 'unset'), null);
+  assert.equal((await state()).providerErrors.codex, null);
+});
+
+test('settings saved before providers were added one by one keep the ones in use', () => {
+  const db = new Db(join(root, `c${++n}.db`));
+  db.setMeta('settings', { windowBudgetPct: 40 });
+  db.settleProviders(() => true);
+  assert.deepEqual(db.getSettings().providers, ['claude'], 'Codex never used');
+  assert.equal(db.getSettings().windowBudgetPct, 40);
+
+  const used = new Db(join(root, `c${++n}.db`));
+  used.setMeta('settings', { defaultProvider: 'claude' });
+  used.setMeta('usage:codex', { window: 5 });
+  used.settleProviders(() => false);
+  assert.deepEqual(used.getSettings().providers, ['claude', 'codex']);
+  // Settled once: the list is yours from then on.
+  used.saveSettings({ ...used.getSettings(), providers: ['codex'], defaultProvider: 'codex' });
+  used.settleProviders(() => true);
+  assert.deepEqual(used.getSettings().providers, ['codex']);
+
+  // A first start adds the first CLI found, Claude before Codex, and Claude when there is none.
+  const fresh = (found: string[]) => {
+    const d = new Db(join(root, `c${++n}.db`));
+    d.settleProviders((p) => found.includes(p));
+    return d.getSettings().providers;
+  };
+  assert.deepEqual(fresh(['claude', 'codex']), ['claude']);
+  assert.deepEqual(fresh(['codex']), ['codex']);
+  assert.deepEqual(fresh([]), ['claude']);
+  // The default follows: a Codex-only start defaults to Codex.
+  const d = new Db(join(root, `c${++n}.db`));
+  d.settleProviders((p) => p === 'codex');
+  assert.equal(d.getSettings().defaultProvider, 'codex');
+});
+
 test('settings: lifting a reached weekly cap and switching billing still have their side effects', async () => {
   const inst = fixture();
   inst.usage.applyRate({ status: 'allowed', windowPct: 10, windowResetsAt: Date.now() + 3600_000, weekPct: 90, weekResetsAt: Date.now() + 86400_000 });
@@ -401,6 +472,7 @@ test('settings: lifting a reached weekly cap and switching billing still have th
   assert.equal(inst.db.getMeta('limitHitUnknown', 'unset'), null);
   assert.equal(inst.db.getSettings().billing, 'api');
   // Codex's billing is its own, and so is its key.
+  assert.equal((await put(inst, { providers: ['claude', 'codex'] })).status, 200);
   inst.db.setMeta('limitHitUnknown:codex', 456);
   assert.equal((await put(inst, { codexBilling: 'api', codexApiWindowUsd: 3, codexApiWeekUsd: 20 })).status, 200);
   assert.equal(inst.db.getMeta('limitHitUnknown:codex', 'unset'), null);

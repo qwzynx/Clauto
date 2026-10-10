@@ -4,9 +4,9 @@ import type { UsageTracker } from './usage/limits.ts';
 import type { Estimator, Features } from './usage/estimator.ts';
 import type { Choice, Estimate, Provider, RunSummary } from '../../shared/types.ts';
 import type { RateInfo, RunResult } from './claude/types.ts';
-import { runClaude } from './claude/claude.ts';
 import { vaultDenyRules, vaultDenyPaths } from './kanban/links.ts';
-import { codexInstalled, runCodex } from './codex/codex.ts';
+import { codexInstalled } from './codex/codex.ts';
+import { ADAPTERS, added, notAdded } from './providers.ts';
 import { fetchCodexUsage } from './codex/usage.ts';
 import { codexUnits, UsageTracker as Tracker } from './usage/limits.ts';
 import { apiKey, billsApi } from './billing.ts';
@@ -90,6 +90,11 @@ export class Runner {
 
   /** `fresh`: a reading that starts after now, not one already under way (which may have been taken before a run's usage landed). */
   async syncCodexUsage(fresh = false): Promise<boolean> {
+    // Not added: nothing to read, and nothing to report missing.
+    if (!added(this.db.getSettings(), 'codex')) {
+      this.providerErrors.codex = null;
+      return false;
+    }
     if (fresh && this.codexSync) await this.codexSync;
     if (this.codexSync) return this.codexSync;
     const check = billsApi(this.db.getSettings(), 'codex') ? this.checkCodexApi() : fetchCodexUsage().then(({ rate, error }) => {
@@ -184,13 +189,13 @@ export class Runner {
 
     let result: RunResult;
     try {
-      const codex = p.choice.provider === 'codex';
-      const provider: Provider = codex ? 'codex' : 'claude';
-      const api = billsApi(this.db.getSettings(), provider);
+      const provider: Provider = p.choice.provider ?? 'claude';
+      const s = this.db.getSettings();
+      if (!added(s, provider)) throw new Error(notAdded(provider));
+      const api = billsApi(s, provider);
       const key = api ? apiKey(this.db, provider) : null;
-      if (api && !key) throw new Error(`API billing is on but no ${codex ? 'OpenAI' : 'Anthropic'} API key is set (Settings → Providers & billing)`);
-      const invoke = codex ? runCodex : runClaude;
-      result = await invoke({
+      if (api && !key) throw new Error(`API billing is on but no ${ADAPTERS[provider].keyVendor} API key is set (Settings → Providers & billing)`);
+      result = await ADAPTERS[provider].run({
         cwd: p.cwd,
         prompt: p.prompt,
         append: p.append || undefined,

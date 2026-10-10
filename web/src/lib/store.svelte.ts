@@ -1,4 +1,4 @@
-import type { AppState, BoardEvent, Preview, PushEvent, RunSummary, ShipJob } from '../../../shared/types.ts';
+import type { AppState, BoardEvent, Preview, Provider, PushEvent, RunSummary, ShipJob } from '../../../shared/types.ts';
 import { PREF, onClearPrefs, readPref, writePref } from './prefs.svelte.ts';
 import { a11y } from './a11y.svelte.ts';
 
@@ -329,3 +329,8 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 startClock();
+
+/** The providers added in Settings: the only ones the UI lists, checks or offers. */
+export function providers(): Provider[] {
+  return app.state?.settings.providers ?? ['claude'];
+}

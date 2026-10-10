@@ -2,7 +2,7 @@
   import { tick, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import { flip } from 'svelte/animate';
-  import type { RunSummary } from '../../../shared/types.ts';
+  import { PROVIDERS, PROVIDER_NAMES, type RunSummary } from '../../../shared/types.ts';
   import { api } from '../lib/api.ts';
   import { app } from '../lib/store.svelte.ts';
   import { persisted, PREF } from '../lib/prefs.svelte.ts';
@@ -137,7 +137,7 @@
 
 <PageHeader title="Runs" {subtitle}>
   {#snippet actions()}
-    <Select label="Run provider" inline bind:value={provider} options={[{value: '', label: 'Both providers'}, {value: 'claude', label: 'Claude'}, {value: 'codex', label: 'Codex (ChatGPT)'}]} />
+    <Select label="Run provider" inline bind:value={provider} options={[{value: '', label: 'All providers'}, ...PROVIDERS.map((p) => ({ value: p, label: PROVIDER_NAMES[p] }))]} />
     <Segmented label="Kind of run" options={kinds} bind:value={kind} onchange={(k) => (saved.value = { kind: k })} />
   {/snippet}
 </PageHeader>

@@ -5,7 +5,7 @@
 
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import type { AppState, EstimateResponse, ManualOverride, PresetId, Provider, RunSummary } from '../../../../shared/types.ts';
+  import { PROVIDER_SHORT, type AppState, type EstimateResponse, type ManualOverride, type PresetId, type Provider, type RunSummary } from '../../../../shared/types.ts';
   import { limitsFor } from '../../../../shared/limits.ts';
   import Panel from '../../ui/Panel.svelte';
   import PanelHeader from '../../ui/PanelHeader.svelte';
@@ -39,6 +39,10 @@
   const project = persisted<number | null>(PREF.project, null);
   const manualOpen = persisted<boolean>('clauto.ui.manual', false);
   const provider = persisted<Provider>('clauto.provider', untrack(() => s.settings.defaultProvider));
+  // A provider taken away since is no longer offered: prompts go to the default instead.
+  $effect(() => {
+    if (!s.settings.providers.includes(provider.value)) provider.value = s.settings.defaultProvider;
+  });
 
   let manual = $state<ManualOverride>({});
   let est = $state<EstimateResponse | null>(null);
@@ -242,7 +246,9 @@
         {#if outputVisible && running && runId !== null}
           <button type="button" class="btn btn-danger btn-sm" aria-busy={pending.runs[runId] || undefined} onclick={() => stopRun(runId!)}><Icon name="stop" size={12} />Stop</button>
         {/if}
-        <Select id="prompt-provider" label="Prompt provider" size="sm" inline bind:value={provider.value} disabled={running || ui.followUp !== null} options={[{ value: 'claude', label: 'Claude' }, { value: 'codex', label: 'Codex' }]} onchange={() => { manual = {}; est = null; }} />
+        {#if s.settings.providers.length > 1}
+          <Select id="prompt-provider" label="Prompt provider" size="sm" inline bind:value={provider.value} disabled={running || ui.followUp !== null} options={s.settings.providers.map((p) => ({ value: p, label: PROVIDER_SHORT[p] }))} onchange={() => { manual = {}; est = null; }} />
+        {/if}
         <ProjectPicker projects={s.projects} bind:value={project.value} />
       {/snippet}
     </PanelHeader>
@@ -255,7 +261,7 @@
           bind:this={ta}
           bind:value={draft.value}
           class="input ta"
-          placeholder={provider.value === 'codex' ? 'What would you like Codex to work on?' : 'What would you like Claude to work on?'}
+          placeholder={`What would you like ${PROVIDER_SHORT[provider.value]} to work on?`}
           rows="2"
           onfocus={onFocus}
           onblur={() => (focused = false)}

@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import type { BoardView, Effort, Project, ProjectConfig } from '../../../shared/types.ts';
+  import { PROVIDERS, PROVIDER_NAMES, type BoardView, type Effort, type Project, type ProjectConfig, type Provider, type ProviderMode } from '../../../shared/types.ts';
   import { api } from '../lib/api.ts';
-  import { app, toast } from '../lib/store.svelte.ts';
+  import { app, providers, toast } from '../lib/store.svelte.ts';
   import { plural } from '../lib/format.ts';
   import { go, guardNavigation, route } from '../lib/router.svelte.ts';
   import Icon from '../components/Icon.svelte';
@@ -27,8 +27,8 @@
   let { id }: { id: number | null } = $props();
 
   const blank: ProjectConfig = {
-    provider: 'claude',
-    leadProvider: 'claude',
+    provider: app.state?.settings.defaultProvider ?? 'claude',
+    leadProvider: app.state?.settings.defaultProvider ?? 'claude',
     name: '',
     dir: '',
     kanbanPath: '',
@@ -252,15 +252,29 @@
     ['max', 'Max'],
   ] as const satisfies readonly (readonly [Effort, string])[];
   // The models a pin may name: the implementing provider's, or on Auto both providers', where the pinned model also picks the provider.
+  const added = $derived(providers());
   const lead = $derived(form.provider === 'both' ? form.leadProvider : form.provider);
   const claudeModels = $derived([...new Set([...(app.state?.settings.ladder.map((r) => r.model) ?? []), ...models])]);
   const codexModels = $derived([...new Set(['default', ...(app.state?.settings.codexLadder.map((r) => r.model) ?? [])])]);
   const modelGroups = $derived<[string, string[]][]>([
-    ...(lead === 'claude' || lead === 'auto' ? [['Claude', claudeModels] as [string, string[]]] : []),
-    ...(lead === 'codex' || lead === 'auto' ? [['Codex', codexModels] as [string, string[]]] : []),
+    ...(lead === 'claude' || (lead === 'auto' && added.includes('claude')) ? [['Claude', claudeModels] as [string, string[]]] : []),
+    ...(lead === 'codex' || (lead === 'auto' && added.includes('codex')) ? [['Codex', codexModels] as [string, string[]]] : []),
   ]);
   // Codex takes no "max".
   const pinEfforts = $derived(lead === 'codex' ? effortOptions.filter(([e]) => e !== 'max') : effortOptions);
+  // What a project can run on: the providers you added, and Auto and a pair once there are two. A project saved on one
+  // since taken away keeps showing it, marked, so it can be changed.
+  const PROVIDER_CHOICES: { value: ProviderMode; label: string; description?: string }[] = [
+    { value: 'auto', label: 'Auto', description: 'Whichever account has more room' },
+    ...PROVIDERS.map((p) => ({ value: p as ProviderMode, label: PROVIDER_NAMES[p] })),
+    { value: 'both', label: 'Both', description: 'Implement, then review' },
+  ];
+  // Auto runs on one provider too, but is only worth choosing with two; a pair needs two.
+  const offered = (m: ProviderMode) => (m === 'auto' || m === 'both' ? added.length > 1 : added.includes(m));
+  const available = (m: ProviderMode) => (m === 'auto' ? true : offered(m));
+  const providerOptions = $derived(
+    PROVIDER_CHOICES.filter((o) => offered(o.value) || o.value === form.provider).map((o) => (available(o.value) ? o : { ...o, label: `${o.label} (not added)`, description: undefined })),
+  );
   // Autopilot's own provider setting, when it overrides every project's.
   const override = $derived(app.state?.autopilot.provider ?? 'project');
   const OVERRIDE: Record<string, string> = { auto: 'Auto', claude: 'Claude', codex: 'Codex' };
@@ -344,9 +358,11 @@
         <div class="fields">
           <Field label="Autopilot provider" for="f-provider">
             <Select id="f-provider" label="Autopilot provider" bind:value={form.provider}
-              options={[{value: 'auto', label: 'Auto', description: 'Whichever account has more room'}, {value: 'claude', label: 'Claude'}, {value: 'codex', label: 'Codex (ChatGPT)'}, {value: 'both', label: 'Both', description: 'Implement, then review'}]}
+              options={providerOptions}
               onchange={() => { form.model = undefined; form.effort = undefined; pinModel = false; }} />
-            {#if form.provider === 'auto'}
+            {#if !available(form.provider)}
+              <p class="hint override"><Icon name="alert" size={13} />{form.provider === 'both' ? 'A pair needs two providers' : `${PROVIDER_NAMES[form.provider as Provider]} isn't added`}, so autopilot holds this project's cards. <a class="link" href="#/settings/account">Add a provider</a> or choose another one.</p>
+            {:else if form.provider === 'auto'}
               <p class="hint">Each card runs on the account with more room left under its own limits, and on the default provider when they're about even. A card's #model tag, or a pinned model, picks its provider instead.</p>
             {/if}
             {#if override !== 'project' && override !== form.provider}

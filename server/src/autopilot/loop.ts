@@ -1,7 +1,7 @@
 import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, PROVIDER_NAMES, PROVIDER_SHORT, type AutopilotEffort, type AutopilotProvider, type AutopilotStatus, type CardView, type Choice, type Effort, type Estimate, type Project, type Provider, type ProviderMode } from '../../../shared/types.ts';
 import type { Ctx, Launch, Outcome, TaskRow } from './task.ts';
 import { ACTIVE_STATES, TaskRunner, taskPrompt, taskProvider, fmtPct } from './task.ts';
-import { modelProvider, providerSettings, otherProvider, tagProvider } from '../providers.ts';
+import { added, isProvider, metaKey, modelProvider, notAdded, providerSettings, otherProvider, tagProvider } from '../providers.ts';
 import { IdeaKeeper, IDEA_LANE } from './ideas.ts';
 import { inActiveHours, nextActiveStart } from './hours.ts';
 import { nextPlanDay, planDayName, weekCapToday } from '../../../shared/limits.ts';
@@ -40,13 +40,14 @@ const USAGE_FRESH_MS = 5 * 60_000;
 /**
  * Why autopilot may not start something now, and until when. 'fit': the card needs more than is left of the
  * window budget (a smaller card may still fit); 'cap': the weekly cap; 'day': today's share of it; 'down':
- * the provider is unavailable; 'limit': a usage limit was hit; 'budget': the window budget is used up.
+ * the provider is unavailable; 'limit': a usage limit was hit; 'budget': the window budget is used up; 'off':
+ * the provider isn't added in Settings.
  */
 export interface Gate {
   reason: string;
   until: number;
-  kind: 'fit' | 'cap' | 'day' | 'down' | 'limit' | 'budget';
-  /** Lifts only when the user changes the limits; `until` is just when to look again. */
+  kind: 'fit' | 'cap' | 'day' | 'down' | 'limit' | 'budget' | 'off';
+  /** Lifts only when the user changes the settings; `until` is just when to look again. */
   manual?: boolean;
 }
 
@@ -76,6 +77,7 @@ const HELD: Record<Gate['kind'], string> = {
   down: 'is unavailable',
   limit: 'hit its usage limit',
   budget: 'has used its window budget',
+  off: "isn't added",
 };
 /** Accounts whose room left differs by less than this are about even, and Auto takes the default provider. */
 const EVEN_ROOM = 0.1;
@@ -139,7 +141,8 @@ export class Autopilot {
     const saved = ctx.db.getMeta<AutopilotEffort>('autopilotEffort', 'auto');
     const effort = AUTOPILOT_EFFORTS.includes(saved) ? saved : 'auto';
     const chosen = ctx.db.getMeta<AutopilotProvider>('autopilotProvider', 'project');
-    const provider = AUTOPILOT_PROVIDERS.includes(chosen) ? chosen : 'project';
+    // A provider since taken away (or never added) runs nothing: each project's own choice applies instead.
+    const provider = AUTOPILOT_PROVIDERS.includes(chosen) && !(isProvider(chosen) && !added(ctx.settings(), chosen)) ? chosen : 'project';
     this.status = { enabled, mode, reason: enabled ? 'starting' : this.paused ? 'paused' : 'stopped', nextWakeAt: null, current: null, effort, provider };
     this.tasks.onStep = (t, step) => {
       this.set({
@@ -164,10 +167,10 @@ export class Autopilot {
   start() {
     this.pauseAfter = false;
     this.setPaused(false);
-    // Starting again is a good moment to see whether Claude is back.
-    for (const provider of ['claude', 'codex'] as const) {
+    // Starting again is a good moment to see whether a provider that was down is back.
+    for (const provider of this.c.settings().providers) {
       const down = this.down(provider);
-      if (down) this.c.db.setMeta(provider === 'claude' ? 'providerDown' : 'providerDown:codex', { ...down, nextCheckAt: Date.now() });
+      if (down) this.c.db.setMeta(metaKey('providerDown', provider), { ...down, nextCheckAt: Date.now() });
     }
     this.c.db.setMeta('autopilotEnabled', true);
     this.set({ enabled: true, mode: this.busy ? 'working' : 'idle', reason: this.busy ? this.status.reason : 'starting' });
@@ -264,11 +267,17 @@ export class Autopilot {
     return mode === 'auto' ? this.autoAccounts() : [mode];
   }
 
-  /** The accounts Auto may use: both, unless Codex isn't set up (not installed, not logged in, or no API key for API billing). */
+  /**
+   * The accounts Auto may use: the providers you added, less any that aren't set up (not installed, not logged
+   * in, or no API key for API billing), unless that would leave none.
+   */
   private autoAccounts(): Provider[] {
-    const source = this.c.runner.usageFor('codex').state().source;
-    const codexMissing = !!this.c.runner.providerErrors.codex && (source === 'none' || source === 'api');
-    return codexMissing ? ['claude'] : ['claude', 'codex'];
+    const providers = this.c.settings().providers;
+    const ready = providers.filter((p) => {
+      const source = this.c.runner.usageFor(p).state().source;
+      return !(this.c.runner.providerErrors[p] && (source === 'none' || source === 'api'));
+    });
+    return ready.length ? ready : providers;
   }
 
   hold(projectId: number) {
@@ -641,8 +650,10 @@ export class Autopilot {
       return { provider, plan, gate: this.gateFor(mode, provider, plan) };
     }
     const s = this.c.settings();
-    const tagged = tagProvider(s, card.body.trim() ? `${card.title}\n\n${card.body}` : card.title);
-    const pinned = !tagged && p.model ? modelProvider(s, p.model) : null;
+    // A tag or pin naming a provider you didn't add has no say: Auto picks among the ones you did.
+    const known = (v: Provider | null) => (v && added(s, v) ? v : null);
+    const tagged = known(tagProvider(s, card.body.trim() ? `${card.title}\n\n${card.body}` : card.title));
+    const pinned = !tagged && p.model ? known(modelProvider(s, p.model)) : null;
     const named = tagged ?? pinned;
     const options: Decision[] = (named ? [named] : this.autoAccounts()).map((provider) => {
       const plan = this.plan(p, file, card, provider, mode);
@@ -662,15 +673,21 @@ export class Autopilot {
     } else if (open.length === 1) {
       pick = open[0];
       const held = options.find((o) => o.gate);
-      why = held ? `${name(pick)}: ${name(held)} ${HELD[held.gate!.kind]}` : options.length === 1 ? `${name(pick)}: Codex isn't set up` : name(pick);
+      const unset = s.providers.find((a) => !options.some((o) => o.provider === a));
+      why = held
+        ? `${name(pick)}: ${name(held)} ${HELD[held.gate!.kind]}`
+        : unset ? `${name(pick)}: ${PROVIDER_SHORT[unset]} isn't set up` : `${name(pick)}: the only provider added`;
     } else {
-      const [a, b] = open.map((o) => ({ o, room: this.room(o.provider, o.plan.need) }));
-      const even = Math.abs(a.room - b.room) < EVEN_ROOM;
-      const best = even ? (a.o.provider === s.defaultProvider ? a : b) : a.room >= b.room ? a : b;
-      const rest = best === a ? b : a;
+      // The most room left wins, or the default provider when it is about even with that.
+      const ranked = open.map((o) => ({ o, room: this.room(o.provider, o.plan.need) })).sort((a, b) => b.room - a.room);
+      const top = ranked[0];
+      const fallback = ranked.find((r) => r.o.provider === s.defaultProvider && top.room - r.room < EVEN_ROOM);
+      const best = fallback ?? top;
+      const even = ranked.find((r) => r !== best && Math.abs(best.room - r.room) < EVEN_ROOM);
+      const rest = even ?? ranked.find((r) => r !== best)!;
       const left = (r: number) => `${Math.round(Math.max(0, r) * 100)}%`;
       pick = best.o;
-      why = even
+      why = fallback && even
         ? `${name(pick)}: the default provider, with about as much room left as ${name(rest.o)}`
         : `${name(pick)}: more room left (${left(best.room)} of its limits, ${name(rest.o)} ${left(rest.room)})`;
     }
@@ -730,6 +747,8 @@ export class Autopilot {
     let st = usage.state();
     const now = Date.now();
     const soon = (t: number | null) => t ?? now + s.probeIntervalMin * 60_000;
+    // Adding the provider in Settings wakes autopilot, so this only waits for that.
+    if (!added(s, provider)) return { kind: 'off', reason: notAdded(provider), until: now + 3600_000, manual: true };
 
     if (st.weeklyCapHit && s.resumeOnWeeklyReset && (st.week.usedPct ?? 0) < s.weeklyCapPct) {
       usage.setWeeklyCapHit(false);
@@ -768,7 +787,7 @@ export class Autopilot {
       this.awaitingReset.add(provider);
       return { kind: 'limit', reason: `${provider} usage limit hit, resets ${fmtWhen(st.rateLimitedUntil)}`, until: st.rateLimitedUntil };
     }
-    const limitKey = provider === 'claude' ? 'limitHitUnknown' : 'limitHitUnknown:codex';
+    const limitKey = metaKey('limitHitUnknown', provider);
     const hitAt = this.c.db.getMeta<number | null>(limitKey, null);
     if (hitAt) {
       // Claude didn't say when the limit resets. A 5-hour window ends at most 5 hours after the hit, so check then
@@ -800,6 +819,7 @@ export class Autopilot {
    * False when it can't be read (no Claude login on this machine, or API billing).
    */
   async syncUsage(provider: Provider = 'claude'): Promise<boolean> {
+    if (!added(this.c.settings(), provider)) return false;
     if (provider === 'codex') {
       const usage = this.c.runner.usageFor(provider);
       const before = usage.state();
@@ -845,7 +865,7 @@ export class Autopilot {
   }
 
   private down(provider: Provider = 'claude'): ProviderDown | null {
-    return this.c.db.getMeta<ProviderDown | null>(provider === 'claude' ? 'providerDown' : 'providerDown:codex', null);
+    return this.c.db.getMeta<ProviderDown | null>(metaKey('providerDown', provider), null);
   }
 
   /** Remember that Claude is unreachable and when to check again, backing off each time it still is. */
@@ -855,7 +875,7 @@ export class Autopilot {
     const wait = Math.min(OUTAGE_FIRST_CHECK_MS * 2 ** checks, this.c.settings().probeIntervalMin * 60_000);
     const now = Date.now();
     const text = (error ?? 'no response').replace(/\s+/g, ' ').trim();
-    this.c.db.setMeta(provider === 'claude' ? 'providerDown' : 'providerDown:codex', { since: prev?.since ?? now, error: text, checks, nextCheckAt: now + wait });
+    this.c.db.setMeta(metaKey('providerDown', provider), { since: prev?.since ?? now, error: text, checks, nextCheckAt: now + wait });
     if (!prev) this.c.notifier.send('errors', `${provider} is unavailable`, `Autopilot pauses without blocking cards and checks again every few minutes. ${text}`);
   }
 
@@ -916,7 +936,7 @@ export class Autopilot {
       provider = waiting ? taskProvider(waiting) : provider;
       if (outcome === 'unavailable') this.markDown(waiting ? this.tasks.unavailableError : this.ideas.unavailableError, provider);
       if (outcome === 'rate-limited') {
-        if (!this.c.runner.usageFor(provider).state().rateLimitedUntil) this.c.db.setMeta(provider === 'claude' ? 'limitHitUnknown' : 'limitHitUnknown:codex', Date.now());
+        if (!this.c.runner.usageFor(provider).state().rateLimitedUntil) this.c.db.setMeta(metaKey('limitHitUnknown', provider), Date.now());
         if (waiting) this.c.notifier.send('limits', 'Usage limit hit', 'Autopilot will continue this task after the limit resets.');
       }
       // The task waits (pause, limit, outage, budget): its edits go on the branch and the user's checkout is theirs again.

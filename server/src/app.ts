@@ -19,7 +19,7 @@ import { Estimator, features } from './usage/estimator.ts';
 import { Calibrator } from './usage/calibrate.ts';
 import { forecast } from './usage/forecast.ts';
 
-import { providerChoice } from './providers.ts';
+import { ADAPTERS, added, installed, isProvider, metaKey, notAdded, providerChoice } from './providers.ts';
 import { Runner, toSummary } from './runner.ts';
 import { Hub } from './hub.ts';
 import { Notifier } from './notify.ts';
@@ -52,7 +52,7 @@ import type {
   Rung,
   Settings,
 } from '../../shared/types.ts';
-import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, CODEX_EFFORTS, EFFORTS } from '../../shared/types.ts';
+import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, CODEX_EFFORTS, EFFORTS, PROVIDERS, PROVIDER_SHORT } from '../../shared/types.ts';
 import { planDays } from '../../shared/limits.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -60,8 +60,10 @@ const USAGE_POLL_MS = 5 * 60_000;
 const FORECAST_TTL_MS = 20_000;
 
 
-export function createApp(opts: { db?: Db } = {}) {
+/** `installed`: which provider CLIs are on this computer, to settle which providers a first start adds (see Db.settleProviders). */
+export function createApp(opts: { db?: Db; installed?: (p: Provider) => boolean } = {}) {
   const db = opts.db ?? new Db();
+  if (opts.installed) db.settleProviders(opts.installed);
   const hub = new Hub();
   const auth = new Auth(db);
   const guard = new PathGuard(db.listProjects(), [dataDir()]);
@@ -121,7 +123,7 @@ export function createApp(opts: { db?: Db } = {}) {
   });
 
   async function syncUsage(): Promise<boolean> {
-    const results = await Promise.allSettled([autopilot.syncUsage(), autopilot.syncUsage('codex')]);
+    const results = await Promise.allSettled(settings().providers.map((p) => autopilot.syncUsage(p)));
     pushState();
     return results.some((r) => r.status === 'fulfilled' && r.value);
   }
@@ -174,7 +176,8 @@ export function createApp(opts: { db?: Db } = {}) {
       usage: usage.state(),
       providerUsage: { claude: usage.state(), codex: runner.usageFor('codex').state() },
       forecast: forecasts(),
-      providerErrors: { ...runner.providerErrors },
+      // Only the providers you added can be missing something.
+      providerErrors: Object.fromEntries(PROVIDERS.map((p) => [p, added(settings(), p) ? runner.providerErrors[p] : null])) as AppState['providerErrors'],
       autopilot: autopilot.status,
       projects: db.listProjects(),
       lastEvent: lastEvent(),
@@ -282,10 +285,10 @@ export function createApp(opts: { db?: Db } = {}) {
     // Same rule as the PIN: a LAN device can't swap which account gets billed.
     if (!trusted(c)) return c.json({ error: 'Set the API key from this computer or your tailnet.' }, 403);
     const { key, provider = 'claude' } = await c.req.json<{ key: string | null; provider?: Provider }>();
-    if (provider !== 'claude' && provider !== 'codex') return c.json({ error: 'provider must be claude or codex' }, 400);
+    if (!isProvider(provider)) return c.json({ error: `provider must be one of ${PROVIDERS.join(', ')}` }, 400);
     const k = key?.trim();
-    if (provider === 'claude' && k && !/^sk-ant-[\w-]{10,}$/.test(k)) return c.json({ error: 'That doesn\'t look like an Anthropic API key (sk-ant-…).' }, 400);
-    if (provider === 'codex' && k && (!/^sk-[\w-]{20,}$/.test(k) || k.startsWith('sk-ant-'))) return c.json({ error: 'That doesn\'t look like an OpenAI API key (sk-…).' }, 400);
+    const { keyVendor, keyLooksRight } = ADAPTERS[provider];
+    if (k && !keyLooksRight(k)) return c.json({ error: `That doesn't look like an ${keyVendor} API key (${provider === 'claude' ? 'sk-ant-' : 'sk-'}…).` }, 400);
     setApiKey(db, key, provider);
     pushState();
     return c.json({ apiKeyHint: apiKeyHint(db, provider) });
@@ -319,6 +322,8 @@ export function createApp(opts: { db?: Db } = {}) {
       port: publicPort(c),
       trusted: trusted(c),
       defaultTools: DEFAULT_CLAUDE_TOOLS,
+      // The CLIs on this computer, so Settings can say which providers are ready to add.
+      installed: PROVIDERS.filter(installed),
     });
   });
 
@@ -348,7 +353,15 @@ export function createApp(opts: { db?: Db } = {}) {
       usage.clearRateLimited();
       db.setMeta('limitHitUnknown', null);
     }
-    if (next.codexBilling !== prev.codexBilling) {
+    // A provider you take away stops being checked and leaves nothing behind that waits on it; one you add is checked now.
+    for (const p of PROVIDERS.filter((p) => added(prev, p) && !added(next, p))) {
+      runner.providerErrors[p] = null;
+      db.setMeta(metaKey('providerDown', p), null);
+      if (autopilot.status.provider === p) autopilot.setProvider('project');
+    }
+    const fresh = PROVIDERS.filter((p) => !added(prev, p) && added(next, p));
+    if (fresh.length) void Promise.allSettled(fresh.map((p) => autopilot.syncUsage(p))).then(pushState);
+    if (next.codexBilling !== prev.codexBilling && added(next, 'codex')) {
       runner.usageFor('codex').clearRateLimited();
       db.setMeta('limitHitUnknown:codex', null);
       db.setMeta('providerDown:codex', null);
@@ -370,6 +383,8 @@ export function createApp(opts: { db?: Db } = {}) {
   });
   app.post('/api/usage/refresh', async (c) => {
     const b = await c.req.json<{ provider?: Provider }>().catch(() => ({} as { provider?: Provider }));
+    if (b.provider !== undefined && !isProvider(b.provider)) return c.json({ error: `unknown provider: ${b.provider}` }, 400);
+    if (!added(settings(), b.provider ?? 'claude')) return c.json({ error: notAdded(b.provider ?? 'claude') }, 400);
     if (b.provider === 'codex') {
       const ok = await runner.syncCodexUsage();
       pushState();
@@ -413,7 +428,8 @@ export function createApp(opts: { db?: Db } = {}) {
   // prompt mode
   app.post('/api/estimate', async (c) => {
     const b = await c.req.json<{ prompt: string; projectId?: number | null; dial: number; manual?: ManualOverride; provider?: Provider }>();
-    if (b.provider !== undefined && !['claude', 'codex'].includes(b.provider)) return c.json({ error: 'Choose Claude or Codex' }, 400);
+    const unknown = providerProblem(b.provider, settings());
+    if (unknown) return c.json({ error: unknown }, 400);
     const project = b.projectId ? db.getProject(b.projectId) : undefined;
     const choice = providerChoice(settings(), b.provider ?? settings().defaultProvider, clamp(b.dial, 0, 1), b.prompt ?? '', b.manual);
     const estimate = estimator.estimate(features(b.prompt ?? '', choice, 'prompt', project?.id ?? null), choice.model, choice.provider);
@@ -422,7 +438,8 @@ export function createApp(opts: { db?: Db } = {}) {
 
   app.post('/api/prompt', async (c) => {
     const b = await c.req.json<{ prompt: string; projectId?: number | null; dial: number; manual?: ManualOverride; resumeRunId?: number; provider?: Provider }>();
-    if (b.provider !== undefined && !['claude', 'codex'].includes(b.provider)) return c.json({ error: 'Choose Claude or Codex' }, 400);
+    const unknown = providerProblem(b.provider, settings());
+    if (unknown) return c.json({ error: unknown }, 400);
     if (!b.prompt?.trim()) return c.json({ error: 'empty prompt' }, 400);
     const project = b.projectId ? db.getProject(b.projectId) : undefined;
     if (project && autopilot.status.current?.projectId === project.id && autopilot.status.mode === 'working') {
@@ -706,6 +723,7 @@ export function createApp(opts: { db?: Db } = {}) {
   app.post('/api/autopilot/provider', async (c) => {
     const { provider } = await c.req.json<{ provider: AutopilotProvider }>();
     if (!AUTOPILOT_PROVIDERS.includes(provider)) return c.json({ error: `unknown provider: ${provider}` }, 400);
+    if (isProvider(provider) && !added(settings(), provider)) return c.json({ error: notAdded(provider) }, 400);
     autopilot.setProvider(provider);
     return c.json(autopilot.status);
   });
@@ -872,9 +890,9 @@ const boolField = (v: unknown, fallback: boolean): boolean => (v === undefined |
 function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {
   const raw = { ...DEFAULT_PROJECT, ...pick(input) } as Record<string, unknown>;
   const provider = textField(raw.provider, 'provider');
-  if (!['claude', 'codex', 'auto', 'both'].includes(provider)) throw new BadRequest('Choose Claude, Codex, Auto or both');
+  if (![...PROVIDERS, 'auto', 'both'].includes(provider)) throw new BadRequest('Choose Claude, Codex, Auto or both');
   const leadProvider = textField(raw.leadProvider, 'leadProvider');
-  if (!['claude', 'codex'].includes(leadProvider)) throw new BadRequest('Choose a lead provider');
+  if (!isProvider(leadProvider)) throw new BadRequest('Choose a lead provider');
   const effort = textField(raw.effort, 'effort');
   if (effort && !EFFORTS.includes(effort as Effort)) throw new BadRequest(`effort must be one of ${EFFORTS.join(', ')}`);
   if (raw.allowedTools !== undefined && raw.allowedTools !== null && !Array.isArray(raw.allowedTools)) throw new BadRequest('allowedTools must be a list');
@@ -985,7 +1003,16 @@ function parseSettings(body: unknown, prev: Settings): Settings {
   if (has(b, 'lookahead')) next.lookahead = clamp(Math.round(number(b.lookahead, 'lookahead')), 0, 3);
   for (const k of ['perProviderLimits', 'resumeOnWeeklyReset', 'startOnBoot', 'pacing', 'calibrate', 'escalate'] as const) if (has(b, k)) next[k] = boolField(b[k], prev[k]);
 
-  if (has(b, 'defaultProvider')) next.defaultProvider = oneOf(b.defaultProvider, 'defaultProvider', ['claude', 'codex']);
+  if (has(b, 'providers')) {
+    if (!Array.isArray(b.providers) || !b.providers.length || !b.providers.every(isProvider)) throw new BadRequest(`providers must list at least one of ${PROVIDERS.join(', ')}`);
+    next.providers = [...new Set(b.providers as Provider[])];
+  }
+  if (has(b, 'defaultProvider')) next.defaultProvider = oneOf(b.defaultProvider, 'defaultProvider', PROVIDERS);
+  // The default is always one you added: taking it away hands the default to the first one left.
+  if (!next.providers.includes(next.defaultProvider)) {
+    if (has(b, 'defaultProvider') && has(b, 'providers')) throw new BadRequest('defaultProvider must be one of providers');
+    next.defaultProvider = next.providers[0];
+  }
   if (has(b, 'billing')) next.billing = oneOf(b.billing, 'billing', ['subscription', 'api']);
   if (has(b, 'codexBilling')) next.codexBilling = oneOf(b.codexBilling, 'codexBilling', ['subscription', 'api']);
   if (has(b, 'economyNote')) next.economyNote = string(b.economyNote, 'economyNote', 2000);
@@ -1112,4 +1139,11 @@ function num(v: unknown): number | null {
 function relativeToCwd(p: string) {
   const rel = p.startsWith(process.cwd()) ? p.slice(process.cwd().length + 1) : p;
   return rel || '.';
+}
+
+/** Why a prompt can't run on `provider`, or null: it must be one Clauto knows, and one you added. */
+function providerProblem(provider: unknown, s: Settings): string | null {
+  if (provider === undefined) return null;
+  if (!isProvider(provider)) return `Choose one of ${PROVIDERS.map((p) => PROVIDER_SHORT[p]).join(', ')}`;
+  return added(s, provider) ? null : notAdded(provider);
 }

@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { PROVIDERS, PROVIDER_NAMES, PROVIDER_SHORT, type AppState, type Provider } from '../../../../shared/types.ts';
+  import { PROVIDER_NAMES, PROVIDER_SHORT, type AppState, type Provider } from '../../../../shared/types.ts';
   import Gauge from '../../ui/Gauge.svelte';
   import Meter from '../../ui/Meter.svelte';
   import StatusDot from '../../ui/StatusDot.svelte';
   import Icon from '../Icon.svelte';
-  import { app } from '../../lib/store.svelte.ts';
+  import { app, providers } from '../../lib/store.svelte.ts';
   import { tooltip } from '../../lib/tooltip.ts';
   import { ago, clockTime, countdownShort, pct } from '../../lib/format.ts';
   import { averageGauges, gauges, isOver, type GaugeView } from '../../shell/status.svelte.ts';
@@ -15,7 +15,7 @@
   let { s }: { s: AppState } = $props();
 
   const avg = $derived(averageGauges());
-  const rows = $derived(PROVIDERS.map((p) => ({ p, g: gauges(p)!, usage: s.providerUsage[p], fc: s.forecast?.[p], error: s.providerErrors[p] })));
+  const rows = $derived(providers().map((p) => ({ p, g: gauges(p)!, usage: s.providerUsage[p], fc: s.forecast?.[p], error: s.providerErrors[p] })));
   const weekday = (t: number) => `${new Date(t).toLocaleDateString([], { weekday: 'short' })} ${clockTime(t)}`;
 
   /** What the source of a reading is, in a word or two, and how much to trust it. */

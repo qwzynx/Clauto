@@ -64,7 +64,7 @@ test('Codex on API billing counts its spend against the budgets and never reads 
   delete process.env.OPENAI_API_KEY;
   delete process.env.CODEX_API_KEY;
   const db = new Db(join(dir, 'codex-api.db'));
-  db.saveSettings({ ...DEFAULT_SETTINGS, codexBilling: 'api', codexApiWindowUsd: 2, codexApiWeekUsd: 10 });
+  db.saveSettings({ ...DEFAULT_SETTINGS, providers: ['claude', 'codex'], codexBilling: 'api', codexApiWindowUsd: 2, codexApiWeekUsd: 10 });
   const hub = { send() {} } as unknown as Hub;
   const claude = new UsageTracker(db);
   const runner = new Runner(db, hub, claude, new Estimator(db, claude));

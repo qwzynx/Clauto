@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Providers
+- **Add the providers you use.** *Settings → Providers & billing* lists the providers you added, each with a *Remove* button, and offers the rest under *Add a provider*. Clauto only checks, shows and runs added providers, so a missing Codex (or Claude) no longer reports errors. With one added, the default provider, Auto, account tabs and provider pickers step aside. Existing setups keep the providers they used; a first start adds the CLI it finds. Removing one keeps its settings and key for later. A project still set to a removed provider waits and says why. See `docs/providers.md` for how future providers (Kimi, local models) would plug in.
 - **Auto provider.** A project can run on **Auto**: each card goes to whichever account, Claude or Codex, has more room left under its own limits, and to the default provider when they're about even. A held-back account is passed over, a card's `#model` tag or the project's pinned model picks its provider, and the card's note says why.
 - **Runs on.** The Autopilot panel (and the status popover and command palette) can run every project on Auto, Claude or Codex at once, or leave each project to its own setting.
 - **Limits per provider.** *Settings → Autopilot limits* can give Claude and Codex their own window budget, weekly cap and daily plan, or keep the same for both.

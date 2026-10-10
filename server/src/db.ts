@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { Project, ProjectConfig, Settings } from '../../shared/types.ts';
+import { PROVIDERS, type Project, type ProjectConfig, type Provider, type Settings } from '../../shared/types.ts';
 import { evenWeek, planDays } from '../../shared/limits.ts';
 import { codexLadderOf } from './providers.ts';
 
@@ -100,6 +100,7 @@ const MIGRATIONS: string[] = [
 ];
 
 export const DEFAULT_SETTINGS: Settings = {
+  providers: ['claude'],
   defaultProvider: 'claude',
   billing: 'subscription',
   apiWindowUsd: 5,
@@ -251,7 +252,32 @@ export class Db {
     };
     // The days add up to the weekly cap. Days saved as shares of the cap (adding up to 100) keep their proportions.
     for (const l of [out, out.codexLimits]) l.weeklyDays = planDays(Array.isArray(l.weeklyDays) ? l.weeklyDays : [], l.weeklyCapPct);
+    const providers = Array.isArray(stored.providers) ? PROVIDERS.filter((p) => stored.providers!.includes(p)) : [];
+    out.providers = providers.length ? providers : DEFAULT_SETTINGS.providers;
+    if (!out.providers.includes(out.defaultProvider)) out.defaultProvider = out.providers[0];
     return out;
+  }
+
+  /**
+   * Settings saved before providers were added one by one keep the ones in use: Claude, and Codex if it ever
+   * ran, reported usage, holds a key or is a project's provider. A first start adds the first CLI `installed`
+   * finds (Claude before Codex), and you add the rest. Runs once; afterwards the saved list is yours.
+   */
+  settleProviders(installed: (p: Provider) => boolean) {
+    const stored = this.getMeta<(Partial<Settings> & Record<string, unknown>) | null>('settings', null);
+    if (Array.isArray(stored?.providers)) return;
+    let providers: Provider[];
+    if (stored) {
+      const used = (p: Provider) =>
+        p === 'claude' ||
+        stored.defaultProvider === p ||
+        !!this.sql.prepare('SELECT 1 FROM runs WHERE provider = ? LIMIT 1').get(p) ||
+        this.getMeta(`usage:${p}`, null) !== null ||
+        this.getMeta(`${p}ApiKey`, null) !== null ||
+        this.listProjects().some((pr) => pr.provider === p || pr.provider === 'both');
+      providers = PROVIDERS.filter(used);
+    } else providers = PROVIDERS.filter(installed).slice(0, 1);
+    this.saveSettings({ ...this.getSettings(), providers: providers.length ? providers : DEFAULT_SETTINGS.providers });
   }
 
   saveSettings(s: Settings) {

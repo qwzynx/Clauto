@@ -30,8 +30,8 @@
   //    Clauto can't tell a missing CLI from one it hasn't asked yet, so it never says "broken", only "look here".
   const NAMES: Record<Provider, string> = { claude: 'Claude Code', codex: 'Codex' };
   const answered = (p: Provider) => s.providerUsage[p].source === 'server' || (s.providerUsage[p].source === 'api' && !s.providerErrors[p]);
-  const connected = $derived((['claude', 'codex'] as Provider[]).filter(answered));
-  const providerNote = $derived(s.providerErrors.claude || s.providerErrors.codex || '');
+  const connected = $derived(s.settings.providers.filter(answered));
+  const providerNote = $derived(s.settings.providers.map((p) => s.providerErrors[p]).find(Boolean) ?? '');
 
   // 3. A board with every standard lane. The summary lists the lanes a board has; an error means it can't be read at all.
   const missing = (b: BoardSummary) => LANES.filter((l) => !Object.keys(b.counts).some((k) => k.toLowerCase() === l.toLowerCase()));
@@ -59,10 +59,10 @@
     {
       id: 'cli',
       state: connected.length ? 'done' : 'check',
-      title: 'Claude Code or Codex is connected',
+      title: s.settings.providers.length > 1 ? 'Your AI providers are connected' : `${NAMES[s.settings.providers[0]]} is connected`,
       sub: connected.length
         ? `Reading your usage from ${connected.map((p) => NAMES[p]).join(' and ')}.`
-        : providerNote || 'Clauto has not read your usage yet. Check that claude (or codex) is installed and signed in.',
+        : providerNote || `Clauto has not read your usage yet. Check that ${s.settings.providers.map((p) => NAMES[p]).join(' or ')} is installed and signed in, or add another provider.`,
       action: connected.length ? undefined : { label: 'Check setup', href: '#/settings/account' },
     },
     {

@@ -1,18 +1,41 @@
 // Types shared by the server and the web UI.
 
 export type PresetId = 'low' | 'balanced' | 'max';
-export type Provider = 'claude' | 'codex';
-export const PROVIDERS: Provider[] = ['claude', 'codex'];
-/** How a project's cards run: on one provider, on whichever has more room for each card ('auto'), or implemented by one and reviewed by the other ('both'). */
-export type ProviderMode = Provider | 'auto' | 'both';
-export const PROVIDER_NAMES: Record<Provider, string> = { claude: 'Claude', codex: 'Codex (ChatGPT)' };
-/** The name without the account in brackets, for tight places. */
-export const PROVIDER_SHORT: Record<Provider, string> = { claude: 'Claude', codex: 'Codex' };
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 /** Codex's reasoning efforts; its CLI takes no "max". */
 export const CODEX_EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh'];
-export const providerEfforts = (p: Provider): Effort[] => (p === 'codex' ? CODEX_EFFORTS : EFFORTS);
+
+/**
+ * Every provider Clauto knows how to run. Knowing one doesn't mean using it: only the ones added in
+ * Settings (Settings.providers) are checked, shown or run. A new provider is an entry here and an
+ * adapter on the server (see server/src/providers.ts and docs/providers.md).
+ */
+export type Provider = 'claude' | 'codex';
+export interface ProviderInfo {
+  /** With the account in brackets, e.g. "Codex (ChatGPT)". */
+  name: string;
+  /** The name alone, for tight places. */
+  short: string;
+  /** A letter or two, for the tightest (the phone's status pill). */
+  abbr: string;
+  /** What it does, where it is added. */
+  blurb: string;
+  /** The reasoning efforts its CLI takes, lowest first. */
+  efforts: Effort[];
+  /** What its short usage window is called. */
+  windowName: string;
+}
+export const PROVIDER_INFO: Record<Provider, ProviderInfo> = {
+  claude: { name: 'Claude', short: 'Claude', abbr: 'C', blurb: 'Claude Code, on your Claude plan or an Anthropic API key.', efforts: EFFORTS, windowName: '5-hour window' },
+  codex: { name: 'Codex (ChatGPT)', short: 'Codex', abbr: 'CX', blurb: 'The Codex CLI, on your ChatGPT plan or an OpenAI API key.', efforts: CODEX_EFFORTS, windowName: 'Usage window' },
+};
+export const PROVIDERS = Object.keys(PROVIDER_INFO) as Provider[];
+export const PROVIDER_NAMES = Object.fromEntries(PROVIDERS.map((p) => [p, PROVIDER_INFO[p].name])) as Record<Provider, string>;
+export const PROVIDER_SHORT = Object.fromEntries(PROVIDERS.map((p) => [p, PROVIDER_INFO[p].short])) as Record<Provider, string>;
+export const providerEfforts = (p: Provider): Effort[] => PROVIDER_INFO[p].efforts;
+/** How a project's cards run: on one provider, on whichever has more room for each card ('auto'), or implemented by one and reviewed by the other ('both'). */
+export type ProviderMode = Provider | 'auto' | 'both';
 
 export const LANES = ['Icebox', 'Backlog', 'This week', 'Doing', 'Blocked', 'Testing', 'Done'] as const;
 export type LaneName = (typeof LANES)[number];
@@ -100,7 +123,12 @@ export interface Limits {
  * when Codex has codexLimits (see limitsFor).
  */
 export interface Settings extends Limits {
-  /** The provider new prompts use, and the one autopilot prefers on Auto when both accounts have about the same room. */
+  /**
+   * The providers you added, in the order you added them; never empty. Nothing else is checked, shown or
+   * run, so a provider you don't use never reports itself as missing.
+   */
+  providers: Provider[];
+  /** One of `providers`: the provider new prompts use, and the one autopilot prefers on Auto when both accounts have about the same room. */
   defaultProvider: Provider;
   /** 'subscription' runs on the logged-in Claude plan; 'api' bills an Anthropic API key per token. */
   billing: Billing;

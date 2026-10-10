@@ -80,7 +80,13 @@ function fixture(cardsInThisWeek: string[], opts: { boardInRepo?: boolean | stri
   return f;
 }
 
+/** Adds Codex as a provider, as Settings → Providers & billing does: nothing reads or runs it before. */
+function addCodex(f: ReturnType<typeof fixture>) {
+  f.db.saveSettings({ ...f.db.getSettings(), providers: ['claude', 'codex'] });
+}
+
 function addProject(f: ReturnType<typeof fixture>, extra: Partial<Project> = {}): Project {
+  if (extra.provider && extra.provider !== 'claude') addCodex(f);
   return f.db.createProject({
     provider: 'claude',
     leadProvider: 'claude',
@@ -228,6 +234,7 @@ test('paired autopilot waits for both accounts and blocks a failed review', asyn
 test('Codex prompt API preserves follow-up sessions and filters provider histories', async () => {
   const f = fixture([]);
   const p = addProject(f);
+  addCodex(f);
   const request = { prompt: 'Hello', dial: 0.5, provider: 'codex', projectId: p.id };
   assert.equal((await apiPost(f, '/prompt', { ...request, provider: 'unknown' })).status, 400);
   const sent = await apiPost(f, '/prompt', request);

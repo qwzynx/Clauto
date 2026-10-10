@@ -450,6 +450,8 @@ Projects are an **ordered list**, and autopilot goes through them by priority (d
 
 ## 🔀 Claude, Codex, or both
 
+Add the providers you use in **Settings → Providers & billing**. Clauto only checks, shows and runs the ones you add, so a CLI you don't have never shows up as an error. A first start adds the CLI it finds; **Auto** and **Both** appear once two are added. [docs/providers.md](docs/providers.md) describes how a new provider, such as Kimi or a local model, would fit in.
+
 Choose **Claude** or **Codex (ChatGPT)** in the prompt composer. Each project's **Model & effort → Autopilot provider** selects one of:
 
 | Mode | What happens |
@@ -468,7 +470,7 @@ flowchart TD
   A["Card is next"] --> T{"Tag or<br/>pinned model?"}
   T -- "Claude model" --> C["Run on Claude"]
   T -- "on Codex's ladder" --> X["Run on Codex"]
-  T -- no --> S{"Codex set up?"}
+  T -- no --> S{"Codex added<br/>and set up?"}
   S -- no --> C
   S -- yes --> H{"Which accounts are<br/>held back?"}
   H -- "both" --> W["⏳ Card waits"]

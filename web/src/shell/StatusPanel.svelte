@@ -6,20 +6,24 @@
   import StatusDot from '../ui/StatusDot.svelte';
   import AutopilotDial from '../components/AutopilotDial.svelte';
   import AutopilotProvider from '../components/AutopilotProvider.svelte';
-  import { app } from '../lib/store.svelte.ts';
+  import { app, providers } from '../lib/store.svelte.ts';
   import { autopilot, pending, refreshUsage } from '../lib/actions.ts';
   import { ago, clockTime, countdownShort } from '../lib/format.ts';
   import { tooltip } from '../lib/tooltip.ts';
   import { shell } from '../lib/commands.svelte.ts';
   import { autopilotView, gauges, isOver } from './status.svelte.ts';
-  import type { Provider } from '../../../shared/types.ts';
+  import { PROVIDER_SHORT, type Provider } from '../../../shared/types.ts';
 
   // The remote control: autopilot headline, reason and current task, Start / Pause / Stop now, effort, both gauges.
   // Shown in the status popover (≥768) and the status sheet (phone).
   let { onclose }: { onclose: () => void } = $props();
 
   const ap = $derived(autopilotView());
-  let provider = $state<Provider>('claude');
+  let provider = $state<Provider>(providers()[0]);
+  // Always one you added: taking the one on show away shows the first that's left.
+  $effect(() => {
+    if (!providers().includes(provider)) provider = providers()[0];
+  });
   const g = $derived(gauges(provider));
   const s = $derived(app.state);
   const offline = $derived(app.link !== 'live');
@@ -148,7 +152,11 @@
   {#if g}
     <section class="gauges" aria-label="Usage">
       <div class="g-head">
-        <Select label="Usage provider" size="sm" bind:value={provider} options={[{value: 'claude', label: 'Claude usage'}, {value: 'codex', label: 'Codex usage'}]} />
+        {#if providers().length > 1}
+          <Select label="Usage provider" size="sm" bind:value={provider} options={providers().map((p) => ({ value: p, label: `${PROVIDER_SHORT[p]} usage` }))} />
+        {:else}
+          <span class="t-label">{PROVIDER_SHORT[provider]} usage</span>
+        {/if}
         <span class="g-src">{source}</span>
         {#if !isApi}
           <button class="btn btn-ghost btn-icon btn-xs" type="button" onclick={() => refreshUsage(provider)} aria-label="Refresh usage" aria-busy={pending.usage} disabled={offline || pending.usage} use:tooltip={'Refresh usage'}>

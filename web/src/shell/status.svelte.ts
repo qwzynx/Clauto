@@ -1,9 +1,9 @@
 /** Derived "global status" shared by the top bar, the phone pill, the status panel, the tab bar and the window title. */
-import { app, ui } from '../lib/store.svelte.ts';
+import { app, providers, ui } from '../lib/store.svelte.ts';
 import { countdown, countdownShort, elapsed, pct } from '../lib/format.ts';
 import { limitsFor, weekCapToday } from '../../../shared/limits.ts';
 import type { Tone } from '../ui/StatusDot.svelte';
-import { PROVIDERS, PROVIDER_SHORT, type AutopilotMode, type Provider } from '../../../shared/types.ts';
+import { PROVIDER_INFO, PROVIDER_SHORT, type AutopilotMode, type Provider } from '../../../shared/types.ts';
 
 export interface AutopilotView {
   mode: AutopilotMode;
@@ -63,7 +63,7 @@ export function gauges(provider: Provider = 'claude'): { window: GaugeView; week
   const mk = (kind: 'window' | 'week'): GaugeView => {
     const w = usage[kind];
     const limit = kind === 'window' ? limits.windowBudgetPct : weekCapToday(limits, new Date(app.now), usage.week.resetsAt);
-    const label = kind === 'window' ? (provider === 'codex' ? 'Usage window' : '5-hour window') : 'This week';
+    const label = kind === 'window' ? PROVIDER_INFO[provider].windowName : 'This week';
     const what = kind === 'window' ? 'budget' : 'cap today';
     const reset = w.resetsAt ? ` · resets in ${countdownShort(w.resetsAt, app.now)}` : '';
     const extra = api && usage.spentUsd ? ` ($${usage.spentUsd[kind].toFixed(2)})` : '';
@@ -87,13 +87,13 @@ export interface AverageView {
 }
 
 /**
- * Every account's usage averaged, the windows and the weeks apart, with the limits averaged the same way.
+ * Every added account's usage averaged, the windows and the weeks apart, with the limits averaged the same way.
  * Accounts without a reading are left out, so it is never pulled down by one that reports nothing.
  * The quotas stay separate: this only says how much of all of them is spent, on the whole.
  */
 export function averageGauges(): AverageView | null {
   if (!app.state) return null;
-  const each = PROVIDERS.map((p) => ({ p, g: gauges(p)! }));
+  const each = providers().map((p) => ({ p, g: gauges(p)! }));
   const mk = (kind: 'window' | 'week'): GaugeView => {
     const known = each.filter((e) => e.g[kind].value !== null);
     const from = known.length ? known : each;

@@ -3,7 +3,7 @@ import type { ModelOption } from '../../../shared/types.ts';
 import { emptyTokens, RATE_LIMIT_RE, OUTAGE_RE } from './types.ts';
 import { spawnJsonLines } from './spawn.ts';
 
-const bin = () => process.env.CLAUTO_CLAUDE_BIN ?? 'claude';
+export const claudeBin = () => process.env.CLAUTO_CLAUDE_BIN ?? 'claude';
 
 export function parseClaudeRate(info: Record<string, any>): RateInfo {
   const w = info.unifiedWindows ?? {};
@@ -60,7 +60,7 @@ export async function runClaude(opts: RunOptions): Promise<RunResult> {
   if (opts.apiKey) env.ANTHROPIC_API_KEY = opts.apiKey;
 
   const out = await spawnJsonLines({
-    bin: bin(),
+    bin: claudeBin(),
     args,
     cwd: opts.cwd,
     env,

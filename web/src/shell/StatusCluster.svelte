@@ -3,30 +3,32 @@
   import Meter from '../ui/Meter.svelte';
   import Skeleton from '../ui/Skeleton.svelte';
   import StatusDot from '../ui/StatusDot.svelte';
-  import { app, ui } from '../lib/store.svelte.ts';
+  import { app, providers, ui } from '../lib/store.svelte.ts';
   import { ago, pct } from '../lib/format.ts';
   import { tooltip } from '../lib/tooltip.ts';
   import { autopilotView, gauges, isOver } from './status.svelte.ts';
+  import { PROVIDER_INFO, PROVIDER_SHORT } from '../../../shared/types.ts';
 
   // The always-visible status: autopilot pill + the two usage meters (≥768), or the compact phone pill.
   // Clicking it opens the status popover / sheet. `el` is the popover's anchor.
   let { compact = false, el = $bindable<HTMLButtonElement | undefined>(undefined) }: { compact?: boolean; el?: HTMLButtonElement } = $props();
 
   const ap = $derived(autopilotView());
-  const g = $derived(gauges());
-  const codex = $derived(gauges('codex'));
-  const accounts = $derived(g && codex ? [{ ...g.window, short: 'Claude' }, { ...codex.window, short: 'Codex' }] : []);
+  // Each added account's window, by name; `g` is the first one's, for the pill.
+  const each = $derived(app.state ? providers().map((p) => ({ name: PROVIDER_SHORT[p], abbr: PROVIDER_INFO[p].abbr, g: gauges(p)! })) : []);
+  const g = $derived(each[0]?.g ?? null);
+  const accounts = $derived(each.map((e) => ({ ...e.g.window, short: e.name })));
   const stale = $derived(app.link !== 'live');
   const linkText = $derived(app.link === 'reconnecting' ? 'Reconnecting…' : 'Offline');
 
   const aria = $derived(
     ap && g
-      ? `Autopilot ${ap.headline.toLowerCase()}${ap.time ? `, ${ap.time}` : ''}. Claude ${pct(g.window.value)}, Codex ${pct(codex?.window.value)}. Open status`
+      ? `Autopilot ${ap.headline.toLowerCase()}${ap.time ? `, ${ap.time}` : ''}. ${each.map((e) => `${e.name} ${pct(e.g.window.value)}`).join(', ')}. Open status`
       : 'Loading status',
   );
   const tip = $derived(
     g
-      ? `Claude: ${g.window.summary}. Codex: ${codex?.window.summary ?? 'unknown'}.${stale ? ` Updated ${ago(app.lastMessageAt, app.now)}.` : ''}`
+      ? `${each.map((e) => `${e.name}: ${e.g.window.summary}.`).join(' ')}${stale ? ` Updated ${ago(app.lastMessageAt, app.now)}.` : ''}`
       : '',
   );
 </script>
@@ -57,7 +59,7 @@
     </span>
     {#if compact}
       <span class="cg">
-        <span class="cp tabular">C {pct(g.window.value)} · CX {pct(codex?.window.value)}</span>
+        <span class="cp tabular">{each.map((e) => `${e.abbr} ${pct(e.g.window.value)}`).join(' · ')}</span>
       </span>
     {:else}
       <span class="sep" aria-hidden="true"></span>

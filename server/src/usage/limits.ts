@@ -1,6 +1,7 @@
 import type { Db } from '../db.ts';
 import type { Provider, UsageState, WindowState } from '../../../shared/types.ts';
 import type { RateInfo, Tokens } from '../claude/types.ts';
+import { metaKey } from '../providers.ts';
 
 export const WINDOW_MS = 5 * 3600_000;
 export const WEEK_MS = 7 * 24 * 3600_000;
@@ -137,7 +138,7 @@ export class UsageTracker {
   }
 
   private load(): Meta {
-    const m = this.db.getMeta<Meta | null>(this.provider === 'claude' ? 'usage' : 'usage:codex', null);
+    const m = this.db.getMeta<Meta | null>(metaKey('usage', this.provider), null);
     if (!m) return fresh();
     if (m.v !== VERSION) {
       // Ratios learned before v3 blamed the user's own Claude Code sessions on Clauto's runs; start over.
@@ -148,7 +149,7 @@ export class UsageTracker {
   }
 
   private save(m: Meta) {
-    this.db.setMeta(this.provider === 'claude' ? 'usage' : 'usage:codex', m);
+    this.db.setMeta(metaKey('usage', this.provider), m);
   }
 
   /**

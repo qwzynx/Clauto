@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { slide } from 'svelte/transition';
-  import { CODEX_EFFORTS, EFFORTS, PROVIDERS, PROVIDER_NAMES, PROVIDER_SHORT, type ModelOption, type ModelOptions, type Provider, type Rung, type Settings } from '../../../shared/types.ts';
+  import { CODEX_EFFORTS, EFFORTS, PROVIDERS, PROVIDER_INFO, PROVIDER_NAMES, PROVIDER_SHORT, type ModelOption, type ModelOptions, type Provider, type Rung, type Settings } from '../../../shared/types.ts';
   import { api, ApiError } from '../lib/api.ts';
+  import { tooltip } from '../lib/tooltip.ts';
   import { ago, plural } from '../lib/format.ts';
   import { app, pending, toast } from '../lib/store.svelte.ts';
   import { refreshUsage } from '../lib/actions.ts';
@@ -101,6 +102,8 @@
     addresses: { address: string; tailnet: boolean }[];
     port: number;
     trusted: boolean;
+    /** The providers whose CLI is on this computer. */
+    installed: Provider[];
   } | null>(null);
   // Each provider's models, as /models/options lists them; null until it has answered.
   let modelOptions = $state<Record<Provider, ModelOptions | null>>({ claude: null, codex: null });
@@ -150,7 +153,7 @@
   }
   onMount(() => {
     void loadSystem();
-    for (const p of PROVIDERS) void loadModels(p);
+    for (const p of s.providers) void loadModels(p);
   });
 
   // ---- dirty tracking: the form vs the settings the server has ------------------
@@ -379,6 +382,7 @@
   const usageOf = (p: Provider) => app.state!.providerUsage[p];
   /** How an account's connection and usage readings stand, in a few words. */
   function status(p: Provider): { tone: Tone; text: string } {
+    if (!saved.providers.includes(p)) return { tone: 'idle', text: 'Save to check it' };
     const u = usageOf(p);
     const err = app.state!.providerErrors[p];
     if (u.source === 'api') return err ? { tone: 'off', text: 'API key · not set up' } : { tone: 'good', text: 'API key · spend counted by Clauto' };
@@ -392,17 +396,36 @@
   const currentOf = (p: Provider) => ({ window: { pct: reading(p, 'window'), label: 'now' }, week: { pct: reading(p, 'week'), label: 'now' } });
   /** For limits both accounts share, where usage is now: the fuller account's, named. */
   function fullest(kind: 'window' | 'week'): { pct: number | null; label: string } {
-    const known = PROVIDERS.flatMap((p) => (reading(p, kind) === null ? [] : [{ p, v: reading(p, kind)! }]));
+    const known = s.providers.flatMap((p) => (reading(p, kind) === null ? [] : [{ p, v: reading(p, kind)! }]));
     if (!known.length) return { pct: null, label: 'now' };
     const top = known.reduce((a, b) => (b.v > a.v ? b : a));
     return { pct: top.v, label: `${PROVIDER_SHORT[top.p]} now` };
   }
-  // Shared limits plan their days from Claude's weekly reset, or Codex's while Claude's is unknown.
-  const sharedReset = $derived(usageOf('claude').week.resetsAt ?? usageOf('codex').week.resetsAt);
+  // Shared limits plan their days from the first provider's weekly reset that is known.
+  const sharedReset = $derived(s.providers.map((p) => usageOf(p).week.resetsAt).find((t) => t !== null) ?? null);
 
-  // Which provider's limits and models are open: what's on screen, not a setting.
-  let limitTab = $state<Provider>('claude');
-  let modelTab = $state<Provider>('claude');
+  // ---- which providers are added: Clauto checks, shows and runs only these ----------
+  const addable = $derived(PROVIDERS.filter((p) => !s.providers.includes(p)));
+  /** With one provider added there is nothing to choose between: no default, no tabs, no "same for both". */
+  const solo = $derived(s.providers.length === 1 ? s.providers[0] : null);
+  function addProvider(p: Provider) {
+    s.providers = [...s.providers, p];
+    if (!modelOptions[p]) void loadModels(p);
+  }
+  /** Its ladder, limits and API key stay saved, ready if it is added again. */
+  function removeProvider(p: Provider) {
+    if (s.providers.length < 2) return;
+    s.providers = s.providers.filter((x) => x !== p);
+    if (s.defaultProvider === p) s.defaultProvider = s.providers[0];
+  }
+
+  // Which provider's limits and models are open: what's on screen, not a setting. Always one that is added.
+  let limitTab = $state<Provider>(app.state!.settings.providers[0]);
+  let modelTab = $state<Provider>(app.state!.settings.providers[0]);
+  $effect(() => {
+    if (!s.providers.includes(limitTab)) limitTab = s.providers[0];
+    if (!s.providers.includes(modelTab)) modelTab = s.providers[0];
+  });
   /** Turning per-provider limits on starts Codex from its saved limits if it had its own, else from the shared ones; off puts them back as saved. */
   function setSplit(v: 'shared' | 'split') {
     const on = v === 'split';
@@ -489,18 +512,29 @@
 
     <div class="col">
       <!-- 1 · Providers & billing -->
-      <Section id="account" icon="user" title="Providers & billing" intro="Clauto runs the Claude Code and Codex CLIs you're logged in to on this computer, each on its own account and quota.">
-        <Field label="Default provider" for="default-provider" hint="New prompts start on it, and autopilot's Auto picks it when both accounts have about as much room left.">
-          <div class="provider-select"><Select id="default-provider" label="Default provider" bind:value={s.defaultProvider} options={PROVIDERS.map((p) => ({ value: p, label: PROVIDER_NAMES[p] }))} /></div>
-        </Field>
+      <Section id="account" icon="user" title="Providers & billing" intro="Add the AI providers you use. Clauto only checks, shows and runs the ones added here, each through its CLI on this computer and on its own account and quota.">
+        {#if !solo}
+          <Field label="Default provider" for="default-provider" hint="New prompts start on it, and autopilot's Auto picks it when the accounts have about as much room left.">
+            <div class="provider-select"><Select id="default-provider" label="Default provider" bind:value={s.defaultProvider} options={s.providers.map((p) => ({ value: p, label: PROVIDER_NAMES[p] }))} /></div>
+          </Field>
+        {/if}
 
         <div class="pcards">
+          {#snippet head(p: Provider, title: string)}
+            <div class="pc-head">
+              <h3 class="sub" id="pc-{p}">{title}</h3>
+              <span class="pc-status"><StatusDot tone={status(p).tone} size="sm" /><span>{status(p).text}</span></span>
+              {#if !solo}
+                <button type="button" class="btn btn-ghost btn-sm pc-remove" onclick={() => removeProvider(p)} aria-label={`Remove ${PROVIDER_SHORT[p]}`} use:tooltip={'Stop using it. Its settings and API key are kept if you add it again.'}>
+                  <Icon name="minus" size={14} />Remove
+                </button>
+              {/if}
+            </div>
+          {/snippet}
+          {#if s.providers.includes('claude')}
           <!-- Claude -->
           <section class="pcard" aria-labelledby="pc-claude">
-            <div class="pc-head">
-              <h3 class="sub" id="pc-claude">Claude</h3>
-              <span class="pc-status"><StatusDot tone={status('claude').tone} size="sm" /><span>{status('claude').text}</span></span>
-            </div>
+            {@render head('claude', 'Claude')}
             <p class="note">
               {#if s.billing === 'api'}
                 Runs still go through Claude Code, but bill an Anthropic API key per token instead of your plan. Plans have no say here, so the 5-hour and weekly limits become spending budgets you set.
@@ -529,13 +563,12 @@
               </div>
             {/if}
           </section>
+          {/if}
 
+          {#if s.providers.includes('codex')}
           <!-- Codex -->
           <section class="pcard" aria-labelledby="pc-codex">
-            <div class="pc-head">
-              <h3 class="sub" id="pc-codex">Codex · ChatGPT</h3>
-              <span class="pc-status"><StatusDot tone={status('codex').tone} size="sm" /><span>{status('codex').text}</span></span>
-            </div>
+            {@render head('codex', 'Codex · ChatGPT')}
             <p class="note">
               {#if s.codexBilling === 'api'}
                 Install the current Codex CLI with <code>npm install -g @openai/codex</code>. Runs go through Codex but bill an OpenAI API key per token instead of your ChatGPT plan, so the 5-hour and weekly limits become spending budgets you set. No <code>codex login</code> is needed.
@@ -543,7 +576,7 @@
                 Install the current Codex CLI with <code>npm install -g @openai/codex</code>, then run <code>codex login</code> on this computer and sign in with ChatGPT. Clauto uses that login for Codex runs, and reads its quotas without spending any.
               {/if}
             </p>
-            {#if app.state?.providerErrors.codex}<p class="note warnline"><Icon name="alert" size={14} />{app.state.providerErrors.codex}</p>{/if}
+            {#if saved.providers.includes('codex') && app.state?.providerErrors.codex}<p class="note warnline"><Icon name="alert" size={14} />{app.state.providerErrors.codex}</p>{/if}
             <div class="pc-row">
               <span class="fl">Billing</span>
               <Segmented options={[['subscription', 'Subscription'], ['api', 'API key']] as const} bind:value={s.codexBilling} label="Codex billing" size="sm" />
@@ -565,24 +598,50 @@
               </div>
             {/if}
           </section>
+          {/if}
         </div>
+
+        {#if addable.length}
+          <div class="zone">
+            <h3 class="sub">Add a provider</h3>
+            <ul class="padd">
+              {#each addable as p (p)}
+                <li class="padd-row">
+                  <div class="padd-text">
+                    <span class="padd-name">{PROVIDER_NAMES[p]}</span>
+                    <span class="note">{PROVIDER_INFO[p].blurb}{#if system}{system.installed.includes(p) ? ' Found on this computer.' : ' Not found on this computer yet.'}{/if}</span>
+                  </div>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick={() => addProvider(p)} aria-label={`Add ${PROVIDER_SHORT[p]}`}><Icon name="plus" size={14} />Add</button>
+                </li>
+              {/each}
+            </ul>
+          </div>
+        {/if}
       </Section>
 
       <!-- 2 · Autopilot limits -->
-      <Section id="limits" icon="sliders" title="Autopilot limits" intro="How much of each account autopilot may use. Each account is measured against its own quota; a paired card waits until both have room.">
+      <Section id="limits" icon="sliders" title="Autopilot limits" intro={solo ? 'How much of your account autopilot may use.' : 'How much of each account autopilot may use. Each account is measured against its own quota; a paired card waits until both have room.'}>
+        {#if solo}
+          <!-- One account: its own limits, which are the shared ones unless Codex has its own. -->
+          {#if solo === 'codex' && s.perProviderLimits}
+            <LimitsEditor bind:limits={s.codexLimits} id="lim-codex" windowName="usage window" current={currentOf('codex')} weekReset={usageOf('codex').week.resetsAt} />
+          {:else}
+            <LimitsEditor bind:limits={s} id="lim" windowName={PROVIDER_INFO[solo].windowName.toLowerCase()} current={currentOf(solo)} weekReset={usageOf(solo).week.resetsAt} />
+          {/if}
+        {:else}
         <div class="row-between">
           <p class="note">
             {#if s.perProviderLimits}
-              Claude and Codex each have limits of their own.
+              Each account has limits of its own.
             {:else}
               The same limits apply to each account on its own.
             {/if}
           </p>
-          <Segmented options={[['shared', 'Same for both'], ['split', 'Per provider']] as const} value={s.perProviderLimits ? 'split' : 'shared'} label="Autopilot limits" onchange={setSplit} />
+          <Segmented options={[['shared', 'Same for all'], ['split', 'Per provider']] as const} value={s.perProviderLimits ? 'split' : 'shared'} label="Autopilot limits" onchange={setSplit} />
         </div>
         {#if s.perProviderLimits}
           <div class="ptabs" transition:slide={{ duration: dur(220) }}>
-            <Segmented options={PROVIDERS.map((p) => [p, PROVIDER_SHORT[p]] as const)} bind:value={limitTab} label="Limits of" size="sm" />
+            <Segmented options={s.providers.map((p) => [p, PROVIDER_SHORT[p]] as const)} bind:value={limitTab} label="Limits of" size="sm" />
           </div>
           {#if limitTab === 'claude'}
             <LimitsEditor bind:limits={s} id="lim-claude" windowName="5-hour window" current={currentOf('claude')} weekReset={usageOf('claude').week.resetsAt} />
@@ -592,8 +651,9 @@
         {:else}
           <LimitsEditor bind:limits={s} id="lim" windowName="usage window" current={{ window: fullest('window'), week: fullest('week') }} weekReset={sharedReset} />
         {/if}
+        {/if}
         <div class="zone tight">
-          <Toggle bind:checked={s.resumeOnWeeklyReset} label="Resume automatically after the weekly reset" hint="For both accounts. Off: a reached cap waits for you." />
+          <Toggle bind:checked={s.resumeOnWeeklyReset} label="Resume automatically after the weekly reset" hint={solo ? 'Off: a reached cap waits for you.' : 'For every account. Off: a reached cap waits for you.'} />
         </div>
       </Section>
 
@@ -621,9 +681,11 @@
 
       <!-- 4 · Models -->
       <Section id="models" icon="sparkle" title="Models" intro="Each provider has its own ladder of models and efforts, cheapest first. The dial and autopilot pick from the ladder of the provider a prompt or card runs on.">
-        <div class="ptabs first">
-          <Segmented options={PROVIDERS.map((p) => [p, `${PROVIDER_SHORT[p]} · ${(p === 'claude' ? s.ladder : s.codexLadder).length} steps`] as const)} bind:value={modelTab} label="Models of" size="sm" />
-        </div>
+        {#if !solo}
+          <div class="ptabs first">
+            <Segmented options={s.providers.map((p) => [p, `${PROVIDER_SHORT[p]} · ${(p === 'claude' ? s.ladder : s.codexLadder).length} steps`] as const)} bind:value={modelTab} label="Models of" size="sm" />
+          </div>
+        {/if}
         {#if modelTab === 'claude'}
           <h3 class="sub">Claude ladder</h3>
           <p class="note">Low picks from the start, Max from the end, and how big the prompt or card looks moves the pick within that band. A card can name any Claude model with a tag like <code>#opus max</code>.</p>
@@ -659,7 +721,7 @@
           </div>
         {/if}
         <div class="zone">
-          <h3 class="sub">For both providers</h3>
+          <h3 class="sub">{solo ? 'Every prompt' : 'For every provider'}</h3>
           <div class="mt">
             <Field label="Note added to Low prompts" for="economy-note" hint="Appended to prompts sent in the Low region of the dial, and to autopilot cards on Fast or Fastest, whichever provider runs them.">
               <textarea id="economy-note" class="input" rows="3" bind:value={s.economyNote}></textarea>
@@ -682,6 +744,7 @@
 
       <!-- 6 · Usage data -->
       <Section id="usage-data" icon="chart" title="Usage data" intro="Where each account's usage numbers come from.">
+        {#if s.providers.includes('claude')}
         <h3 class="sub">Claude</h3>
         {#if usageOf('claude').source === 'api'}
           <p class="note">With an API key Clauto adds up what each run costs, so there's nothing to calibrate.</p>
@@ -706,7 +769,9 @@
             </div>
           </form>
         {/if}
-        <div class="zone">
+        {/if}
+        {#if s.providers.includes('codex')}
+        <div class={s.providers.includes('claude') ? 'zone' : ''}>
           <h3 class="sub">Codex</h3>
           {#if usageOf('codex').source === 'api'}
             <p class="note">With an API key Clauto adds up what each run's tokens cost at list prices, so there's nothing to calibrate.</p>
@@ -721,6 +786,7 @@
             </button>
           {/if}
         </div>
+        {/if}
       </Section>
 
       <!-- 7 · Notifications -->
@@ -1167,6 +1233,35 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px 12px;
+  }
+  .pc-head .pc-status {
+    margin-left: auto;
+  }
+  /* Providers not added yet, each with its Add button. */
+  .padd {
+    display: grid;
+    gap: 8px;
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .padd-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+    padding: 10px 14px;
+    border-radius: var(--r-md);
+    border: 1px dashed var(--line);
+  }
+  .padd-text {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+  .padd-name {
+    font-weight: 600;
   }
   .pc-api {
     padding-top: 10px;

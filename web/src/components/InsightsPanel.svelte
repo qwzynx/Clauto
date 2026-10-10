@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { AppState } from '../../../shared/types.ts';
+  import { PROVIDER_SHORT, type AppState } from '../../../shared/types.ts';
   import UsageChart from '../charts/UsageChart.svelte';
   import EstVsActual from '../charts/EstVsActual.svelte';
   import TasksChart from '../charts/TasksChart.svelte';
@@ -10,8 +10,10 @@
 
   let { s }: { s: AppState } = $props();
   const tab = persisted<string>(PREF.insightsTab, 'usage');
-  const provider = persisted<'claude' | 'codex'>('clauto.chart-provider', 'claude');
-  const points = $derived(provider.value === 'codex' ? s.stats.codexUsageSeries : s.stats.usageSeries);
+  const saved = persisted<'claude' | 'codex'>('clauto.chart-provider', 'claude');
+  // The saved choice while it is added, else the first account that is.
+  const provider = $derived(s.settings.providers.includes(saved.value) ? saved.value : s.settings.providers[0]);
+  const points = $derived(provider === 'codex' ? s.stats.codexUsageSeries : s.stats.usageSeries);
   let viewportHeight = $state(720);
   // Derive plot size independently of its contents. Measuring the plot's own flex parent
   // creates a resize feedback loop when enlarged text wraps the chart controls.
@@ -24,12 +26,14 @@
   <div class="insight-controls">
     <Segmented size="sm" label="Insight chart" options={[['usage', 'Usage'], ['estimates', 'Accuracy'], ['cards', 'Cards']] as const} bind:value={tab.value} />
     {#if tab.value === 'usage'}
-      <Select label="Usage chart provider" size="sm" inline bind:value={provider.value} options={[{value: 'claude', label: 'Claude'}, {value: 'codex', label: 'Codex'}]} />
+      {#if s.settings.providers.length > 1}
+        <Select label="Usage chart provider" size="sm" inline value={provider} onchange={(v) => (saved.value = v as 'claude' | 'codex')} options={s.settings.providers.map((p) => ({ value: p, label: PROVIDER_SHORT[p] }))} />
+      {:else}<span class="period">{PROVIDER_SHORT[provider].toUpperCase()}</span>{/if}
     {:else}<span class="period">{tab.value === 'cards' ? 'THIS WEEK' : 'CLAUDE ESTIMATES'}</span>{/if}
   </div>
   <div class="chart">
     {#if tab.value === 'usage'}
-      <UsageChart {points} settings={s.settings} avg={provider.value === 'codex' ? null : s.stats.avgTaskPct} {height} provider={provider.value} weekResetsAt={s.providerUsage[provider.value].week.resetsAt} />
+      <UsageChart {points} settings={s.settings} avg={provider === 'codex' ? null : s.stats.avgTaskPct} {height} {provider} weekResetsAt={s.providerUsage[provider].week.resetsAt} />
     {:else if tab.value === 'estimates'}
       <EstVsActual points={s.stats.estVsActual} accuracy={s.stats.estAccuracy} {height} />
     {:else}

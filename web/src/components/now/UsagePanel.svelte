@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { PROVIDERS, type AppState, type Provider } from '../../../../shared/types.ts';
+  import { PROVIDER_SHORT, type AppState, type Provider } from '../../../../shared/types.ts';
   import { persisted } from '../../lib/prefs.svelte.ts';
   import { refreshUsage, pending } from '../../lib/actions.ts';
+  import { providers } from '../../lib/store.svelte.ts';
   import { tooltip } from '../../lib/tooltip.ts';
   import Spinner from '../../ui/Spinner.svelte';
   import Icon from '../Icon.svelte';
@@ -12,9 +13,11 @@
   // Every account in one compact table with their average ('both'), or one account at full size.
   let { s }: { s: AppState } = $props();
   const view = persisted<'both' | Provider>('clauto.usage-view', 'both');
+  // One account added: it shows at full size. More: the saved view, unless it is an account taken away since.
+  const shown = $derived(providers().length === 1 ? providers()[0] : view.value === 'both' || providers().includes(view.value) ? view.value : 'both');
 
   // An account that was never set up only fails again: it is checked from its own view.
-  const checkable = $derived(PROVIDERS.filter((p) => s.providerUsage[p].source !== 'api' && !(s.providerErrors[p] && s.providerUsage[p].source === 'none')));
+  const checkable = $derived(providers().filter((p) => s.providerUsage[p].source !== 'api' && !(s.providerErrors[p] && s.providerUsage[p].source === 'none')));
   async function refreshAll() {
     for (const p of checkable) await refreshUsage(p);
   }
@@ -23,8 +26,10 @@
 <div class="usage-panel">
   <div class="up-head">
     <h2 class="t-section">Usage</h2>
-    <div class="accounts"><Segmented size="sm" label="Usage accounts" options={[['both', 'All'], ['claude', 'Claude'], ['codex', 'Codex']] as const} bind:value={view.value} /></div>
-    {#if view.value === 'both' && checkable.length}
+    {#if providers().length > 1}
+      <div class="accounts"><Segmented size="sm" label="Usage accounts" options={[['both', 'All'] as const, ...providers().map((p) => [p, PROVIDER_SHORT[p]] as const)]} value={shown} onchange={(v) => (view.value = v)} /></div>
+    {/if}
+    {#if shown === 'both' && checkable.length}
       <button
         type="button"
         class="btn btn-ghost btn-icon btn-sm"
@@ -37,10 +42,10 @@
       </button>
     {/if}
   </div>
-  {#if view.value === 'both'}
+  {#if shown === 'both'}
     <UsageTable {s} />
   {:else}
-    <UsageZone {s} provider={view.value} />
+    <UsageZone {s} provider={shown} />
   {/if}
 </div>
 

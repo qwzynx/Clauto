@@ -2,6 +2,7 @@ import { serve } from '@hono/node-server';
 import { networkInterfaces } from 'node:os';
 import { resolve } from 'node:path';
 import { createApp } from './app.ts';
+import { installed } from './providers.ts';
 import { Db } from './db.ts';
 import { Auth } from './auth.ts';
 import { installService, uninstallService, clearPidFile } from './service.ts';
@@ -68,7 +69,7 @@ async function main() {
         process.exit(1);
       });
       const host = flag(args, 'host') ?? process.env.CLAUTO_HOST ?? '::';
-      const server = createApp();
+      const server = createApp({ installed });
       serve({ fetch: server.app.fetch, port, hostname: host }, () => {
         console.log(`Clauto listening on:\n  ${addresses(port).join('\n  ')}`);
         server.boot();
@@ -143,7 +144,7 @@ async function main() {
       const s = (await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()) as AppState;
       console.log(`Clauto on http://localhost:${port}`);
       console.log(`autopilot: ${s.autopilot.mode} (${s.autopilot.reason})`);
-      for (const provider of ['claude', 'codex'] as const) {
+      for (const provider of s.settings?.providers ?? ['claude']) {
         const u = s.providerUsage?.[provider] ?? (provider === 'claude' ? s.usage : null);
         if (u) console.log(`${provider}: window ${u.window.usedPct ?? '?'}%  week ${u.week.usedPct ?? '?'}%  (${u.source})`);
       }

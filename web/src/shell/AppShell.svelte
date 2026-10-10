@@ -14,7 +14,8 @@
   import ErrorState from '../ui/ErrorState.svelte';
   import Panel from '../ui/Panel.svelte';
   import StatusSurface from './StatusSurface.svelte';
-  import { app, ui, toggleSidebar } from '../lib/store.svelte.ts';
+  import { app, providers, ui, toggleSidebar } from '../lib/store.svelte.ts';
+  import { PROVIDER_SHORT } from '../../../shared/types.ts';
   import { route, routeKey, go } from '../lib/router.svelte.ts';
   import { media } from '../lib/media.svelte.ts';
   import { dur, fadeDur } from '../lib/motion.svelte.ts';
@@ -61,10 +62,9 @@
   const pageName = $derived(pageTitle.text || NAV.find((n) => n.match === page)?.label || '');
   $effect(() => {
     const ap = autopilotView();
-    const claude = gauges('claude');
-    const codex = gauges('codex');
     const here = pageName ? `${pageName} · Clauto` : 'Clauto';
-    document.title = ap && claude && codex ? `${ap.short} · Claude ${pct(claude.window.value)} · Codex ${pct(codex.window.value)} — ${here}` : here;
+    const usage = app.state ? providers().map((p) => `${PROVIDER_SHORT[p]} ${pct(gauges(p)!.window.value)}`).join(' · ') : '';
+    document.title = ap && usage ? `${ap.short} · ${usage} — ${here}` : here;
   });
 
   $effect(trackSeen);
