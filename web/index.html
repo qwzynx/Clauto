@@ -47,6 +47,8 @@
         if (size >= 90 && size <= 150 && size !== 100) de.style.setProperty('--fs', String(size / 100));
         if (read('clauto.a11y.contrast', 'system') === 'more') de.dataset.contrast = 'more';
         if (read('clauto.a11y.palette', 'default') === 'cvd') de.dataset.palette = 'cvd';
+        // The desktop widget's window is see-through from its first paint (routes/Widget.svelte).
+        if (/^#\/widget(\/|$)/.test(location.hash)) de.classList.add('widget-mode');
       })();
     </script>
   </head>

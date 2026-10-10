@@ -27,6 +27,7 @@ import { Autopilot } from './autopilot/loop.ts';
 import { Shipper } from './autopilot/ship.ts';
 import { projectReport } from './autopilot/report.ts';
 import { Previewer } from './autopilot/preview.ts';
+import { DesktopWidget, electronLauncher, type WidgetLauncher } from './widget.ts';
 import { ACTIVE_STATES, allowedToolsFor, DEFAULT_CLAUDE_TOOLS } from './autopilot/task.ts';
 import { branchNameProblem, branchNames, isRepo } from './autopilot/git.ts';
 import { MODELS, MODEL_OPTIONS } from './claude/claude.ts';
@@ -61,8 +62,11 @@ const USAGE_POLL_MS = 5 * 60_000;
 const FORECAST_TTL_MS = 20_000;
 
 
-/** `installed`: which provider CLIs are on this computer, to settle which providers a first start adds (see Db.settleProviders). */
-export function createApp(opts: { db?: Db; installed?: (p: Provider) => boolean } = {}) {
+/**
+ * `installed`: which provider CLIs are on this computer, to settle which providers a first start adds (see Db.settleProviders).
+ * `port`: where `serve` listens, for the desktop widget to load the UI from. `widget`: stands in for Electron in the tests.
+ */
+export function createApp(opts: { db?: Db; installed?: (p: Provider) => boolean; port?: number; widget?: WidgetLauncher } = {}) {
   const db = opts.db ?? new Db();
   if (opts.installed) db.settleProviders(opts.installed);
   const hub = new Hub();
@@ -108,6 +112,9 @@ export function createApp(opts: { db?: Db; installed?: (p: Provider) => boolean 
   const autopilot = new Autopilot(ctx);
   const shipper = new Shipper(ctx, autopilot);
   const previews = new Previewer(db, hub, join(dataDir(), 'previews'));
+  // In development the API doesn't serve the UI, so scripts/dev.mjs points the widget at the Vite server.
+  const widgetUrl = () => process.env.CLAUTO_WIDGET_URL || `http://localhost:${opts.port ?? 4711}/#/widget`;
+  const widget = new DesktopWidget(hub, widgetUrl, () => pushState(), opts.widget ?? electronLauncher(undefined, join(dataDir(), 'widget')));
 
   // --- live state push (debounced) ---
   let pushTimer: NodeJS.Timeout | null = null;
@@ -198,6 +205,7 @@ export function createApp(opts: { db?: Db; installed?: (p: Provider) => boolean 
       codexApiKeyHint: apiKeyHint(db, 'codex'),
       version: VERSION,
       previews: previews.list(),
+      widget: widget.status,
     };
   }
 
@@ -750,6 +758,16 @@ export function createApp(opts: { db?: Db; installed?: (p: Provider) => boolean 
     return c.json(autopilot.status);
   });
 
+  // The desktop widget. Answers at once: installing its runtime the first time can take a minute, and the state push follows it.
+  app.post('/api/widget', async (c) => {
+    const { on } = await c.req.json<{ on?: unknown }>();
+    if (typeof on !== 'boolean') return c.json({ error: 'on must be true or false' }, 400);
+    db.saveSettings({ ...settings(), desktopWidget: on });
+    void widget.sync(on);
+    pushState();
+    return c.json(widget.status);
+  });
+
   // --- your data: export it, clear it, or let it expire ---
 
   /** The whole database as a download, streamed table by table so a big history isn't built in memory. */
@@ -884,11 +902,13 @@ export function createApp(opts: { db?: Db; installed?: (p: Provider) => boolean 
     pruneSoon.unref();
     pruneTimer = setInterval(safePrune, 24 * 3600_000);
     pruneTimer.unref();
+    if (settings().desktopWidget) void widget.sync(true);
   }
 
   function close() {
     watcher.close();
     previews.stopAll();
+    widget.stop();
     if (usageTimer) clearInterval(usageTimer);
     if (pruneTimer) clearInterval(pruneTimer);
     if (pruneSoon) clearTimeout(pruneSoon);

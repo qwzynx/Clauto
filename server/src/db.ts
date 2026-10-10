@@ -149,6 +149,7 @@ export const DEFAULT_SETTINGS: Settings = {
   pacing: true,
   calibrate: true,
   escalate: true,
+  desktopWidget: false,
 };
 
 function pickLimits(s: Partial<Settings>): Partial<Settings['codexLimits']> {

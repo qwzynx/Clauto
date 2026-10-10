@@ -31,6 +31,14 @@ body {
   overflow-x: hidden;
 }
 
+/* The desktop widget's window (routes/Widget.svelte) is see-through: only its circle and panel show. */
+html.widget-mode,
+html.widget-mode body {
+  background: transparent;
+  min-height: 0;
+  overflow: hidden;
+}
+
 /* Tailwind's preflight sets buttons to the default cursor. */
 button:not(:disabled),
 [role='button']:not([aria-disabled='true']),

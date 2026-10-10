@@ -13,7 +13,12 @@
   import InsightsPanel from '../components/InsightsPanel.svelte';
   import Icon from '../components/Icon.svelte';
   import Tabs from '../ui/Tabs.svelte';
+  import Toggle from '../components/Toggle.svelte';
+  import Spinner from '../ui/Spinner.svelte';
   import { persisted } from '../lib/prefs.svelte.ts';
+  import { media } from '../lib/media.svelte.ts';
+  import { tooltip } from '../lib/tooltip.ts';
+  import { pending, setDesktopWidget } from '../lib/actions.ts';
 
   const workspaceTab = persisted<string>('clauto.dashboard-panel', 'insights');
 
@@ -24,6 +29,22 @@
   });
   const i = (n: number) => (intro ? `--i: ${n}` : undefined);
   const rise = intro ? 'rise' : '';
+
+  // The desktop widget runs on the computer Clauto runs on, so the switch isn't offered on a phone.
+  const widget = $derived(s.widget);
+  const widgetTip = $derived(
+    widget.state === 'error'
+      ? (widget.error ?? 'The desktop widget stopped')
+      : widget.state === 'installing'
+        ? 'Installing the desktop widget: a one-time download of about 100 MB'
+        : 'A small always-on-top circle at the side of your screen: what is left of the 5-hour window budget per hour. Click it for each account.',
+  );
+  // A failed switch goes back to what the server has: remount it after every request.
+  let widgetSync = $state(0);
+  async function toggleWidget(on: boolean) {
+    await setDesktopWidget(on);
+    widgetSync++;
+  }
 </script>
 
 <div class="dash">
@@ -33,6 +54,14 @@
       <a href="#/runs"><Icon name="runs" size={15} /><strong>{s.stats.runsToday}</strong><span>runs today</span></a>
       <span class="stat-divider"></span>
       <a href="#/history"><Icon name="circle-check" size={15} /><strong>{s.stats.tasksThisWeek}</strong><span>cards this week</span></a>
+      {#if !media.phone}
+        <span class="stat-divider"></span>
+        <span class="widget-switch" class:failed={widget.state === 'error'} use:tooltip={widgetTip}>
+          {#if widget.state === 'installing' || widget.state === 'starting'}<Spinner size={14} />{:else if widget.state === 'error'}<Icon name="alert" size={15} />{:else}<Icon name="clock" size={15} />{/if}
+          <span>{widget.state === 'installing' ? 'Installing widget…' : 'Desktop widget'}</span>
+          {#key widgetSync}<Toggle bare label="Desktop widget" checked={s.settings.desktopWidget} disabled={pending.widget} onchange={toggleWidget} />{/key}
+        </span>
+      {/if}
     </div>
   </header>
   <!-- The first-run checklist: it decides for itself whether to show (until dismissed or every step is done). -->
@@ -71,6 +100,8 @@
   .dash-stats strong { color: var(--ink-1); font-size: calc(18px * var(--fs)); font-weight: 600; }
   .dash-stats a:hover { color: var(--usage-ink); }
   .stat-divider { height: 24px; width: 1px; background: var(--line); }
+  .widget-switch { display: flex; align-items: center; gap: 8px; }
+  .widget-switch.failed { color: var(--warning-ink); }
   .workspace-panel { min-height: 254px; display: flex; flex-direction: column; padding: 8px 16px 12px; }
   .workspace-body { flex: 1; min-height: 0; min-width: 0; }
   .workspace-body :global(.panel) { padding: 0; background: none; border: 0; box-shadow: none; border-radius: 0; }

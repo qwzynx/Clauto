@@ -15,7 +15,7 @@ import {
   installService, uninstallService, serviceInstalled, serviceSupported, serviceKind, installedPort, repoRoot, cliPath, setStartOnBoot,
   startService, stopService, restartService, killPidFile, clearPidFile, writeHiddenLauncher, pidFile, logFile, UNIT,
 } from './service.ts';
-import { isMac, isWin, which } from './platform.ts';
+import { isMac, isWin, npmEnv, which } from './platform.ts';
 import { VERSION } from './version.ts';
 
 export const DEFAULT_PORT = 4711;
@@ -79,15 +79,6 @@ function webBuiltAtHead(): boolean {
   } catch {
     return false;
   }
-}
-
-/**
- * Environment for npm: the npm next to this node first. The installer may have put a private Node in
- * .runtime/node, which isn't on PATH when Clauto starts from the app launcher or the service.
- */
-export function npmEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
-  return { ...env, [key]: [dirname(process.execPath), env[key]].filter(Boolean).join(delimiter) };
 }
 
 function buildWeb() {
@@ -519,6 +510,8 @@ export async function update(port: number): Promise<void> {
   const after = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
   if (before === after && webBuiltAtHead()) return say('Already up to date.');
   run('npm', ['install', '--no-audit', '--no-fund']);
+  // The desktop widget's runtime is only installed once the widget is turned on; once it is, keep it in step.
+  if (existsSync(join(root, 'desktop/node_modules'))) run('npm', ['ci', '--prefix', 'desktop', '--no-audit', '--no-fund']);
   run('npm', ['run', 'build']);
   markBuilt();
   if (await isRunning(port)) await restart(port);

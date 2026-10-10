@@ -2,10 +2,19 @@
 import { spawn, spawnSync, execFileSync, type ChildProcess } from 'node:child_process';
 import { constants } from 'node:os';
 import { statSync } from 'node:fs';
-import { delimiter, extname, join } from 'node:path';
+import { delimiter, dirname, extname, join } from 'node:path';
 
 export const isWin = process.platform === 'win32';
 export const isMac = process.platform === 'darwin';
+
+/**
+ * Environment for npm: the npm next to this node first. The installer may have put a private Node in
+ * .runtime/node, which isn't on PATH when Clauto starts from the app launcher or the service.
+ */
+export function npmEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+  return { ...env, [key]: [dirname(process.execPath), env[key]].filter(Boolean).join(delimiter) };
+}
 
 /** Full path of a command on PATH (trying PATHEXT on Windows), or null. */
 export function which(cmd: string, path = process.env.PATH ?? ''): string | null {

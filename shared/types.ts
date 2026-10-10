@@ -179,6 +179,8 @@ export interface Settings extends Limits {
   calibrate: boolean;
   /** When a run errors or the tests fail, retry on the next stronger option (within what Auto would spend) instead of the same one. */
   escalate: boolean;
+  /** Show the window's rate left as a small always-on-top widget on this computer's desktop (see server/src/widget.ts). */
+  desktopWidget: boolean;
 }
 
 export interface WindowState {
@@ -403,6 +405,16 @@ export interface AppState {
   version: string;
   /** Card branches running for you to try, at most one per project. */
   previews: Preview[];
+  widget: WidgetStatus;
+}
+
+/**
+ * The desktop widget's process. 'installing': fetching its desktop runtime the first time it is turned on;
+ * 'starting': launched, its window not up yet; 'error': it could not start or stopped by itself.
+ */
+export interface WidgetStatus {
+  state: 'off' | 'installing' | 'starting' | 'running' | 'error';
+  error: string | null;
 }
 
 /** A card's branch checked out on its own and started with the project's run command, so you can try it. */

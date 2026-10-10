@@ -317,6 +317,14 @@ With Chrome, Edge, Brave or Chromium installed, `clauto open` opens Clauto as it
 
 On macOS use <kbd>⌘</kbd> instead of <kbd>Ctrl</kbd>. Single-key shortcuts can be turned off in **Settings → Accessibility**.
 
+### ⏱️ Desktop widget
+
+Switch on **Desktop widget** at the top of the dashboard to put a small circle at the side of your screen, on top of every other window and outside the browser. It shows the **window rate left**: what is left of the 5-hour window budget, divided by the hours until the window resets, in % per hour. With Claude and Codex both added it is their average, like the Usage panel's *Average* row. The ring is the share of the budget left, and it turns amber when your recent pace is faster than the rate left.
+
+The circle stays faint until the pointer is over it. Click it for each account's rate, how much of the budget is used, when it resets, the pace of the last 90 minutes and when the budget would run out at that pace. Escape, or clicking elsewhere, folds it again. Drag the circle to move it: it snaps to the nearer side of the screen and stays there.
+
+The widget is off by default. The first time you turn it on, Clauto downloads its desktop runtime ([Electron](https://www.electronjs.org), about 100 MB, once) into `desktop/node_modules`. After that it runs whenever Clauto runs, even with the Clauto window closed, until you switch it off on the dashboard or with *Turn off* in the widget. It appears on the computer Clauto runs on, so the switch isn't shown on a phone. On Linux, Clauto's service needs your desktop session: if the dashboard says there is no display, run `systemctl --user import-environment DISPLAY WAYLAND_DISPLAY` and `clauto restart`.
+
 ### 📱 Phone access
 
 The server listens on all interfaces:

@@ -62,7 +62,7 @@ Clauto also writes to places you point it at: it moves cards and adds notes in y
 | **Your operating system's notifications** | Card titles and short status messages | When a card is finished or blocked, a limit is hit, or an error happens. Your OS may sync notifications to other devices, depending on its own settings. |
 | **The app address you configure** | A request to check that your app has started | While a **Try it** preview starts |
 
-The installer and `clauto update` download Clauto from GitHub, Node.js from nodejs.org, Claude Code from claude.ai and packages from the npm registry. They ask before installing anything other than Clauto and its packages.
+The installer and `clauto update` download Clauto from GitHub, Node.js from nodejs.org, Claude Code from claude.ai and packages from the npm registry. They ask before installing anything other than Clauto and its packages. The first time you turn on the desktop widget, Clauto downloads Electron, its desktop runtime, from the npm registry and GitHub.
 
 What Anthropic and OpenAI do with the data you send them is governed by their own terms and privacy policies, and by your plan or API settings with them:
 

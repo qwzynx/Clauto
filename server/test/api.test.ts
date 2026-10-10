@@ -548,6 +548,60 @@ test("autopilot's provider is set apart from the projects', and kept", async () 
   assert.equal(inst.autopilot.status.provider, 'auto');
 });
 
+test('the desktop widget is off until turned on, installs once, survives a settings save and reports when it stops', async () => {
+  const log: string[] = [];
+  let installed = false;
+  const exits: ((code: number | null, output: string) => void)[] = [];
+  const inst = createApp({
+    db: new Db(join(root, `c${++n}.db`)),
+    port: 4799,
+    widget: {
+      problem: () => null,
+      installed: () => installed,
+      install: async () => {
+        log.push('install');
+        installed = true;
+      },
+      start: (url, on) => {
+        log.push(`start ${url}`);
+        setTimeout(on.ready, 0);
+        exits.push(on.exit);
+        return { stop: () => log.push('stop') };
+      },
+    },
+  });
+  live.push(inst);
+  const state = async () => (await (await call(inst, '/api/state')).json()) as AppState;
+  const reaches = async (want: string) => {
+    for (let i = 0; i < 200 && (await state()).widget.state !== want; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.equal((await state()).widget.state, want);
+  };
+  assert.equal((await state()).settings.desktopWidget, false);
+  assert.equal((await state()).widget.state, 'off');
+  assert.equal((await call(inst, '/api/widget', { json: { on: 'yes' } })).status, 400);
+
+  const on = await call(inst, '/api/widget', { json: { on: true } });
+  assert.equal(on.status, 200);
+  assert.equal(((await on.json()) as AppState['widget']).state, 'installing');
+  await reaches('running');
+  assert.deepEqual(log, ['install', 'start http://localhost:4799/#/widget']);
+  assert.equal((await put(inst, { pacing: false })).status, 200);
+  assert.equal((await state()).settings.desktopWidget, true);
+
+  exits[0](1, 'it broke');
+  const broken = (await state()).widget;
+  assert.equal(broken.state, 'error');
+  assert.match(broken.error ?? '', /exit code 1[\s\S]*it broke/);
+
+  // Turning it on again starts it without installing again; off stops it and saves that.
+  await call(inst, '/api/widget', { json: { on: true } });
+  await reaches('running');
+  await call(inst, '/api/widget', { json: { on: false } });
+  assert.deepEqual(log.slice(2), ['start http://localhost:4799/#/widget', 'stop']);
+  assert.equal((await state()).widget.state, 'off');
+  assert.equal((await state()).settings.desktopWidget, false);
+});
+
 test('a new board is named after the project, without anything a file name cannot hold', async () => {
   const inst = fixture();
   for (const [name, file] of [['a/b:c*?"<>|d', 'abcd.md'], ['..', 'Project Board.md'], ['  . My Board. ', 'My Board.md'], ['CON', 'CON Board.md'], ['Ctrl\u0001Chars', 'CtrlChars.md']]) {

@@ -152,7 +152,7 @@
           </table>
         </div>
         <p>
-          The installer and <code>clauto update</code> download Clauto from GitHub, Node.js from nodejs.org, Claude Code from claude.ai and packages from the npm registry. They ask before installing anything other than Clauto and its packages.
+          The installer and <code>clauto update</code> download Clauto from GitHub, Node.js from nodejs.org, Claude Code from claude.ai and packages from the npm registry. They ask before installing anything other than Clauto and its packages. The first time you turn on the desktop widget, Clauto downloads Electron, its desktop runtime, from the npm registry and GitHub.
         </p>
         <p>What Anthropic and OpenAI do with the data you send them is governed by their own terms and privacy policies, and by your plan or API settings with them:</p>
         <ul>

@@ -1,0 +1,11 @@
+{
+  "name": "clauto-widget",
+  "private": true,
+  "description": "Clauto's desktop widget: what is left of the window budget per hour, always on top. Started and stopped by the Clauto server (server/src/widget.ts).",
+  "type": "module",
+  "main": "main.js",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "electron": "44.4.5"
+  }
+}

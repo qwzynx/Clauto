@@ -9,6 +9,8 @@ const env = {
   ...process.env,
   CLAUTO_DATA_DIR: process.env.CLAUTO_DATA_DIR ?? fileURLToPath(new URL('../.clauto-dev', import.meta.url)),
   CLAUTO_API_PORT: apiPort,
+  // The API doesn't serve the UI in development: the desktop widget loads its page from Vite.
+  CLAUTO_WIDGET_URL: process.env.CLAUTO_WIDGET_URL ?? 'http://localhost:5173/#/widget',
 };
 
 const children = [

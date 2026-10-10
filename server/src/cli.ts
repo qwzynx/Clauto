@@ -69,7 +69,7 @@ async function main() {
         process.exit(1);
       });
       const host = flag(args, 'host') ?? process.env.CLAUTO_HOST ?? '::';
-      const server = createApp({ installed });
+      const server = createApp({ installed, port });
       serve({ fetch: server.app.fetch, port, hostname: host }, () => {
         console.log(`Clauto listening on:\n  ${addresses(port).join('\n  ')}`);
         server.boot();

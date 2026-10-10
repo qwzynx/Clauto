@@ -15,6 +15,16 @@ Clauto uses the open-source components below. Each is licensed under its own ter
 | [shebang-command](https://github.com/kevva/shebang-command) | MIT | Copyright (c) Kevin Mårtensson |
 | [shebang-regex](https://github.com/sindresorhus/shebang-regex) | MIT | Copyright (c) Sindre Sorhus |
 
+## Downloaded for the desktop widget
+
+Installed into `desktop/node_modules` only when the desktop widget is first turned on.
+
+| Component | License | Copyright |
+| --- | --- | --- |
+| [Electron](https://github.com/electron/electron) | MIT | Copyright (c) Electron contributors, Copyright (c) 2013-2020 GitHub Inc. |
+
+Electron includes Chromium and Node.js, each under its own licenses. Their notices are installed with it, in `desktop/node_modules/electron/dist/LICENSES.chromium.html`.
+
 ## Included in the web interface
 
 | Component | License | Copyright |

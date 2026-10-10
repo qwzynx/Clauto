@@ -76,6 +76,7 @@ export const pending = $state({
   runs: {} as Record<number, boolean>,
   /** project id → an enable/pause request is in flight */
   projects: {} as Record<number, boolean>,
+  widget: false,
 });
 
 /** Called on every change to a project's tried card (lib/preview.ts opens its tab from here). */

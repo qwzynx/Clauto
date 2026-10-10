@@ -2,6 +2,7 @@
 import { app, providers, ui } from '../lib/store.svelte.ts';
 import { countdown, countdownShort, elapsed, pct } from '../lib/format.ts';
 import { limitsFor, weekCapToday } from '../../../shared/limits.ts';
+import { windowRateLeft } from '../../../shared/rate.ts';
 import type { Tone } from '../ui/StatusDot.svelte';
 import { PROVIDER_INFO, PROVIDER_SHORT, type AutopilotMode, type Provider } from '../../../shared/types.ts';
 
@@ -112,6 +113,69 @@ export function averageGauges(): AverageView | null {
     };
   };
   return { window: mk('window'), week: mk('week'), of: each.filter((e) => e.g.window.value !== null || e.g.week.value !== null).map((e) => e.p) };
+}
+
+export interface RateView {
+  provider: Provider;
+  /** % of the window an hour that can still be used and end on the budget at the reset. */
+  perHour: number;
+  budget: number;
+  used: number;
+  leftPct: number;
+  resetsAt: number | null;
+  /** No window running: the budget starts over with the next prompt. */
+  fresh: boolean;
+  /** The pace of the last 90 minutes (see usage/forecast.ts), null without enough readings. */
+  pace: number | null;
+  /** When the budget runs out at that pace, if before the reset. */
+  budgetAt: number | null;
+  /** Using faster than the rate left, or nothing left. */
+  over: boolean;
+}
+
+/** What is left of an account's window budget per hour until the window resets; null without a reading. */
+export function rateLeft(provider: Provider): RateView | null {
+  const s = app.state;
+  if (!s) return null;
+  const usage = s.providerUsage[provider];
+  const budget = limitsFor(s.settings, provider).windowBudgetPct;
+  const r = windowRateLeft(usage, budget, app.now);
+  if (!r) return null;
+  const fc = s.forecast?.[provider];
+  const pace = r.fresh ? null : (fc?.window.ratePerHour ?? null);
+  return {
+    provider,
+    perHour: r.perHour,
+    budget,
+    used: r.fresh ? 0 : (usage.window.usedPct ?? 0),
+    leftPct: r.leftPct,
+    resetsAt: r.fresh ? null : usage.window.resetsAt,
+    fresh: r.fresh,
+    pace,
+    budgetAt: r.fresh ? null : (fc?.window.budgetAt ?? null),
+    over: r.leftPct <= 0 || (pace !== null && pace > r.perHour),
+  };
+}
+
+export interface AverageRateView {
+  /** The accounts' rates left averaged, like the Usage panel's Average: accounts without a reading are left out. */
+  perHour: number | null;
+  /** What share of their budgets is left, averaged (0..1): the circle's ring. */
+  leftShare: number | null;
+  accounts: RateView[];
+  tone: 'usage' | 'warning' | 'off';
+}
+
+export function averageRateLeft(): AverageRateView {
+  const accounts = app.state ? providers().map(rateLeft).filter((r): r is RateView => r !== null) : [];
+  if (!accounts.length) return { perHour: null, leftShare: null, accounts, tone: 'off' };
+  const mean = (f: (r: RateView) => number) => accounts.reduce((n, r) => n + f(r), 0) / accounts.length;
+  return {
+    perHour: mean((r) => r.perHour),
+    leftShare: mean((r) => (r.budget > 0 ? r.leftPct / r.budget : 0)),
+    accounts,
+    tone: accounts.some((r) => r.over) ? 'warning' : 'usage',
+  };
 }
 
 export function isOver(g: GaugeView): boolean {

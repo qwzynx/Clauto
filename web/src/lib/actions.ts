@@ -3,7 +3,7 @@
  * Each sets `pending` while in flight, toasts on failure (and where useful on success), and
  * resolves to true on success. They never throw.
  */
-import type { AutopilotEffort, AutopilotProvider, AutopilotStatus, Project } from '../../../shared/types.ts';
+import type { AutopilotEffort, AutopilotProvider, AutopilotStatus, Project, WidgetStatus } from '../../../shared/types.ts';
 import { api } from './api.ts';
 import { app, pending, toast } from './store.svelte.ts';
 
@@ -51,6 +51,27 @@ export async function setAutopilotProvider(provider: AutopilotProvider): Promise
   } catch (e) {
     toast('error', 'Could not change the autopilot provider', msg(e));
     return false;
+  }
+}
+
+/** Show or hide the desktop widget (the server runs it on the computer Clauto runs on). */
+export async function setDesktopWidget(on: boolean): Promise<boolean> {
+  if (pending.widget) return false;
+  pending.widget = true;
+  try {
+    const status = await api.post<WidgetStatus>('/widget', { on });
+    // Shown at once, not when the next state push arrives.
+    if (app.state) {
+      app.state.settings.desktopWidget = on;
+      app.state.widget = status;
+    }
+    if (status.state === 'error') toast('error', 'The desktop widget could not start', status.error ?? '');
+    return status.state !== 'error';
+  } catch (e) {
+    toast('error', on ? 'Could not turn the desktop widget on' : 'Could not turn the desktop widget off', msg(e));
+    return false;
+  } finally {
+    pending.widget = false;
   }
 }
 

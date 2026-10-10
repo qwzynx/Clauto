@@ -16,6 +16,7 @@
   import ProjectEdit from './routes/ProjectEdit.svelte';
   import Settings from './routes/Settings.svelte';
   import Privacy from './routes/Privacy.svelte';
+  import Widget from './routes/Widget.svelte';
 
   onMount(connect);
 
@@ -35,7 +36,10 @@
   <TooltipLayer />
 {/if}
 
-{#if app.auth.needed}
+{#if page === 'widget'}
+  <!-- The desktop widget's own window (server/src/widget.ts): no shell, no page around it. It says when it needs a sign-in. -->
+  <Widget />
+{:else if app.auth.needed}
   <!-- The policy is static text: it can be read before signing in (the login page links to it). -->
   {#if page === 'privacy'}
     <Privacy standalone />
