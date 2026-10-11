@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack, type Snippet } from 'svelte';
-  import { fade, fly } from 'svelte/transition';
+  import { fade } from 'svelte/transition';
+  import { backOut, cubicIn } from 'svelte/easing';
   import Sidebar from '../components/Sidebar.svelte';
   import ShipDialog from '../components/ShipDialog.svelte';
   import Toasts from '../components/Toasts.svelte';
@@ -14,14 +15,14 @@
   import ErrorState from '../ui/ErrorState.svelte';
   import Panel from '../ui/Panel.svelte';
   import StatusSurface from './StatusSurface.svelte';
-  import { app, providers, ui, toggleSidebar } from '../lib/store.svelte.ts';
+  import { app, providers, ui } from '../lib/store.svelte.ts';
   import { PROVIDER_SHORT } from '../../../shared/types.ts';
   import { route, routeKey, go } from '../lib/router.svelte.ts';
   import { media } from '../lib/media.svelte.ts';
   import { dur, fadeDur } from '../lib/motion.svelte.ts';
   import { shortcut } from '../lib/shortcuts.svelte.ts';
   import { pct } from '../lib/format.ts';
-  import { newPrompt, shell } from '../lib/commands.svelte.ts';
+  import { newPrompt, shell, toggleNav } from '../lib/commands.svelte.ts';
   import { autopilotView, gauges } from './status.svelte.ts';
   import { trackSeen } from './seen.svelte.ts';
   import { focusTitleSoon, pageTitle, watchTitle } from './pagetitle.svelte.ts';
@@ -32,7 +33,7 @@
   let main = $state<HTMLElement>();
   let statusEl = $state<HTMLButtonElement>();
 
-  const mode = $derived(media.phone ? 'phone' : media.desktop && ui.sidebar ? 'full' : 'collapsed');
+  const mode = $derived(media.phone ? 'phone' : 'wide');
   const page = $derived(route.parts[0] ?? '');
   const wide = $derived(page === '' || page === '_kit');
   // Remount (and replay the page entrance) when the page changes; Settings keeps its state across sections.
@@ -77,7 +78,7 @@
       shortcut({ keys: ['mod+k'], allowInInput: true, label: 'Command palette', group: 'General', run: () => (ui.paletteOpen = !ui.paletteOpen) }),
       shortcut({ keys: '/', when: noModal, label: 'Focus the prompt', group: 'General', run: () => void newPrompt() }),
       shortcut({ keys: '?', when: noModal, label: 'Keyboard shortcuts', group: 'General', run: () => (ui.shortcutsOpen = true) }),
-      shortcut({ keys: '[', when: () => media.desktop && noModal(), label: 'Collapse or expand the sidebar', group: 'General', run: () => toggleSidebar() }),
+      shortcut({ keys: '[', when: () => !document.querySelector('dialog[open]'), label: 'Open or close the navigation', group: 'General', run: toggleNav }),
       ...(
         [['d', '/', 'Dashboard'], ['h', '/history', 'Board history'], ['r', '/runs', 'Runs'], ['p', '/projects', 'Projects'], ['s', '/settings', 'Settings']] as const
       ).map(([k, path, label]) => shortcut({ keys: `g ${k}`, when: noModal, label, group: 'Go to', run: () => go(path) })),
@@ -85,7 +86,15 @@
     return () => offs.forEach((off) => off());
   });
 
-  // ---- the navigation overlay (phone and tablet) ------------------------------
+  // ---- the navigation popup -------------------------------------------------------
+  // Grows out of the menu button's corner with a little overshoot, and shrinks back into it faster.
+  function pop(_node: Element, { duration, easing }: { duration: number; easing: (t: number) => number }) {
+    return {
+      duration,
+      easing,
+      css: (t: number, u: number) => `opacity: ${Math.min(1, t * 1.8)}; transform: translate(${-10 * u}px, ${-6 * u}px) scale(${0.9 + 0.1 * t});`,
+    };
+  }
   let panel = $state<HTMLElement>();
   let overlayReturn: HTMLElement | null = null;
   $effect(() => {
@@ -99,9 +108,6 @@
         if (r.isConnected && (document.activeElement === document.body || !document.activeElement)) r.focus({ preventScroll: true });
       });
     }
-  });
-  $effect(() => {
-    if (media.desktop) untrack(() => (shell.overlay = false));
   });
   function overlayKey(e: KeyboardEvent) {
     if (e.key === 'Escape') {
@@ -133,12 +139,6 @@
 <div class="shell {mode}" class:dashboard={page === ''} class:overlay-open={shell.overlay}>
   <a class="skip" href="#main-content" onclick={skipToMain}>Skip to content</a>
   <div class="backdrop" aria-hidden="true"></div>
-
-  {#if mode === 'full'}
-    <aside id="sidebar-navigation" class="nav" inert={shell.overlay}>
-      <Sidebar variant="full" ontoggle={() => toggleSidebar(false)} toggleLabel="Hide sidebar" />
-    </aside>
-  {/if}
 
   <div class="col" inert={shell.overlay}>
     <TopBar bind:statusEl />
@@ -176,9 +176,18 @@
 
   {#if shell.overlay}
     <div class="overlay">
-      <button class="scrim" type="button" tabindex="-1" aria-label="Close navigation" onclick={() => (shell.overlay = false)} transition:fade={{ duration: dur(220) }}></button>
-      <div id="sidebar-navigation" class="drawer" bind:this={panel} role="dialog" aria-modal="true" aria-label="Navigation" transition:fly={{ x: -300, duration: dur(260), opacity: 1 }}>
-        <Sidebar variant="full" overlay onclose={() => (shell.overlay = false)} />
+      <button class="scrim" type="button" tabindex="-1" aria-label="Close navigation" onclick={() => (shell.overlay = false)} in:fade={{ duration: fadeDur(260) }} out:fade={{ duration: fadeDur(180) }}></button>
+      <div
+        id="sidebar-navigation"
+        class="popup"
+        bind:this={panel}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Navigation"
+        in:pop={{ duration: dur(380), easing: backOut }}
+        out:pop={{ duration: dur(170), easing: cubicIn }}
+      >
+        <Sidebar />
       </div>
     </div>
   {/if}
@@ -197,7 +206,6 @@
   .shell {
     --gutter: max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
     --topbar-h: calc(56px + env(safe-area-inset-top));
-    --nav-w: 0px;
     --tabbar-h: 0px;
     min-height: 100dvh;
   }
@@ -205,34 +213,16 @@
     --topbar-h: calc(52px + env(safe-area-inset-top));
     --tabbar-h: 56px;
   }
-  .shell.collapsed {
-    --gutter: 24px;
-  }
-  .shell.full {
-    --nav-w: 216px;
+  .shell.wide {
     --gutter: 24px;
   }
   @media (min-width: 1280px) {
-    .shell.collapsed {
+    .shell.wide {
       --gutter: 32px;
     }
   }
-  @media (min-width: 1440px) {
-    .shell.full {
-      --nav-w: 224px;
-    }
-  }
-  .nav {
-    position: fixed;
-    inset: 0 auto 0 0;
-    z-index: 35;
-    width: var(--nav-w);
-    transition: width var(--dur-4) var(--ease-out);
-  }
   .col {
     min-width: 0;
-    margin-left: var(--nav-w);
-    transition: margin-left var(--dur-4) var(--ease-out);
   }
   .main {
     padding: 20px var(--gutter) 64px;
@@ -271,23 +261,34 @@
     inset: 0;
     z-index: 60;
   }
+  /* Everything behind the popup dims and blurs (solid when less transparency is asked for: --glass-blur-md is none). */
   .scrim {
     position: absolute;
     inset: 0;
-    background: var(--scrim);
+    background: color-mix(in srgb, var(--scrim) 70%, transparent);
+    -webkit-backdrop-filter: var(--glass-blur-md) saturate(1.2);
+    backdrop-filter: var(--glass-blur-md) saturate(1.2);
     cursor: default;
   }
-  .drawer {
+  /* A floating card, clear of the window's edges. */
+  .popup {
+    --pad: 12px;
     position: absolute;
-    inset: 0 auto 0 0;
-    width: min(300px, calc(100vw - 48px));
-    box-shadow: var(--e3);
-    padding-top: env(safe-area-inset-top);
+    top: calc(var(--pad) + env(safe-area-inset-top));
+    bottom: calc(var(--pad) + env(safe-area-inset-bottom));
+    left: calc(var(--pad) + env(safe-area-inset-left));
+    width: min(288px, calc(100vw - 2 * var(--pad) - 32px));
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: var(--r-2xl);
     background: var(--surface-2);
+    box-shadow: var(--e3);
+    transform-origin: 24px 24px;
+    will-change: transform, opacity;
   }
   @media (min-width: 768px) {
-    .scrim {
-      backdrop-filter: var(--glass-blur-sm);
+    .popup {
+      --pad: 14px;
     }
   }
 

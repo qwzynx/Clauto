@@ -60,6 +60,7 @@
   --glass-nav: color-mix(in srgb, var(--bg) 90%, transparent);
   --glass-raised: color-mix(in srgb, var(--surface-raised) 92%, transparent);
   --glass-blur: blur(12px);
+  --glass-blur-md: blur(8px);
   --glass-blur-sm: blur(2px);
   /* Keyboard focus ring width; link underline (both change with "more contrast"). */
   --focus-w: 2px;
@@ -213,6 +214,7 @@
     --glass-nav: var(--bg);
     --glass-raised: var(--surface-raised);
     --glass-blur: none;
+    --glass-blur-md: none;
     --glass-blur-sm: none;
   }
 }
@@ -237,6 +239,7 @@
   --glass-nav: var(--bg);
   --glass-raised: var(--surface-raised);
   --glass-blur: none;
+  --glass-blur-md: none;
   --glass-blur-sm: none;
   --focus-w: 3px;
   --link-deco: underline;
@@ -275,6 +278,7 @@
     --glass-nav: var(--bg);
     --glass-raised: var(--surface-raised);
     --glass-blur: none;
+    --glass-blur-md: none;
     --glass-blur-sm: none;
     --focus-w: 3px;
     --link-deco: underline;

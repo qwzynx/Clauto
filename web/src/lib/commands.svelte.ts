@@ -4,11 +4,10 @@
  */
 import { tick } from 'svelte';
 import { PROVIDER_SHORT, type AutopilotProvider, type Project } from '../../../shared/types.ts';
-import { app, ui, toggleSidebar } from './store.svelte.ts';
+import { app, ui } from './store.svelte.ts';
 import { route, go } from './router.svelte.ts';
 import { autopilot, refreshUsage, setAutopilotProvider, stopRun } from './actions.ts';
 import { PREF, setTheme, theme, writePref } from './prefs.svelte.ts';
-import { media } from './media.svelte.ts';
 
 export interface Command {
   id: string;
@@ -27,7 +26,7 @@ export interface Command {
 export const shell = $state({
   /** Review & push dialog target (ShipDialog { project, onclose }). */
   ship: null as Project | null,
-  /** The tablet/phone navigation overlay. */
+  /** The navigation popup the top bar's menu button opens. */
   overlay: false,
   /** Open the status panel with "Stop now" already asking for confirmation. */
   armStop: false,
@@ -80,8 +79,7 @@ export async function setDialPreset(value: number) {
 }
 
 export function toggleNav() {
-  if (media.desktop) toggleSidebar();
-  else shell.overlay = !shell.overlay;
+  shell.overlay = !shell.overlay;
 }
 
 function activeRunning(): number | null {
@@ -144,7 +142,7 @@ export function buildCommands(query: string): Command[] {
   // Appearance
   for (const [t, label] of [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']] as const)
     add({ id: `theme:${t}`, title: `Theme: ${label}${theme.pref === t ? ' (current)' : ''}`, group: 'Appearance', icon: t === 'dark' ? 'moon' : t === 'light' ? 'sun' : 'sliders', run: () => setTheme(t) });
-  add({ id: 'nav:toggle', title: 'Toggle sidebar', group: 'Appearance', icon: 'panel-left', keys: '[', run: toggleNav });
+  add({ id: 'nav:toggle', title: 'Open navigation', group: 'Appearance', icon: 'panel-left', keys: '[', run: toggleNav });
 
   // Help
   add({ id: 'help:keys', title: 'Keyboard shortcuts', group: 'Help', icon: 'keyboard', keys: '?', keywords: 'help hotkeys', run: () => (ui.shortcutsOpen = true) });

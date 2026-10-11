@@ -133,7 +133,7 @@ export function setTheme(t: Theme) {
 
 const resetters = new Set<() => void>();
 
-/** Run `fn` when the UI preferences are cleared: for state that mirrors a key without persisted() (e.g. ui.sidebar). */
+/** Run `fn` when the UI preferences are cleared: for state that mirrors a key without persisted(). */
 export function onClearPrefs(fn: () => void): () => void {
   resetters.add(fn);
   return () => resetters.delete(fn);

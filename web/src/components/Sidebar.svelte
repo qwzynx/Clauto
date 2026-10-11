@@ -3,7 +3,6 @@
   import { flip } from 'svelte/animate';
   import Icon from './Icon.svelte';
   import UpdateButton from './UpdateButton.svelte';
-  import Segmented from './Segmented.svelte';
   import BrandMark from '../ui/BrandMark.svelte';
   import Spinner from '../ui/Spinner.svelte';
   import StatusDot from '../ui/StatusDot.svelte';
@@ -18,22 +17,7 @@
   import { newPrompt } from '../lib/commands.svelte.ts';
   import { setTheme, theme as themeStore } from '../lib/prefs.svelte.ts';
 
-  // The navigation: the full sidebar (≥1280 and the tablet/phone overlay) or the 72px rail.
-  let {
-    variant = 'full',
-    overlay = false,
-    onclose = undefined,
-    ontoggle = undefined,
-    toggleLabel = 'Collapse sidebar',
-  }: {
-    variant?: 'full' | 'rail';
-    /** Shown in the overlay: the toggle closes it. */
-    overlay?: boolean;
-    onclose?: () => void;
-    /** Rail: expand / open the overlay. Full: collapse. */
-    ontoggle?: () => void;
-    toggleLabel?: string;
-  } = $props();
+  // The navigation, shown in the popup the top bar's menu button opens.
 
   const idx = $derived(activeIndex(route.parts[0]));
   const theme = $derived(themeStore.pref);
@@ -65,121 +49,74 @@
   {/if}
 {/snippet}
 
-{#if variant === 'rail'}
-  <nav class="side rail" aria-label="Main">
-    <a class="brand-link" href="#/" aria-label="Clauto, dashboard"><BrandMark size={32} /></a>
-    <button class="railbtn" type="button" onclick={ontoggle} aria-label={toggleLabel} use:tooltip={{ text: toggleLabel, placement: 'right' }}>
-      <Icon name="panel-left" size={18} />
+<nav class="side full" aria-label="Main">
+  <div class="head">
+    <a class="brand" href="#/" aria-label="Clauto, dashboard"><BrandMark size={28} /><span>Clauto</span></a>
+    <button class="btn btn-ghost btn-icon btn-sm theme-btn" type="button" onclick={cycleTheme} aria-label="Theme: {themeLabel}. Change" use:tooltip={{ text: `Theme: ${themeLabel}`, placement: 'bottom' }}>
+      {#key theme}
+        <span class="theme-ico"><Icon name={theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'monitor'} size={18} /></span>
+      {/key}
     </button>
-    <ul class="navlist" style="--idx: {idx}">
-      <li class="bar-li" aria-hidden="true"><span class="bar" class:off={idx < 0}></span></li>
-      {#each NAV as item (item.id)}
-        {@const active = route.parts[0] === item.match || (!route.parts[0] && item.match === '')}
-        <li>
-          <a href={item.href} class="rail-item" class:active aria-current={active ? 'page' : undefined}>
-            <span class="rail-ico">
-              <Icon name={item.icon} size={20} />
-              <span class="rail-badge">{@render badges(item.id)}</span>
-            </span>
-            <span class="rail-lbl">{item.short}</span>
-          </a>
-        </li>
-      {/each}
-    </ul>
-    <div class="grow"></div>
-    <div class="rail-foot">
-      <UpdateButton compact />
-      <span class="conn" use:tooltip={{ text: `${linkText}${ap ? ` · ${ap.headline}` : ''}`, placement: 'right' }}>
-        <StatusDot tone={linkTone} label={linkText} />
-      </span>
-      <button class="railbtn" type="button" onclick={cycleTheme} aria-label="Theme: {themeLabel}. Change" use:tooltip={{ text: `Theme: ${themeLabel}`, placement: 'right' }}>
-        <Icon name={theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'sliders'} size={18} />
-      </button>
-      <button class="railbtn" type="button" onclick={() => (ui.shortcutsOpen = true)} aria-label="Keyboard shortcuts" use:tooltip={{ text: 'Keyboard shortcuts', placement: 'right' }}>
-        <Icon name="keyboard" size={18} />
-      </button>
-      <a class="railbtn" href="#/privacy" aria-label="Privacy policy. Data stays on this machine" aria-current={route.parts[0] === 'privacy' ? 'page' : undefined} use:tooltip={{ text: 'Privacy · data stays on this machine', placement: 'right' }}>
-        <Icon name="shield" size={18} />
-      </a>
-    </div>
-  </nav>
-{:else}
-  <nav class="side full" aria-label="Main">
-    <div class="head">
-      <a class="brand" href="#/" aria-label="Clauto, dashboard"><BrandMark size={28} /><span>Clauto</span></a>
-      <button
-        class="btn btn-ghost btn-icon btn-sm"
-        type="button"
-        onclick={overlay ? onclose : ontoggle}
-        aria-label={overlay ? 'Close navigation' : toggleLabel}
-        use:tooltip={overlay ? 'Close' : { text: toggleLabel, placement: 'bottom' }}
-      >
-        <Icon name={overlay ? 'close' : 'panel-left'} size={18} />
-      </button>
-    </div>
+  </div>
 
-    <div class="actions">
-      <button class="qa" type="button" aria-label="Search and commands" onclick={() => (ui.paletteOpen = true)}>
-        <Icon name="search" size={16} /><span class="qa-l">Search…</span><Keys keys="mod+k" />
-      </button>
-      <button class="qa" type="button" aria-label="New prompt" onclick={() => void newPrompt()}>
-        <Icon name="pencil" size={16} /><span class="qa-l">New prompt</span><Keys keys="/" />
-      </button>
-    </div>
+  <div class="actions">
+    <button class="qa" type="button" aria-label="Search and commands" onclick={() => (ui.paletteOpen = true)}>
+      <Icon name="search" size={16} /><span class="qa-l">Search…</span><Keys keys="mod+k" />
+    </button>
+    <button class="qa" type="button" aria-label="New prompt" onclick={() => void newPrompt()}>
+      <Icon name="pencil" size={16} /><span class="qa-l">New prompt</span><Keys keys="/" />
+    </button>
+  </div>
 
-    <ul class="navlist" style="--idx: {idx}">
-      <li class="bar-li" aria-hidden="true"><span class="bar" class:off={idx < 0}></span></li>
-      {#each NAV as item (item.id)}
-        {@const active = route.parts[0] === item.match || (!route.parts[0] && item.match === '')}
-        <li>
-          <a href={item.href} class="nav-item" class:active aria-current={active ? 'page' : undefined}>
-            <Icon name={item.icon} size={18} />
-            <span class="lbl">{item.label}</span>
-            <span class="nb">{@render badges(item.id)}</span>
-          </a>
-        </li>
-      {/each}
-    </ul>
-
-    <div class="plabel t-label" id="side-projects">Projects</div>
-    <ol class="plist" aria-labelledby="side-projects">
-      {#each app.state?.projects ?? [] as p, i (p.id)}
-        {@const blocked = blockedFor(p.id)}
-        {@const rdy = readyFor(p.id)}
-        <li animate:flip={{ duration: dur(240) }} in:fade={{ duration: fadeDur(180) }} out:fade={{ duration: fadeDur(120) }}>
-          <a href="#/projects/{p.id}" class="prow" class:current={projectId === p.id} class:off={!p.enabled} aria-current={projectId === p.id ? 'page' : undefined}>
-            <span class="pn tabular">{i + 1}</span>
-            <span class="pname">{p.name}</span>
-            <span class="pglyphs">
-              {#if working === p.id}<Spinner size={12} label="Autopilot is working here" />{/if}
-              {#if blocked > 0}<span class="blocked tabular" aria-label="{blocked} blocked"><Icon name="block" size={12} />{blocked}</span>{/if}
-              {#if rdy > 0}<span class="badge badge-usage tabular" aria-label="{rdy} ready to push">{rdy}</span>{/if}
-              {#if !p.enabled}<span class="paused">paused</span>{/if}
-            </span>
-          </a>
-        </li>
-      {/each}
-      <li>
-        <a href="#/projects/new" class="prow add"><span class="pn"><Icon name="plus" size={14} /></span><span class="pname">Add project</span></a>
+  <ul class="navlist" style="--idx: {idx}">
+    <li class="bar-li" aria-hidden="true"><span class="bar" class:off={idx < 0}></span></li>
+    {#each NAV as item, i (item.id)}
+      {@const active = route.parts[0] === item.match || (!route.parts[0] && item.match === '')}
+      <li class="stagger" style="--i: {i}">
+        <a href={item.href} class="nav-item" class:active aria-current={active ? 'page' : undefined}>
+          <Icon name={item.icon} size={18} />
+          <span class="lbl">{item.label}</span>
+          <span class="nb">{@render badges(item.id)}</span>
+        </a>
       </li>
-    </ol>
+    {/each}
+  </ul>
 
-    <div class="foot">
-      <UpdateButton />
-      <div class="conn-row">
-        <StatusDot tone={linkTone} label={linkText} />
-        <span class="conn-t">{linkText}</span>
-        <button class="btn btn-ghost btn-icon btn-xs" type="button" onclick={() => (ui.shortcutsOpen = true)} aria-label="Keyboard shortcuts" use:tooltip={{ text: 'Keyboard shortcuts', placement: 'top' }}>
-          <Icon name="keyboard" size={16} />
-        </button>
-      </div>
-      <p class="ver">v{app.state?.version ?? ''} · <a href="#/privacy" aria-current={route.parts[0] === 'privacy' ? 'page' : undefined}>Data stays on this machine</a></p>
-      <div class="foot-ctl">
-        <Segmented options={THEMES} value={theme} label="Theme" size="sm" fit onchange={setTheme} />
-      </div>
+  <div class="plabel t-label" id="side-projects">Projects</div>
+  <ol class="plist" aria-labelledby="side-projects">
+    {#each app.state?.projects ?? [] as p, i (p.id)}
+      {@const blocked = blockedFor(p.id)}
+      {@const rdy = readyFor(p.id)}
+      <li animate:flip={{ duration: dur(240) }} in:fade={{ duration: fadeDur(180) }} out:fade={{ duration: fadeDur(120) }}>
+        <a href="#/projects/{p.id}" class="prow" class:current={projectId === p.id} class:off={!p.enabled} aria-current={projectId === p.id ? 'page' : undefined}>
+          <span class="pn tabular">{i + 1}</span>
+          <span class="pname">{p.name}</span>
+          <span class="pglyphs">
+            {#if working === p.id}<Spinner size={12} label="Autopilot is working here" />{/if}
+            {#if blocked > 0}<span class="blocked tabular" aria-label="{blocked} blocked"><Icon name="block" size={12} />{blocked}</span>{/if}
+            {#if rdy > 0}<span class="badge badge-usage tabular" aria-label="{rdy} ready to push">{rdy}</span>{/if}
+            {#if !p.enabled}<span class="paused">paused</span>{/if}
+          </span>
+        </a>
+      </li>
+    {/each}
+    <li>
+      <a href="#/projects/new" class="prow add"><span class="pn"><Icon name="plus" size={14} /></span><span class="pname">Add project</span></a>
+    </li>
+  </ol>
+
+  <div class="foot">
+    <UpdateButton />
+    <div class="conn-row">
+      <StatusDot tone={linkTone} label={linkText} />
+      <span class="conn-t">{linkText}</span>
+      <button class="btn btn-ghost btn-icon btn-xs" type="button" onclick={() => (ui.shortcutsOpen = true)} aria-label="Keyboard shortcuts" use:tooltip={{ text: 'Keyboard shortcuts', placement: 'top' }}>
+        <Icon name="keyboard" size={16} />
+      </button>
     </div>
-  </nav>
-{/if}
+    <p class="ver">v{app.state?.version ?? ''} · <a href="#/privacy" aria-current={route.parts[0] === 'privacy' ? 'page' : undefined}>Data stays on this machine</a></p>
+  </div>
+</nav>
 
 <style>
   .side {
@@ -189,10 +126,6 @@
     height: 100%;
     min-height: 0;
     background: linear-gradient(160deg, var(--surface-1), var(--surface-2) 60%);
-    border-right: 1px solid var(--line);
-  }
-  .grow {
-    flex: 1;
   }
   .newdot {
     width: 8px;
@@ -239,7 +172,7 @@
     --step: 42px;
   }
   .full .bar {
-    left: -12px;
+    left: -8px;
     top: 8px;
     height: 24px;
   }
@@ -258,6 +191,27 @@
     font-weight: 600;
     letter-spacing: -0.04em;
     color: var(--ink-1);
+  }
+  /* The theme button swaps its icon with a small turn. */
+  .theme-btn {
+    display: inline-grid;
+  }
+  .theme-ico {
+    grid-area: 1 / 1;
+    display: inline-flex;
+    animation: theme-turn var(--dur-4) var(--ease-spring);
+  }
+  @keyframes theme-turn {
+    from {
+      opacity: 0;
+      transform: rotate(-90deg) scale(0.6);
+    }
+  }
+  /* The destinations arrive one after another as the popup opens. */
+  .stagger {
+    --rise: 6px;
+    animation: rise var(--dur-4) var(--ease-out) backwards;
+    animation-delay: calc(60ms + var(--i) * 28ms);
   }
   .actions {
     display: grid;
@@ -426,7 +380,7 @@
     flex: 1;
   }
   .ver {
-    margin: 0 0 10px 16px;
+    margin: 0 0 0 16px;
     font-size: calc(12px * var(--fs, 1));
     line-height: calc(16px * var(--fs, 1));
     color: var(--ink-3);
@@ -442,96 +396,6 @@
   .ver a[aria-current='page'] {
     color: var(--ink-1);
   }
-  .foot-ctl :global(.seg) {
-    width: 100%;
-  }
-  .foot-ctl {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  /* ---- rail ---- */
-  .rail {
-    align-items: center;
-    padding: 12px 0;
-    gap: 6px;
-  }
-  .rail .bar {
-    top: 10px;
-    height: 34px;
-  }
-  .rail .navlist {
-    --step: 58px;
-    width: 100%;
-    margin-top: 10px;
-  }
-  .brand-link {
-    display: inline-flex;
-    border-radius: var(--r-md);
-  }
-  .railbtn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 36px;
-    height: 36px;
-    border-radius: var(--r-md);
-    color: var(--ink-3);
-    transition:
-      background-color var(--dur-2),
-      color var(--dur-2);
-  }
-  .railbtn:hover {
-    background: var(--hover);
-    color: var(--ink-1);
-  }
-  .rail-item {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 3px;
-    height: 54px;
-    margin: 0 6px 4px;
-    border-radius: var(--r-md);
-    color: var(--ink-3);
-    transition:
-      background-color var(--dur-2),
-      color var(--dur-2);
-  }
-  .rail-item:hover,
-  .rail-item.active {
-    background: var(--usage-wash);
-    color: var(--usage-ink);
-  }
-  .rail-ico {
-    position: relative;
-    display: inline-flex;
-  }
-  .rail-badge {
-    position: absolute;
-    top: -5px;
-    right: -9px;
-    display: inline-flex;
-  }
-  .rail-lbl {
-    /* the 72px rail: labels follow the text size only up to 115% */
-    font-size: calc(11px * min(var(--fs, 1), 1.15));
-    line-height: calc(13px * min(var(--fs, 1), 1.15));
-    font-weight: 550;
-  }
-  .rail-foot {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 4px;
-  }
-  .conn {
-    display: inline-flex;
-    padding: 8px;
-  }
 
   @media (pointer: coarse) {
     .full .navlist {
@@ -545,10 +409,6 @@
       min-height: 44px;
     }
     .prow {
-      min-height: 44px;
-    }
-    .railbtn {
-      width: 44px;
       min-height: 44px;
     }
     /* A bigger hit area for the inline link, without moving the line. */

@@ -12,7 +12,6 @@
   let { statusEl = $bindable<HTMLButtonElement | undefined>(undefined) }: { statusEl?: HTMLButtonElement } = $props();
 
   const onDash = $derived(route.parts.length === 0);
-  const navOpen = $derived(media.desktop ? ui.sidebar : shell.overlay);
   const now = $derived(new Date(app.now));
   const greeting = $derived.by(() => {
     const h = now.getHours();
@@ -34,7 +33,7 @@
 </script>
 
 <header class="top" class:scrolled>
-  <button class="btn btn-ghost btn-icon menu-btn" type="button" onclick={toggleNav} aria-label={navOpen ? 'Hide sidebar' : 'Open navigation'} aria-expanded={navOpen} aria-controls="sidebar-navigation">
+  <button class="btn btn-ghost btn-icon menu-btn" type="button" onclick={toggleNav} aria-label="Open navigation" aria-expanded={shell.overlay} aria-controls="sidebar-navigation">
     <Icon name="menu" size={22} />
   </button>
 
