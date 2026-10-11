@@ -1,18 +1,18 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
-  import BrandMark from '../ui/BrandMark.svelte';
   import Keys from './Keys.svelte';
   import StatusCluster from './StatusCluster.svelte';
   import { app, ui } from '../lib/store.svelte.ts';
   import { route } from '../lib/router.svelte.ts';
   import { media } from '../lib/media.svelte.ts';
   import { tooltip } from '../lib/tooltip.ts';
-  import { newPrompt, shell } from '../lib/commands.svelte.ts';
+  import { newPrompt, shell, toggleNav } from '../lib/commands.svelte.ts';
   import { pageTitle } from './pagetitle.svelte.ts';
 
   let { statusEl = $bindable<HTMLButtonElement | undefined>(undefined) }: { statusEl?: HTMLButtonElement } = $props();
 
   const onDash = $derived(route.parts.length === 0);
+  const navOpen = $derived(media.desktop ? ui.sidebar : shell.overlay);
   const now = $derived(new Date(app.now));
   const greeting = $derived.by(() => {
     const h = now.getHours();
@@ -34,11 +34,9 @@
 </script>
 
 <header class="top" class:scrolled>
-  {#if media.phone}
-    <button class="mark" type="button" onclick={() => (shell.overlay = true)} aria-label="Open navigation" aria-expanded={shell.overlay}>
-      <BrandMark size={30} />
-    </button>
-  {/if}
+  <button class="btn btn-ghost btn-icon menu-btn" type="button" onclick={toggleNav} aria-label={navOpen ? 'Hide sidebar' : 'Open navigation'} aria-expanded={navOpen} aria-controls="sidebar-navigation">
+    <Icon name="menu" size={22} />
+  </button>
 
   <div class="title" aria-hidden={!onDash}>
     {#if onDash}
@@ -93,12 +91,10 @@
     border-bottom-color: var(--line-subtle);
     box-shadow: var(--e2);
   }
-  .mark {
+  .menu-btn {
     display: inline-flex;
     flex-shrink: 0;
     margin-left: -4px;
-    padding: 2px;
-    border-radius: var(--r-md);
   }
   .title {
     flex: 1;
@@ -188,8 +184,7 @@
       width: 44px;
       height: 44px;
     }
-    /* The phone's menu button: a 44px target around the 30px mark. */
-    .mark {
+    .menu-btn {
       align-items: center;
       justify-content: center;
       width: 44px;

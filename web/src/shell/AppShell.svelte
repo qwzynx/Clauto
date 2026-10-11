@@ -32,7 +32,7 @@
   let main = $state<HTMLElement>();
   let statusEl = $state<HTMLButtonElement>();
 
-  const mode = $derived(media.phone ? 'phone' : media.desktop && ui.sidebar ? 'full' : 'rail');
+  const mode = $derived(media.phone ? 'phone' : media.desktop && ui.sidebar ? 'full' : 'hidden');
   const page = $derived(route.parts[0] ?? '');
   const wide = $derived(page === '' || page === '_kit');
   // Remount (and replay the page entrance) when the page changes; Settings keeps its state across sections.
@@ -134,15 +134,9 @@
   <a class="skip" href="#main-content" onclick={skipToMain}>Skip to content</a>
   <div class="backdrop" aria-hidden="true"></div>
 
-  {#if mode !== 'phone'}
-    <aside class="nav" inert={shell.overlay}>
-      {#if mode === 'full'}
-        <Sidebar variant="full" ontoggle={() => toggleSidebar(false)} toggleLabel="Collapse sidebar" />
-      {:else if media.desktop}
-        <Sidebar variant="rail" ontoggle={() => toggleSidebar(true)} toggleLabel="Expand sidebar" />
-      {:else}
-        <Sidebar variant="rail" ontoggle={() => (shell.overlay = true)} toggleLabel="Open navigation" />
-      {/if}
+  {#if mode === 'full'}
+    <aside id="sidebar-navigation" class="nav" inert={shell.overlay}>
+      <Sidebar variant="full" ontoggle={() => toggleSidebar(false)} toggleLabel="Hide sidebar" />
     </aside>
   {/if}
 
@@ -183,7 +177,7 @@
   {#if shell.overlay}
     <div class="overlay">
       <button class="scrim" type="button" tabindex="-1" aria-label="Close navigation" onclick={() => (shell.overlay = false)} transition:fade={{ duration: dur(220) }}></button>
-      <div class="drawer" bind:this={panel} role="dialog" aria-modal="true" aria-label="Navigation" transition:fly={{ x: -300, duration: dur(260), opacity: 1 }}>
+      <div id="sidebar-navigation" class="drawer" bind:this={panel} role="dialog" aria-modal="true" aria-label="Navigation" transition:fly={{ x: -300, duration: dur(260), opacity: 1 }}>
         <Sidebar variant="full" overlay onclose={() => (shell.overlay = false)} />
       </div>
     </div>
@@ -211,8 +205,7 @@
     --topbar-h: calc(52px + env(safe-area-inset-top));
     --tabbar-h: 56px;
   }
-  .shell.rail {
-    --nav-w: 72px;
+  .shell.hidden {
     --gutter: 24px;
   }
   .shell.full {
@@ -220,7 +213,7 @@
     --gutter: 24px;
   }
   @media (min-width: 1280px) {
-    .shell.rail {
+    .shell.hidden {
       --gutter: 32px;
     }
   }

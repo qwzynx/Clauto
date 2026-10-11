@@ -1,5 +1,5 @@
 import type { AppState, BoardEvent, Preview, Provider, PushEvent, RefineJob, RunSummary, ShipJob } from '../../../shared/types.ts';
-import { PREF, onClearPrefs, readPref, writePref } from './prefs.svelte.ts';
+import { onClearPrefs } from './prefs.svelte.ts';
 import { a11y } from './a11y.svelte.ts';
 
 /** One button on a toast ("Undo"). The toast closes once it has run. */
@@ -66,8 +66,8 @@ export const ui = $state({
   activeRunId: null as number | null,
   /** Whether the dashboard's Now panel is on screen (the top bar shows status when it isn't). */
   nowVisible: true,
-  /** Sidebar expanded on ≥1280 (persisted). Use toggleSidebar(). */
-  sidebar: readPref<boolean>(PREF.sidebar, true),
+  /** Desktop sidebar visibility for this session. Use toggleSidebar(). */
+  sidebar: false,
 });
 
 /** In-flight mutations from lib/actions.ts (re-exported there as `pending`). */
@@ -94,9 +94,8 @@ export function setPreview(projectId: number, preview: Preview | null) {
 
 export function toggleSidebar(open = !ui.sidebar) {
   ui.sidebar = open;
-  writePref(PREF.sidebar, open);
 }
-onClearPrefs(() => (ui.sidebar = true));
+onClearPrefs(() => (ui.sidebar = false));
 
 // ---- toasts ----------------------------------------------------------------
 
