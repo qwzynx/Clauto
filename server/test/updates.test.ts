@@ -39,7 +39,7 @@ function buildableCheckout() {
   return f;
 }
 const inApp = (root: string, progress: (message: string) => void = () => {}) => ({ root, progress, stopWidget: () => {} });
-const available: UpdateCheck = { currentCommit: 'old', latestCommit: 'new', commitsBehind: 1 };
+const available: UpdateCheck = { currentCommit: 'old', latestCommit: 'new', commitsBehind: 1, needsBuild: false };
 const deferred = <T>() => {
   let resolve!: (value: T) => void;
   let reject!: (reason: Error) => void;
@@ -57,6 +57,7 @@ test('checks the configured upstream by commit without changing local files or H
   assert.equal(result.commitsBehind, 1);
   assert.equal(result.currentCommit, initial);
   assert.equal(result.latestCommit, git(f.remote, 'rev-parse', 'HEAD'));
+  assert.equal(result.needsBuild, true, 'this checkout was never built');
   assert.equal(git(f.local, 'rev-parse', 'HEAD'), initial);
   assert.equal(git(f.local, 'status', '--porcelain'), '');
 });
@@ -211,4 +212,27 @@ test('the in-app update runs the clauto update steps: pull, install, build and m
   git(f.remote, 'commit', '-m', 'broken build');
   await assert.rejects(update(4798, inApp(f.local)), /broken build/);
   assert.equal(readFileSync(join(f.local, 'web/dist/.built-commit'), 'utf8'), builtAt, 'a failed build cannot be marked installed');
+});
+
+test('a stale build shows an update even with nothing to pull, matching what clauto update would do', async () => {
+  const f = buildableCheckout();
+  const updates = new Updates({ check: () => checkForUpdates(f.local), install: (progress) => update(4798, inApp(f.local, progress)), restart: () => {} }, () => {});
+  git(f.local, 'pull', '--ff-only'); // the code is current, but the app was never built from it
+  let status = await updates.check();
+  assert.equal(status.commitsBehind, 0);
+  assert.equal(status.canUpdate, true);
+  assert.match(status.message, /rebuild/);
+  await updates.start();
+  for (let i = 0; i < 1000 && updates.status.state === 'updating'; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(updates.status.state, 'restarting');
+  assert.equal(readFileSync(join(f.local, 'web/dist/index.html'), 'utf8'), 'new');
+
+  // A local commit (made in this checkout, or pushed from it) leaves the build behind HEAD again.
+  writeFileSync(join(f.local, 'app.txt'), 'local commit');
+  git(f.local, 'commit', '-am', 'local commit');
+  const fresh = new Updates({ check: () => checkForUpdates(f.local), install: async () => {}, restart: () => {} }, () => {});
+  status = await fresh.check();
+  assert.equal(status.canUpdate, true);
+  await update(4798, inApp(f.local));
+  assert.equal((await fresh.check()).canUpdate, false, 'once built, both agree there is nothing to do');
 });

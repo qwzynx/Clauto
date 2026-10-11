@@ -74,7 +74,7 @@ function markBuilt(root = repoRoot()) {
   }
 }
 
-function webBuiltAtHead(root = repoRoot()): boolean {
+export function webBuiltAtHead(root = repoRoot()): boolean {
   try {
     return webBuilt(root) && readFileSync(builtMarker(root), 'utf8').trim() === headCommit(root);
   } catch {

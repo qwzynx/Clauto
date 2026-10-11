@@ -2,6 +2,7 @@ import crossSpawn from 'cross-spawn';
 import { randomUUID } from 'node:crypto';
 import type { UpdateStatus } from '../../shared/types.ts';
 import { killTree, npmEnv } from './platform.ts';
+import { webBuiltAtHead } from './launcher.ts';
 
 /** Run without blocking the API, showing a console, or asking for credentials at startup. */
 export function updateCommand(root: string, command: string, args: string[], timeout = 30_000): Promise<string> {
@@ -33,11 +34,14 @@ export interface UpdateCheck {
   currentCommit: string;
   latestCommit: string;
   commitsBehind: number;
+  /** The web build isn't from HEAD: `clauto update` would rebuild and restart even with nothing to pull. */
+  needsBuild: boolean;
 }
 
 /**
- * Compare commits, since pre-release installs all report the same package version. Looks at the same upstream
- * `clauto update` pulls from, and only fetches: nothing in the checkout changes.
+ * Whether `clauto update` has anything to do: new commits on the upstream it pulls from, or a web build that
+ * isn't from HEAD. Compares commits, since pre-release installs all report the same package version. Only
+ * fetches: nothing in the checkout changes.
  */
 export async function checkForUpdates(root: string): Promise<UpdateCheck> {
   const git = (...args: string[]) => updateCommand(root, 'git', args);
@@ -55,7 +59,7 @@ export async function checkForUpdates(root: string): Promise<UpdateCheck> {
   const currentCommit = await git('rev-parse', 'HEAD');
   const latestCommit = await git('rev-parse', '@{upstream}');
   const behind = Number(await git('rev-list', '--count', 'HEAD..@{upstream}'));
-  return { currentCommit, latestCommit, commitsBehind: behind };
+  return { currentCommit, latestCommit, commitsBehind: behind, needsBuild: !webBuiltAtHead(root) };
 }
 
 export interface UpdateDriver {
@@ -104,12 +108,13 @@ export class Updates {
     if (!fresh && this.status.checkedAt && Date.now() - this.status.checkedAt < 10_000) return Promise.resolve(this.status);
     this.set({ state: 'checking', canUpdate: false, message: 'Checking for updates…', error: null });
     this.checking = this.driver.check().then((result) => {
-      const available = result.commitsBehind > 0 || this.retryInstall;
+      const { needsBuild, ...commits } = result;
+      const available = commits.commitsBehind > 0 || needsBuild || this.retryInstall;
       this.set({
-        ...result,
+        ...commits,
         state: available ? 'available' : 'current',
         checkedAt: Date.now(), canUpdate: available,
-        message: this.retryInstall ? 'Retry the update to finish installing it.' : available ? 'An update is available.' : 'Clauto is up to date.',
+        message: this.retryInstall ? 'Retry the update to finish installing it.' : commits.commitsBehind > 0 ? 'An update is available.' : needsBuild ? 'Clauto needs a rebuild to run the latest code.' : 'Clauto is up to date.',
         error: null,
       });
       return this.status;

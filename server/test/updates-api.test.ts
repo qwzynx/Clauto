@@ -21,7 +21,7 @@ function fixture(driver: UpdateDriver) {
   return inst;
 }
 afterEach(() => { for (const app of live.splice(0)) app.close(); });
-const check = async () => ({ currentCommit: 'old', latestCommit: 'new', commitsBehind: 1 });
+const check = async () => ({ currentCommit: 'old', latestCommit: 'new', commitsBehind: 1, needsBuild: false });
 const request = (app: App, path: string, body?: object, address = '127.0.0.1', headers = {}) => app.app.request(`/api${path}`, {
   method: body === undefined ? 'GET' : 'POST',
   headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
@@ -79,7 +79,7 @@ test('install responds asynchronously, keeps reads available, and blocks new wor
 
 test('no update available installs nothing and keeps the app running', async () => {
   const app = fixture({
-    check: async () => ({ currentCommit: 'new', latestCommit: 'new', commitsBehind: 0 }),
+    check: async () => ({ currentCommit: 'new', latestCommit: 'new', commitsBehind: 0, needsBuild: false }),
     install: async () => assert.fail('must not install'), restart: () => assert.fail('must not restart'),
   });
   const response = await request(app, '/updates/install', {});
@@ -128,7 +128,7 @@ test('a failed install stays retryable after restarting the server on the newly 
   first.close();
   let installed = false;
   const second = createApp({ db: new Db(file), updates: {
-    check: async () => ({ currentCommit: 'new', latestCommit: 'new', commitsBehind: 0 }),
+    check: async () => ({ currentCommit: 'new', latestCommit: 'new', commitsBehind: 0, needsBuild: false }),
     install: async () => { installed = true; }, restart: () => {},
   } });
   live.push(second);
