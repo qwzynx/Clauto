@@ -32,7 +32,7 @@
   let main = $state<HTMLElement>();
   let statusEl = $state<HTMLButtonElement>();
 
-  const mode = $derived(media.phone ? 'phone' : media.desktop && ui.sidebar ? 'full' : 'hidden');
+  const mode = $derived(media.phone ? 'phone' : media.desktop && ui.sidebar ? 'full' : 'collapsed');
   const page = $derived(route.parts[0] ?? '');
   const wide = $derived(page === '' || page === '_kit');
   // Remount (and replay the page entrance) when the page changes; Settings keeps its state across sections.
@@ -205,7 +205,7 @@
     --topbar-h: calc(52px + env(safe-area-inset-top));
     --tabbar-h: 56px;
   }
-  .shell.hidden {
+  .shell.collapsed {
     --gutter: 24px;
   }
   .shell.full {
@@ -213,7 +213,7 @@
     --gutter: 24px;
   }
   @media (min-width: 1280px) {
-    .shell.hidden {
+    .shell.collapsed {
       --gutter: 32px;
     }
   }
