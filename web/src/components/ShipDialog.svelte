@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { fade } from 'svelte/transition';
-  import type { BranchChange, CardFate, ChangesView, Project, RefineJob, ShipJob } from '../../../shared/types.ts';
+  import { providerEfforts, type BranchChange, type CardFate, type ChangesView, type ModelOptions, type Project, type Provider, type RefineJob, type Rung, type ShipJob } from '../../../shared/types.ts';
   import { api } from '../lib/api.ts';
   import { app, toast } from '../lib/store.svelte.ts';
   import { copyText } from '../lib/clipboard.ts';
@@ -19,6 +19,7 @@
   import TryButton from './TryButton.svelte';
   import { reviewSummary } from '../../../shared/review.ts';
   import ReviewSummary from './projects/ReviewSummary.svelte';
+  import RungPicker from './settings/RungPicker.svelte';
   import MergeConflictHelp from './MergeConflictHelp.svelte';
 
   // Review & push: pick the finished cards, merge them into the base branch and push. Frozen props.
@@ -41,6 +42,25 @@
   let refining = $state<string | null>(null);
   let followUp = $state('');
   let refineSending = $state(false);
+  let refineChoices = $state<Record<string, Rung>>({});
+  let refineModels = $state<Partial<Record<Provider, ModelOptions>>>({});
+  let loadingModels = $state<Partial<Record<Provider, boolean>>>({});
+
+  $effect(() => {
+    const provider = view?.branches.find((b) => b.branch === refining)?.refineChoice?.provider;
+    if (provider && !refineModels[provider] && !loadingModels[provider]) void loadRefineModels(provider);
+  });
+
+  async function loadRefineModels(provider: Provider) {
+    loadingModels[provider] = true;
+    try {
+      refineModels[provider] = await api.get<ModelOptions>(`/models/options?provider=${provider}`);
+    } catch (e) {
+      refineModels[provider] = { models: [], error: (e as Error).message };
+    } finally {
+      loadingModels[provider] = false;
+    }
+  }
 
   onMount(() => {
     load();
@@ -49,6 +69,9 @@
   async function load() {
     try {
       view = await api.get<ChangesView>(`/projects/${project.id}/changes`);
+      for (const b of view.branches) {
+        if (b.refineChoice && !refineChoices[b.branch]) refineChoices[b.branch] = { model: b.refineChoice.model, effort: b.refineChoice.effort };
+      }
       selected = new Set(view.branches.filter((b) => b.ready).map((b) => b.branch));
       if (view.refine?.state === 'running') refining = view.refine.branch;
       loadError = null;
@@ -92,7 +115,7 @@
     if (!prompt || refineSending) return;
     refineSending = true;
     try {
-      app.refine[project.id] = await api.post<RefineJob>(`/projects/${project.id}/refine`, { branch: b.branch, prompt });
+      app.refine[project.id] = await api.post<RefineJob>(`/projects/${project.id}/refine`, { branch: b.branch, prompt, ...refineChoices[b.branch] });
       followUp = '';
     } catch (e) {
       toast('error', 'Could not send the follow-up', (e as Error).message);
@@ -461,6 +484,19 @@
                   <p class="rhint">Tell the AI what to change. It continues this card's own session on <code>{b.branch}</code>, commits the result there and runs the tests again. The card stays here, so you can try it and prompt again until it's right.</p>
                 {/if}
                 {#if !mine || mine.state !== 'running'}
+                  {#if b.refineChoice && refineChoices[b.branch]}
+                    <RungPicker
+                      bind:rung={refineChoices[b.branch]}
+                      id="refine-{b.cardId ?? b.branch}"
+                      options={refineModels[b.refineChoice.provider]?.models ?? []}
+                      efforts={providerEfforts(b.refineChoice.provider)}
+                      label="follow-up on {b.title}"
+                      disabled={refineSending}
+                    />
+                    {#if refineModels[b.refineChoice.provider]?.error}
+                      <p class="rwarn">Couldn't load the model list. Choose “Other model…” to enter a name.</p>
+                    {/if}
+                  {/if}
                   <textarea
                     class="input"
                     rows="3"

@@ -2373,6 +2373,8 @@ test('review: a follow-up prompt refines a card on its branch, in the card\'s ow
   const p = f.db.listProjects()[0];
   const [b] = (await apiGet(f, `/projects/${p.id}/changes`)).branches;
   const session = (f.db.sql.prepare('SELECT session_id FROM tasks').get() as { session_id: string }).session_id;
+  const originalChoice = rungOf(fakeCalls(f.log).at(-1)!);
+  assert.deepEqual(b.refineChoice, { provider: 'claude', ...originalChoice });
 
   assert.equal((await apiPost(f, `/projects/${p.id}/refine`, { branch: b.branch, prompt: '  ' })).status, 400);
   assert.equal((await apiPost(f, `/projects/${p.id}/refine`, { branch: 'main', prompt: 'x' })).status, 400);
@@ -2385,6 +2387,7 @@ test('review: a follow-up prompt refines a card on its branch, in the card\'s ow
   assert.deepEqual([job.state, job.testsPassed, job.commits, job.error], ['done', true, 1, null]);
   const last = fakeCalls(f.log).at(-1)!;
   assert.equal(last.resume, session, 'continues the card\'s session');
+  assert.deepEqual(rungOf(last), originalChoice, 'omitted options keep the card\'s model and effort');
   assert.match(last.prompt, /Sort it by date too/);
   assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
   assert.equal(sh(f.repo, 'rev-list', '--count', `main..${b.branch}`), '2');
@@ -2403,13 +2406,14 @@ test('review: a follow-up starts a new session from the card when the old one is
   const p = f.db.listProjects()[0];
   const [b] = (await apiGet(f, `/projects/${p.id}/changes`)).branches;
 
-  assert.equal((await apiPost(f, `/projects/${p.id}/refine`, { branch: b.branch, prompt: 'Make the title bold' })).status, 200);
+  assert.equal((await apiPost(f, `/projects/${p.id}/refine`, { branch: b.branch, prompt: 'Make the title bold', model: 'opus', effort: 'high' })).status, 200);
   // Nothing else may change the repo while it runs.
   assert.equal((await apiPost(f, `/projects/${p.id}/discard`, { branch: b.branch })).status, 409);
   await until(() => f.inst.shipper.refineJob(p.id)?.state !== 'running', 15000, 'follow-up finished');
   assert.equal(f.inst.shipper.refineJob(p.id)!.state, 'done');
   const last = fakeCalls(f.log).at(-1)!;
   assert.equal(last.resume, null);
+  assert.deepEqual(rungOf(last), { model: 'opus', effort: 'high' }, 'a fresh session keeps the requested options');
   assert.match(last.prompt, /Card:\n\[lose-session\] Tidy the header/);
   assert.match(last.prompt, /Make the title bold/);
 
@@ -2426,3 +2430,44 @@ test('review: a follow-up starts a new session from the card when the old one is
   assert.match(job.error!, /tests failed/);
   assert.equal((await apiGet(f, `/projects/${p.id}/changes`)).branches[0].testsPassed, false);
 });
+
+for (const provider of ['claude', 'codex'] as const) {
+  test(`review: ${provider} follow-ups use the selected model and effort in the card's session`, async () => {
+    const f = fixture(['Adjust the card']);
+    const log = provider === 'codex' ? join(f.base, 'codex.log') : f.log;
+    if (provider === 'codex') process.env.FAKE_CODEX_LOG = log;
+    try {
+      const p = addProject(f, { provider });
+      start(f);
+      await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'card in Testing');
+      f.inst.autopilot.pause();
+      const [b] = (await apiGet(f, `/projects/${p.id}/changes`)).branches;
+      assert.equal(b.refineChoice.provider, provider);
+      const session = (f.db.sql.prepare('SELECT session_id FROM tasks').get() as { session_id: string }).session_id;
+      const path = `/projects/${p.id}/refine`;
+      const body = { branch: b.branch, prompt: 'Adjust the spacing' };
+      for (const invalid of [{ model: '' }, { model: '  ' }, { model: 123 }, { effort: 'huge' }, { effort: null }]) {
+        assert.equal((await apiPost(f, path, { ...body, ...invalid })).status, 400);
+      }
+      if (provider === 'codex') {
+        assert.equal((await apiPost(f, path, { ...body, effort: 'max' })).status, 409);
+        assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+      }
+      const model = provider === 'claude' ? 'opus' : 'gpt-fake-mini';
+      const effort = 'xhigh';
+      assert.equal((await apiPost(f, path, { ...body, model: ` ${model} `, effort })).status, 200);
+      await until(() => f.inst.shipper.refineJob(p.id)?.state !== 'running', 15000, 'follow-up finished');
+      assert.equal(f.inst.shipper.refineJob(p.id)!.state, 'done');
+      const last = allCalls(log).at(-1)!;
+      assert.equal(last.resume, session);
+      assert.equal(last.args[last.args.indexOf('--model') + 1], model);
+      if (provider === 'claude') assert.equal(rungOf(last).effort, effort);
+      else assert.ok(last.args.includes('model_reasoning_effort="xhigh"'));
+      const run = f.db.sql.prepare('SELECT provider, model, effort FROM runs WHERE id = ?').get(f.inst.shipper.refineJob(p.id)!.runId);
+      assert.deepEqual({ ...run }, { provider, model, effort });
+      assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+    } finally {
+      if (provider === 'codex') delete process.env.FAKE_CODEX_LOG;
+    }
+  });
+}

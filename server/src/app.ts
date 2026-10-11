@@ -751,11 +751,13 @@ export function createApp(
   app.post('/api/projects/:id/refine', async (c) => {
     const p = db.getProject(Number(c.req.param('id')));
     if (!p) return c.json({ error: 'not found' }, 404);
-    const { branch, prompt } = await c.req.json<{ branch: string; prompt: string }>();
+    const { branch, prompt, model, effort } = await c.req.json<{ branch: string; prompt: string; model?: string; effort?: Effort }>();
     if (typeof branch !== 'string' || !branch.startsWith('clauto/')) return c.json({ error: 'branch must be a card branch' }, 400);
     if (typeof prompt !== 'string' || !prompt.trim()) return c.json({ error: 'empty prompt' }, 400);
+    if (model !== undefined && (typeof model !== 'string' || !model.trim())) return c.json({ error: 'model must be a non-empty string' }, 400);
+    if (effort !== undefined && !EFFORTS.includes(effort)) return c.json({ error: 'invalid effort' }, 400);
     try {
-      return c.json(await shipper.refine(p, branch, prompt));
+      return c.json(await shipper.refine(p, branch, prompt, { model: model?.trim(), effort }));
     } catch (e) {
       return c.json({ error: (e as Error).message }, 409);
     }

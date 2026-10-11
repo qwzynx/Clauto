@@ -480,6 +480,8 @@ export interface BranchChange {
   /** Board lane of the card, null when the card is gone. */
   lane: string | null;
   taskState: string | null;
+  /** The card's provider and default model/effort for a follow-up in review. */
+  refineChoice: (Rung & { provider: Provider }) | null;
   /** A failed merge that still needs to be resolved on this branch. */
   conflict: MergeConflict | null;
   summary: string | null;

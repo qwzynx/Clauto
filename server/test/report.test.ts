@@ -5,7 +5,7 @@ import type { BranchChange } from '../../shared/types.ts';
 
 test('review overview covers related cards, missing summaries, orphan branches and unpushed commits', () => {
   const branch: BranchChange = {
-    branch: 'clauto/a', cardId: 'a', title: 'Feature', lane: 'Testing', taskState: 'testing', conflict: null,
+    branch: 'clauto/a', cardId: 'a', title: 'Feature', lane: 'Testing', taskState: 'testing', refineChoice: null, conflict: null,
     cards: [{ cardId: 'a', title: 'First card', summary: 'Implemented the first part.', lane: 'Testing' },
       { cardId: 'b', title: 'Second card', summary: null, lane: 'Testing' }],
     summary: null, testsPassed: true, commits: [{ sha: 'abc', subject: 'Feature commit' }],

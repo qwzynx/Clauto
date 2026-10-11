@@ -10,7 +10,8 @@
     options,
     id = undefined,
     label,
-  }: { value: string; options: ModelOption[]; id?: string; label: string } = $props();
+    disabled = false,
+  }: { value: string; options: ModelOption[]; id?: string; label: string; disabled?: boolean } = $props();
 
   const OTHER = '\u0000other';
   const known = $derived(options.some((o) => o.id === value));
@@ -45,6 +46,7 @@
   <input
     bind:this={field}
     {id}
+    {disabled}
     class="input input-mono"
     bind:value={draft}
     aria-label={label}
@@ -61,5 +63,5 @@
     onblur={() => void close(true, false)}
   />
 {:else}
-  <Select bind:trigger={list} {id} {value} {label} options={choices} onchange={(v) => void pick(v)} />
+  <Select bind:trigger={list} {id} {value} {label} {disabled} options={choices} onchange={(v) => void pick(v)} />
 {/if}

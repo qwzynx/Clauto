@@ -1,4 +1,4 @@
-import type { BranchChange, CardFate, ChangesView, Choice, MergeConflict, Project, RefineJob, ShipJob } from '../../../shared/types.ts';
+import { providerEfforts, type BranchChange, type CardFate, type ChangesView, type Choice, type ManualOverride, type MergeConflict, type Project, type RefineJob, type ShipJob } from '../../../shared/types.ts';
 import type { Autopilot } from './loop.ts';
 import type { Ctx, TaskRow } from './task.ts';
 import type { ExecuteResult } from '../runner.ts';
@@ -108,6 +108,7 @@ export class Shipper {
         cards,
         lane: cards[0]?.lane ?? null,
         taskState: last?.state ?? null,
+        refineChoice: last?.model ? { provider: last.provider, model: last.model, effort: (last.effort as Choice['effort']) ?? 'medium' } : null,
         conflict: conflicts[branch]?.base === base && !(await g.isAncestor(p.dir, ref, branch)) ? conflicts[branch] : null,
         summary: on.length > 1 ? null : (last?.summary ?? null),
         testsPassed: last?.tests_passed === 1 ? true : last?.tests_passed === 0 ? false : null,
@@ -242,7 +243,7 @@ export class Shipper {
    * committed on the branch and the tests run again; the card stays where it is, ready to try again.
    * Returns at once with the run's id; progress arrives as 'refine' events and the run's own log.
    */
-  async refine(p: Project, branch: string, prompt: string): Promise<RefineJob> {
+  async refine(p: Project, branch: string, prompt: string, manual: ManualOverride = {}): Promise<RefineJob> {
     const ask = prompt.trim();
     if (!ask) throw new Error('Say what to change.');
     this.hold(p.id);
@@ -254,13 +255,15 @@ export class Shipper {
       const task = this.tasksByBranch(p.id).get(branch)?.at(-1);
       if (!task?.model) throw new Error('No card is on this branch to continue.');
       if (!added(this.c.settings(), task.provider)) throw new Error(`The card ran on ${task.provider}, which is no longer added. Add it again, or discard the work instead.`);
+      const effort = manual.effort ?? (task.effort as Choice['effort']) ?? 'medium';
+      if (!providerEfforts(task.provider).includes(effort)) throw new Error(`Effort ${effort} is not supported by ${task.provider}.`);
       const file = this.boardFile(p);
       const original = await g.currentBranch(p.dir);
       await g.checkout(p.dir, branch);
       const choice: Choice = {
         provider: task.provider,
-        model: task.model,
-        effort: (task.effort as Choice['effort']) ?? 'medium',
+        model: manual.model ?? task.model,
+        effort,
         appendNote: '',
         complexity: task.size ?? 0.5,
         preset: presetOf(p.dial),

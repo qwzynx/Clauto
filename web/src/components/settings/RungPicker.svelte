@@ -11,18 +11,19 @@
     options,
     efforts,
     label,
-  }: { rung: Rung; id: string; options: ModelOption[]; efforts: readonly Effort[]; label: string } = $props();
+    disabled = false,
+  }: { rung: Rung; id: string; options: ModelOption[]; efforts: readonly Effort[]; label: string; disabled?: boolean } = $props();
 
   const about = $derived(options.find((o) => o.id === rung.model)?.description);
 </script>
 
 <div class="rp">
   <Field label="Model" for="{id}-model" hint={about}>
-    <ModelSelect bind:value={rung.model} {options} id="{id}-model" label="Model for {label}" />
+    <ModelSelect bind:value={rung.model} {options} {disabled} id="{id}-model" label="Model for {label}" />
   </Field>
   <div class="field-like">
     <span class="fl">Effort</span>
-    <div class="seg-wrap"><Segmented options={efforts.map((e) => [e, e] as const)} bind:value={rung.effort} label="Effort for {label}" size="sm" /></div>
+    <div class="seg-wrap"><Segmented options={efforts.map((e) => [e, e] as const)} bind:value={rung.effort} {disabled} label="Effort for {label}" size="sm" /></div>
   </div>
 </div>
 
