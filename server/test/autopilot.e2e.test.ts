@@ -764,6 +764,22 @@ test('usage limit mid-task: remembers the reset, waits, then resumes the same se
   assert.equal(calls[1].resume, calls[0].session);
 });
 
+test('Codex sandbox startup failure leaves cards queued without blocking or starting task work', async () => {
+  const f = fixture(['[sandbox-error-codex] First job', 'Second job']);
+  addProject(f, { provider: 'codex' });
+  start(f);
+  await until(() => /unavailable/.test(f.inst.autopilot.status.reason), 10000, 'waiting on sandbox setup');
+  assert.equal(f.inst.autopilot.status.mode, 'waiting');
+  const l = lanes(f.boardFile);
+  assert.deepEqual(l.Blocked, []);
+  assert.deepEqual(l['This week'], ['[sandbox-error-codex] First job', 'Second job']);
+  assert.deepEqual(l.Doing, []);
+  assert.equal(f.db.sql.prepare('SELECT COUNT(*) AS n FROM tasks').get()!.n, 0);
+  const runs = f.db.sql.prepare("SELECT * FROM runs WHERE kind = 'task'").all();
+  assert.equal(runs.length, 0);
+  stop(f);
+});
+
 test('Claude down: cards wait instead of being blocked, checks back off, then the task resumes', async () => {
   const f = fixture(['First job', 'Second job']);
   const downFile = join(f.base, 'down');

@@ -831,6 +831,8 @@ codex login          # sign in with ChatGPT (not needed to bill an OpenAI API ke
 
 To bill an OpenAI API key rather than your ChatGPT plan, see [Subscription or API key](#subscription-or-api-key). Restart the service after installing a CLI so it sees the updated `PATH`. `CLAUTO_CODEX_BIN` can override the executable path.
 
+On Windows, Clauto explicitly prefers Codex's MXC sandbox with the elevated sandbox as a fallback. The unelevated restricted-token sandbox cannot enforce Clauto's vault read denials. If sandbox preparation fails, autopilot waits for the provider instead of blocking cards. Complete any required sandbox setup in Codex, then restart Clauto. Cards already blocked by an earlier startup failure can be moved back to **This week** to retry. See the [official Windows sandbox guide](https://developers.openai.com/codex/windows).
+
 - **Settings → Providers & billing** shows how each account stands and has the default provider.
 - **Settings → Models** has a ladder for each provider. Each step's model is chosen from a list: Claude's models, and the ones Codex lists for your ChatGPT account (read from the Codex CLI, which takes no usage). *Other model…* takes any name.
 - Codex's ladder starts as the CLI's default model at each of its efforts; add smaller models so small cards can run on them. Clauto runs Codex at efforts up to xhigh, so Max maps to xhigh.

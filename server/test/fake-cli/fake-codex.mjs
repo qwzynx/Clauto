@@ -28,6 +28,10 @@ if (args[0] === '--version') {
   const resume = args[1] === 'resume' ? args.at(-2) : null;
   const session = resume ?? randomUUID();
   if (process.env.FAKE_CODEX_LOG) appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify({ args, prompt, resume, session, hasApiKey: !!(process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY || process.env.CODEX_ACCESS_TOKEN), codexApiKey: process.env.CODEX_API_KEY ?? null, otherKeys: !!(process.env.OPENAI_API_KEY || process.env.CODEX_ACCESS_TOKEN) }) + '\n');
+  if (prompt.includes('[sandbox-error-codex]')) {
+    process.stderr.write('Failed to create session: failed to load AGENTS.md instructions for environment `local`: failed to prepare fs sandbox: failed to prepare windows sandbox wrapper: windows unelevated restricted-token sandbox cannot enforce deny-read restrictions\n');
+    process.exit(1);
+  }
   if (counter) writeFileSync(counter, String(used() + 2));
   out({ type: 'thread.started', thread_id: session });
   if (prompt.includes('[slow-codex]')) await new Promise((r) => setTimeout(r, 5000));

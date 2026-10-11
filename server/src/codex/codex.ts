@@ -33,7 +33,7 @@ export function strictSchema(schema: any): any {
   return out;
 }
 
-export function codexArgs(opts: RunOptions & { readOnly?: boolean; deniedPaths?: string[] }, schemaFile?: string): string[] {
+export function codexArgs(opts: RunOptions & { readOnly?: boolean; deniedPaths?: string[] }, schemaFile?: string, platform: NodeJS.Platform = process.platform): string[] {
   // A controlled profile preserves vault read denials, including on resumed sessions. Never bypass the sandbox.
   const fs: Record<string, string> = { ':root': 'read', ':workspace_roots': opts.readOnly ? 'read' : 'write' };
   for (const p of opts.deniedPaths ?? []) fs[p] = 'deny';
@@ -44,6 +44,10 @@ export function codexArgs(opts: RunOptions & { readOnly?: boolean; deniedPaths?:
     '-c', `forced_login_method=${opts.apiKey ? '"api"' : '"chatgpt"'}`, '-c', 'approval_policy="never"',
     '-c', 'default_permissions="clauto"', '-c', `permissions.clauto=${permissions}`,
     '-c', `model_reasoning_effort=${JSON.stringify(opts.effort === 'max' ? 'xhigh' : opts.effort)}`);
+  // --ignore-user-config also drops the user's Windows sandbox selection. The
+  // restricted-token fallback cannot enforce our vault read denials. Prefer MXC
+  // where available and use the elevated backend otherwise; never drop denials.
+  if (platform === 'win32') args.push('-c', 'features.prefer_mxc=true', '-c', 'windows.sandbox="elevated"');
   if (opts.model && opts.model !== 'default') args.push('--model', opts.model);
   if (schemaFile) args.push('--output-schema', schemaFile);
   if (opts.resumeId) args.push(opts.resumeId);
@@ -91,7 +95,9 @@ export async function runCodex(opts: RunOptions & { readOnly?: boolean; deniedPa
     if (!res.ok) {
       res.error = res.killed ? 'stopped' : res.error || out.stderrTail || out.nonJson.join('\n') || `codex exited with code ${out.code}`;
       res.rateLimited = !res.killed && RATE_LIMIT_RE.test(res.error);
-      res.unavailable = !res.killed && !res.rateLimited && (OUTAGE_RE.test(res.error) || /ENOENT|command not found|not recognized/i.test(res.error));
+      // A sandbox that cannot start is a provider/environment failure, not a
+      // failed card. Let autopilot park and retry without spending card retries.
+      res.unavailable = !res.killed && !res.rateLimited && (OUTAGE_RE.test(res.error) || /ENOENT|command not found|not recognized|failed to prepare (?:fs sandbox|windows sandbox wrapper)|windows unelevated restricted-token sandbox cannot enforce deny-read restrictions/i.test(res.error));
     }
     if (opts.jsonSchema && res.ok) {
       try { res.structured = JSON.parse(res.text); }

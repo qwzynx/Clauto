@@ -110,6 +110,31 @@ test('permissions survive resume, protect vaults and never bypass the sandbox', 
   assert.equal(schema.properties.commits.anyOf[0].items.additionalProperties, false);
 });
 
+test('Windows sandbox selection supports vault denials on fresh and resumed runs', () => {
+  for (const resumeId of [undefined, 'session']) {
+    for (const readOnly of [false, true]) {
+      const opts = { ...options, deniedPaths: ['C:\\Notes'], resumeId, readOnly };
+      const args = codexArgs(opts, undefined, 'win32');
+      assert.ok(args.includes('features.prefer_mxc=true'));
+      assert.ok(args.includes('windows.sandbox="elevated"'));
+      assert.ok(args.some((a) => a.includes('C:\\\\Notes') && a.includes('deny')));
+      for (const platform of ['linux', 'darwin'] as const) {
+        assert.ok(!codexArgs(opts, undefined, platform).some((a) => /windows\.sandbox|prefer_mxc/.test(a)));
+      }
+    }
+  }
+});
+
+test('Codex sandbox startup failures make the provider unavailable without consuming tokens', async () => {
+  const failed = await runCodex({ ...options, prompt: '[sandbox-error-codex]' });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.unavailable, true);
+  assert.equal(failed.rateLimited, false);
+  assert.equal(failed.sessionId, null);
+  assert.equal(failed.tokens.input, 0);
+  assert.match(failed.error ?? '', /cannot enforce deny-read restrictions/);
+});
+
 test('Codex distinguishes limits, task errors, missing binary and cancellation', async () => {
   assert.equal((await runCodex({ ...options, prompt: '[rate-codex]' })).rateLimited, true);
   const failed = await runCodex({ ...options, prompt: '[error-codex]' });
