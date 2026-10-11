@@ -33,6 +33,9 @@ export function updateCommand(root: string, command: string, args: string[], tim
 }
 
 export const webBuilt = (root: string) => existsSync(join(root, 'web/dist/index.html'));
+/** App updates always come from the official repository's main, never a configured fork or upstream. */
+export const UPDATE_REPOSITORY = 'https://github.com/qwzynx/Clauto.git';
+const updateRef = 'refs/clauto/updates/main';
 const builtMarker = (root: string) => join(root, 'web/dist/.built-commit');
 const headCommit = (root: string) => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true }).trim();
 
@@ -51,6 +54,27 @@ export function markBuilt(root: string) {
   }
 }
 
+/** Fetch only main into a private tracking ref, leaving local branches and upstream configuration intact. */
+export async function fetchUpdateMain(root: string, timeout = 30_000): Promise<string> {
+  await updateCommand(root, 'git', [
+    'fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--',
+    UPDATE_REPOSITORY, `+refs/heads/main:${updateRef}`,
+  ], timeout);
+  return updateCommand(root, 'git', ['rev-parse', '--verify', `${updateRef}^{commit}`]);
+}
+
+async function installedCommit(root: string, fallback: string): Promise<string> {
+  try {
+    if (!webBuilt(root)) return fallback;
+    const commit = readFileSync(builtMarker(root), 'utf8').trim();
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) return fallback;
+    await updateCommand(root, 'git', ['merge-base', '--is-ancestor', commit, fallback]);
+    return commit;
+  } catch {
+    return fallback;
+  }
+}
+
 export interface UpdateCheck {
   currentCommit: string;
   latestCommit: string;
@@ -58,24 +82,19 @@ export interface UpdateCheck {
   needsBuild: boolean;
 }
 
-/** Compare commits, since pre-release installs all report the same package version. */
+/** Compare the installed revision with GitHub main, since pre-release versions all report 1.0.0. */
 export async function checkForUpdates(root: string): Promise<UpdateCheck> {
   const git = (...args: string[]) => updateCommand(root, 'git', args);
-  let branch: string;
-  let remote: string;
+  let head: string;
   try {
-    branch = await git('symbolic-ref', '--quiet', '--short', 'HEAD');
-    remote = await git('config', '--get', `branch.${branch}.remote`);
-    await git('rev-parse', '--verify', '@{upstream}');
+    head = await git('rev-parse', '--verify', 'HEAD');
   } catch {
-    throw new Error('Updates require a Git checkout on a branch with a configured upstream. Use the installer to update this copy.');
+    throw new Error('Updates require a Git checkout. Use the installer to update this copy.');
   }
-  if (remote === '.') throw new Error('This branch tracks a local branch. Configure a remote upstream to check for updates.');
-  await git('fetch', '--quiet', '--no-tags', '--', remote);
-  const currentCommit = await git('rev-parse', 'HEAD');
-  const latestCommit = await git('rev-parse', '@{upstream}');
-  const behind = Number(await git('rev-list', '--count', 'HEAD..@{upstream}'));
-  return { currentCommit, latestCommit, commitsBehind: behind, needsBuild: !webBuiltAtHead(root, currentCommit) };
+  const latestCommit = await fetchUpdateMain(root);
+  const currentCommit = await installedCommit(root, head);
+  const behind = Number(await git('rev-list', '--count', `${currentCommit}..${latestCommit}`));
+  return { currentCommit, latestCommit, commitsBehind: behind, needsBuild: !webBuiltAtHead(root, head) };
 }
 
 export interface UpdateDriver {
@@ -124,12 +143,12 @@ export class Updates {
     if (!fresh && this.status.checkedAt && Date.now() - this.status.checkedAt < 10_000) return Promise.resolve(this.status);
     this.set({ state: 'checking', canUpdate: false, message: 'Checking for updates…', error: null });
     this.checking = this.driver.check().then((result) => {
-      const available = result.commitsBehind > 0 || result.needsBuild || this.retryInstall;
+      const available = result.commitsBehind > 0 || this.retryInstall;
       this.set({
         currentCommit: result.currentCommit, latestCommit: result.latestCommit, commitsBehind: result.commitsBehind,
         state: available ? 'available' : 'current',
         checkedAt: Date.now(), canUpdate: available,
-        message: this.retryInstall ? 'Retry the update to finish installing it.' : result.needsBuild && !result.commitsBehind ? 'The app needs to be rebuilt. Update to finish installing it.' : available ? 'An update is available.' : 'Clauto is up to date.',
+        message: this.retryInstall ? 'Retry the update to finish installing it.' : available ? 'An update from GitHub main is available.' : result.needsBuild ? 'GitHub main is current. Click to rebuild the app.' : 'Clauto is up to date.',
         error: null,
       });
       return this.status;
@@ -145,7 +164,7 @@ export class Updates {
     this.starting = true;
     try {
       // Checks are advisory. A click runs the terminal update pipeline even if a previous
-      // check said "current" or failed; git pull decides whether the checkout can advance.
+      // check said "current" or failed; the installer fast-forwards only to GitHub main.
       if (this.checking) await this.checking;
       if (!this.canInstall()) throw new UpdateConflict('A task, prompt or review is running. Wait for it to finish before updating.');
       const retry = this.retryInstall;

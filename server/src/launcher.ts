@@ -18,7 +18,7 @@ import {
 import { isMac, isWin, npmEnv, openAppWindow, which } from './platform.ts';
 import { VERSION } from './version.ts';
 import { desktopStale, stopDesktopProcesses } from './widget.ts';
-import { updateCommand, webBuilt, webBuiltAtHead, markBuilt } from './updates.ts';
+import { updateCommand, fetchUpdateMain, webBuilt, webBuiltAtHead, markBuilt } from './updates.ts';
 
 export const DEFAULT_PORT = 4711;
 
@@ -466,9 +466,20 @@ export async function update(port: number, opts: { root?: string; restart?: bool
     await updateCommand(root, cmd, args, 10 * 60_000);
   };
   const before = await updateCommand(root, 'git', ['rev-parse', 'HEAD']);
-  progress('Downloading the update…');
-  await run('git', ['pull', '--ff-only']);
+  const branch = await updateCommand(root, 'git', ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => '');
+  if (branch !== 'main') throw new Error('App updates install only on main. Switch this checkout to main before updating.');
+  progress('Downloading GitHub main…');
+  const latest = await fetchUpdateMain(root, 10 * 60_000);
+  if (before !== latest) {
+    try {
+      await updateCommand(root, 'git', ['merge-base', '--is-ancestor', before, latest]);
+    } catch {
+      throw new Error('Local main has commits outside GitHub main. Resolve them before updating; no local work was changed.');
+    }
+    await run('git', ['merge', '--ff-only', latest]);
+  }
   const after = await updateCommand(root, 'git', ['rev-parse', 'HEAD']);
+  if (after !== latest) throw new Error('The checkout changed during the update. Try again from main.');
   if (!opts.force && before === after && webBuiltAtHead(root)) {
     say('Already up to date.');
     return false;

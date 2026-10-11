@@ -43,7 +43,7 @@ Setup
                         install the background service and set a PIN
                         (--boot: start before login; Linux only)
   set-pin [pin]         set the PIN for LAN devices
-  update                git pull, reinstall dependencies, rebuild and restart
+  update                update from GitHub main, reinstall dependencies, rebuild and restart
   uninstall [--purge]   remove the service, command and launcher entry (--purge: also your data)
 
 Advanced

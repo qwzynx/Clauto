@@ -248,10 +248,10 @@ A checklist on the dashboard walks you through the same steps the first time.
 | `clauto start` / `stop` / `restart` | Control the background server |
 | `clauto logs -f` | Follow the server log |
 | `clauto set-pin` | Set or change the PIN for LAN devices |
-| `clauto update` | `git pull`, reinstall, rebuild and restart |
+| `clauto update` | Update from GitHub `main`, reinstall, rebuild and restart |
 | `clauto uninstall [--purge]` | Remove the service, command and launcher entry (`--purge` also deletes your data) |
 
-Clauto checks for updates in the background whenever the server starts or you open the app, including whether its web build is stale. Click **Check for updates** or **Update app** at the bottom of the sidebar to run the same update process as `clauto update`: pull the latest code, install dependencies, rebuild and restart Clauto, then reload the page. If the code and build are already current, it leaves the app running. Wait for running tasks, prompts and reviews to finish before updating. Git reports any local changes or divergent commits that prevent a fast-forward pull, without discarding your work.
+Clauto checks for updates in the background whenever the server starts or you open the app. Both the checker and `clauto update` fetch only the `main` branch of `https://github.com/qwzynx/Clauto.git`, regardless of configured remotes or upstreams. Availability compares that branch with the installed build's commit (or the checkout's commit before its first build). A missing or stale local build alone does not count as new GitHub code. Click **Check for updates** or **Update app** at the bottom of the sidebar to run the same update process as `clauto update`: fast-forward local `main` to GitHub `main`, install dependencies, rebuild and restart Clauto, then reload the page. A current build stays running; a missing or stale build can be rebuilt with the same button. Wait for running tasks, prompts and reviews to finish before updating. Installation requires a `main` checkout and preserves local work by refusing conflicting changes or commits outside GitHub `main`.
 
 With Chrome, Edge, Brave or Chromium installed, `clauto open` opens Clauto as its own app window; otherwise it opens in your default browser. Closing that window doesn't stop anything, because the background service does the work.
 
