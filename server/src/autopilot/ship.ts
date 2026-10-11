@@ -167,7 +167,7 @@ export class Shipper {
 
   /**
    * Throw a card branch's work away instead of merging it. Its cards go back to This week for
-   * another round, to the Backlog, or off the board. A copy pushed to the remote stays there.
+   * another round, to the Backlog, or off the board. Pushed copies are deleted too.
    */
   async discard(p: Project, branch: string, fate: CardFate = 'backlog'): Promise<ChangesView> {
     return this.discardMany(p, [branch], fate);

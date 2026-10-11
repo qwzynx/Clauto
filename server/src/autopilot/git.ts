@@ -5,7 +5,7 @@ import { canonical } from '../paths.ts';
 import { isWin } from '../platform.ts';
 
 /** Commit hooks (tests, linters) and network operations can take a while; everything else is quick. */
-const SLOW_GIT = new Set(['commit', 'push', 'fetch', 'pull']);
+const SLOW_GIT = new Set(['commit', 'push', 'fetch', 'pull', 'ls-remote']);
 
 export function git(cwd: string, args: string[], opts: { raw?: boolean } = {}): Promise<{ code: number; out: string; err: string }> {
   const slow = SLOW_GIT.has(args.find((a) => !a.startsWith('-')) ?? '');
@@ -289,9 +289,24 @@ export async function deleteBranch(dir: string, branch: string): Promise<void> {
   await ok(dir, ['branch', '-q', '-d', branch]);
 }
 
-/** Delete a card branch with its unmerged work: the user threw that work away in the review. */
+/** Delete a discarded card branch, including copies Clauto pushed to a remote. */
 export async function discardBranch(dir: string, branch: string): Promise<void> {
   if (!branch.startsWith('clauto/')) throw new Error(`refusing to delete non-clauto branch ${branch}`);
+  const refs = new Set((await ok(dir, ['for-each-ref', '--format=%(refname)', 'refs/remotes/'])).split('\n'));
+  const remotes = (await ok(dir, ['remote'])).split('\n').filter((remote) => remote && refs.has(`refs/remotes/${remote}/${branch}`));
+  // Remote failure must leave the local branch and card available for another discard attempt.
+  for (const remote of remotes) {
+    const ref = `refs/heads/${branch}`;
+    const found = await git(dir, ['ls-remote', '--exit-code', '--heads', remote, ref]);
+    if (found.code === 2) {
+      // Already deleted elsewhere: remove the stale tracking ref as well.
+      await ok(dir, ['update-ref', '-d', `refs/remotes/${remote}/${branch}`]);
+    } else if (found.code !== 0) {
+      throw new Error(`Could not check ${remote}/${branch}: ${found.err || found.out}`);
+    } else {
+      await ok(dir, ['push', remote, '--delete', ref]);
+    }
+  }
   await ok(dir, ['branch', '-q', '-D', branch]);
 }
 

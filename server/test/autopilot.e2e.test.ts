@@ -1296,13 +1296,15 @@ test('related cards get independent branches from the configured base and can be
 });
 
 test('review: discard shelves the card by default, with explicit options to delete or redo it', async () => {
-  const f = fixture(['[own-file] One', '[own-file] Two', '[own-file] Three']);
+  const f = fixture(['[own-file] One', '[own-file] Two', '[own-file] Three'], { remote: true });
+  addProject(f, { allowPush: true });
   start(f);
   await until(() => lanes(f.boardFile).Testing.length === 3, 25000, 'all cards in Testing');
   f.inst.autopilot.pause();
   const p = f.db.listProjects()[0];
   const view = await apiGet(f, `/projects/${p.id}/changes`);
   const [one, two, three] = view.branches.map((b: any) => b.branch);
+  const oldTip = sh(f.repo, 'rev-parse', three);
 
   assert.equal((await apiPost(f, `/projects/${p.id}/discard`, { branch: one, card: 'nowhere' })).status, 400);
   const res = await apiPost(f, `/projects/${p.id}/discard`, { branch: one, card: 'delete' });
@@ -1314,6 +1316,8 @@ test('review: discard shelves the card by default, with explicit options to dele
   assert.equal((await apiPost(f, `/projects/${p.id}/discard`, { branch: three, card: 'requeue' })).status, 409);
 
   assert.equal(sh(f.repo, 'branch', '--list', 'clauto/*'), '');
+  assert.equal(sh(f.remote, 'for-each-ref', '--format=%(refname)', 'refs/heads/clauto/'), '');
+  assert.equal(sh(f.repo, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/clauto/'), '');
   assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
   assert.equal(sh(f.repo, 'rev-list', '--count', 'main'), '1');
   const after = lanes(f.boardFile);
@@ -1324,16 +1328,58 @@ test('review: discard shelves the card by default, with explicit options to dele
   const events = f.db.sql.prepare("SELECT title, to_lane AS toLane FROM board_events WHERE note LIKE 'work discarded%' ORDER BY id").all() as { title: string; toLane: string }[];
   assert.deepEqual(events.map((e) => [e.title, e.toLane]), [['[own-file] One', 'Deleted'], ['[own-file] Two', 'Backlog'], ['[own-file] Three', 'This week']]);
 
-  // The requeued card is done again, on a branch of its own.
+  // Each retained card starts a new branch from the latest main, when it is needed again.
+  writeFileSync(join(f.repo, 'new-main.txt'), 'updated main\n');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'Update main after discard');
+  const main = sh(f.repo, 'rev-parse', 'main');
+  // A restored old ref must not make autopilot resume discarded work.
+  sh(f.repo, 'branch', three, oldTip);
   f.inst.autopilot.start();
   await until(() => lanes(f.boardFile).Testing.length === 1, 20000, 'requeued card in Testing');
   f.inst.autopilot.pause();
+  sh(f.repo, 'branch', '-D', three);
   assert.deepEqual((await apiGet(f, `/projects/${p.id}/changes`)).branches.map((b: any) => [b.title, b.ready]), [['[own-file] Three', true]]);
+  const redo = f.inst.autopilot.tasks.latestForCard(p.id, view.branches[2].cardId)!;
+  assert.notEqual(redo.branch, three);
+  assert.equal(sh(f.repo, 'rev-parse', `${redo.branch}^`), main);
+  const backlog = f.inst.autopilot.tasks.latestForCard(p.id, view.branches[1].cardId)!;
+  f.inst.store.move(f.boardFile, backlog.card_id, 'This week');
+  f.inst.autopilot.start();
+  await until(() => lanes(f.boardFile).Testing.length === 2, 20000, 'backlog card redone');
+  f.inst.autopilot.pause();
+  const rerun = f.inst.autopilot.tasks.latestForCard(p.id, backlog.card_id)!;
+  assert.notEqual(rerun.branch, two);
+  assert.equal(sh(f.repo, 'rev-parse', `${rerun.branch}^`), main);
+});
+
+test('review: a failed remote deletion preserves the card and a stale remote copy does not block discard', async () => {
+  const f = fixture(['[own-file] Keep'], { remote: true });
+  addProject(f, { allowPush: true });
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
+  f.inst.autopilot.pause();
+  const p = f.db.listProjects()[0];
+  const [b] = (await apiGet(f, `/projects/${p.id}/changes`)).branches;
+  sh(f.repo, 'config', 'remote.origin.pushurl', join(f.base, 'missing-remote.git'));
+  const failed = await apiPost(f, `/projects/${p.id}/discard`, { branch: b.branch });
+  assert.equal(failed.status, 409);
+  assert.equal(sh(f.repo, 'branch', '--list', b.branch, '--format=%(refname:short)'), b.branch);
+  assert.deepEqual(lanes(f.boardFile).Testing, ['[own-file] Keep']);
+  assert.equal(f.inst.autopilot.tasks.latestForCard(p.id, b.cardId)!.state, 'testing');
+  sh(f.repo, 'config', '--unset', 'remote.origin.pushurl');
+  // The remote branch disappeared elsewhere, but the local tracking ref is stale.
+  sh(f.remote, 'update-ref', '-d', `refs/heads/${b.branch}`);
+  assert.equal((await apiPost(f, `/projects/${p.id}/discard`, { branch: b.branch })).status, 200);
+  assert.equal(sh(f.repo, 'branch', '--list', 'clauto/*'), '');
+  assert.equal(sh(f.repo, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/clauto/'), '');
+  assert.deepEqual(lanes(f.boardFile).Backlog, ['[own-file] Keep']);
 });
 
 for (const fate of ['backlog', 'requeue', 'delete'] as const) {
   test(`review: bulk discard sends only selected cards to ${fate}`, async () => {
-    const f = fixture(['[own-file] One', '[own-file] Two', '[own-file] Keep']);
+    const f = fixture(['[own-file] One', '[own-file] Two', '[own-file] Keep'], { remote: true });
+    addProject(f, { allowPush: true });
     start(f);
     await until(() => lanes(f.boardFile).Testing.length === 3, 25000, 'all cards in Testing');
     f.inst.autopilot.pause();
@@ -1355,6 +1401,7 @@ for (const fate of ['backlog', 'requeue', 'delete'] as const) {
     assert.equal(res.status, 200, JSON.stringify(await res.clone().json()));
     assert.deepEqual(((await res.json()) as any).branches.map((b: any) => b.branch), [keep]);
     assert.equal(sh(f.repo, 'branch', '--list', 'clauto/*', '--format=%(refname:short)'), keep);
+    assert.equal(sh(f.remote, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/clauto/'), keep);
     assert.equal(sh(f.repo, 'rev-parse', 'main'), main);
     assert.equal(sh(f.repo, 'rev-parse', keep), kept);
     assert.equal(sh(f.repo, 'branch', '--show-current'), 'main');

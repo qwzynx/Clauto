@@ -475,7 +475,7 @@ export class TaskRunner {
         return this.block(p, file, task, `Working tree has uncommitted changes (${list}). Commit or stash them, then move the card back to This week.`, false);
       }
       const base = await g.resolveBase(p.dir, p.baseBranch);
-      // A retried card continues on its earlier branch (with any WIP), even if its title changed.
+      // A retry keeps any WIP, but discarded or merged work starts fresh from the base.
       const earlier = this.lastBranch(p.id, card.id);
       let branch = earlier && (await g.branchExists(p.dir, earlier)) ? earlier : null;
       if (!branch) {
@@ -644,12 +644,12 @@ export class TaskRunner {
       .all(projectId) as unknown as TaskRow[];
   }
 
-  /** The branch the card's work is on, from its latest round that has one. */
+  /** The last branch with work to continue; discarded and merged rounds retire it. */
   private lastBranch(projectId: number, cardId: string): string | null {
     const r = this.c.db.sql
-      .prepare('SELECT branch FROM tasks WHERE project_id = ? AND card_id = ? AND branch IS NOT NULL ORDER BY round DESC LIMIT 1')
-      .get(projectId, cardId) as { branch: string } | undefined;
-    return r?.branch ?? null;
+      .prepare('SELECT branch, state FROM tasks WHERE project_id = ? AND card_id = ? AND branch IS NOT NULL ORDER BY round DESC LIMIT 1')
+      .get(projectId, cardId) as { branch: string; state: TaskState } | undefined;
+    return r && !['discarded', 'merged'].includes(r.state) ? r.branch : null;
   }
 
   /** Every branch name a card in the project has had, so a new card never takes over an old card's name. */

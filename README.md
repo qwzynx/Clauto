@@ -705,7 +705,7 @@ flowchart LR
 - The dialog lists each finished `clauto/*` branch with its card, lane, test result, commits and changed files. It also lists commits on the base branch that aren't pushed yet.
 - Cards in Testing or Done are ticked. Cards with partial work from a blocked round aren't ticked by default.
 - **Not yet** closes it. Everything stays on its branch, so you can keep working and come back later.
-- **Discard** throws away the task branch and moves the card **To Backlog** by default. Choose **Redo it** to send it back to This week or **Delete card** to remove it from the board.
+- **Discard** deletes the task branch locally and any pushed copies, and moves the card **To Backlog** by default. Choose **Redo it** to send it back to This week or **Delete card** to remove it from the board. If the card runs again, it gets a new branch from the project's current base branch (main by default), with none of the discarded work.
 - **Merge & push** replays the ticked branches onto the base branch one by one, without merge commits, then runs the test command on the result and pushes the base branch (never with force). Merged cards move to Done with a note, and their branches are deleted.
   - A branch that conflicts with what's already on the base branch is skipped and kept, and its card stays where it is.
   - If the tests fail, the base branch is reset to where it was and nothing is pushed.

@@ -9,6 +9,7 @@ import {
   cleanMessage,
   subjectFrom,
   resolveBase,
+  discardBranch,
   relativePaths,
   ownPaths,
   dirtyFiles,
@@ -103,6 +104,27 @@ test('base resolution never falls back to the current task branch or an incorrec
   assert.equal(await resolveBase(dir, ''), 'main');
   await assert.rejects(resolveBase(dir, 'missing'), /Base branch missing does not exist/);
   assert.equal(git('branch', '--show-current'), 'clauto/previous-task');
+});
+
+test('discard removes unmerged local task branches without touching the base', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clauto-discard-'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 't@t');
+  git('config', 'user.name', 't');
+  writeFileSync(join(dir, 'base.txt'), 'base\n');
+  git('add', '-A');
+  git('commit', '-qm', 'base');
+  const main = git('rev-parse', 'main');
+  git('checkout', '-qb', 'clauto/discard');
+  writeFileSync(join(dir, 'discard.txt'), 'discard\n');
+  git('add', '-A');
+  git('commit', '-qm', 'discard');
+  git('checkout', '-q', 'main');
+  await discardBranch(dir, 'clauto/discard');
+  assert.equal(git('branch', '--list', 'clauto/*'), '');
+  assert.equal(git('rev-parse', 'main'), main);
+  await assert.rejects(discardBranch(dir, 'main'), /refusing to delete non-clauto branch/);
 });
 
 test('own paths are repo-relative with forward slashes, whatever the platform writes them with', () => {

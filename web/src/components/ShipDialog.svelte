@@ -351,7 +351,7 @@
       {#if discardingAll !== null && chosen.length}
         <div class="discard bulk-discard" role="group" aria-label="Discard selected cards">
           <p>
-            Discard {plural(totals.cards, 'selected card')}? This throws away {plural(totals.commits, 'commit')} and deletes {plural(chosen.length, 'branch')}.
+            Discard {plural(totals.cards, 'selected card')}? This throws away {plural(totals.commits, 'commit')} and deletes {plural(chosen.length, 'branch')}, including pushed copies.
             {#if discardingAll === 'requeue'}The selected cards go back to This week, so autopilot does them again.
             {:else if discardingAll === 'backlog'}The selected cards move to Backlog.
             {:else}The selected cards are deleted from the board.{/if}
@@ -408,7 +408,7 @@
             {#if asking && discarding}
               <div class="discard" role="group" aria-label="Discard {b.title}">
                 <p>
-                  Throws away {plural(b.commits.length, 'commit')} and deletes <code>{b.branch}</code>.
+                  Throws away {plural(b.commits.length, 'commit')} and deletes <code>{b.branch}</code>, including pushed copies.
                   {#if discarding.fate === 'requeue'}{b.cards.length > 1 ? 'The cards go' : 'The card goes'} back to This week, so autopilot does {b.cards.length > 1 ? 'them' : 'it'} again.
                   {:else if discarding.fate === 'backlog'}{b.cards.length > 1 ? 'The cards move' : 'The card moves'} to Backlog.
                   {:else}{b.cards.length > 1 ? 'The cards are' : 'The card is'} deleted from the board.{/if}
