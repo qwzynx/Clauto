@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -20,6 +20,8 @@ import {
   parkedAtTip,
   unpark,
   unwindWip,
+  isProtected,
+  restoreProtected,
 } from '../src/autopilot/git.ts';
 import { parsePlan, headTail } from '../src/autopilot/task.ts';
 
@@ -199,4 +201,41 @@ test('parking: the park commit is taken apart again, and finishing folds WIP and
   assert.equal(await unwindWip(app, 'main'), 2);
   assert.equal(git('rev-list', '--count', 'main..HEAD'), '0');
   assert.equal(git('status', '--porcelain', '-uall').split('\n').length, 3);
+});
+
+test('README files are never part of card work: edits, deletions and new READMEs are undone before committing', async () => {
+  const { app, board, git } = nestedRepo();
+  const root = join(app, '..');
+  writeFileSync(join(root, 'README.md'), '# project\n');
+  git('add', '-A');
+  git('commit', '-qm', 'readme');
+  const own = await ownPaths(app, [board]);
+  writeFileSync(join(root, 'README.md'), '# rewritten by the AI\n');
+  writeFileSync(join(app, 'readme.txt'), 'new readme\n');
+  writeFileSync(join(app, 'code.txt'), 'changed\n');
+  assert.ok(await commitAll(app, 'Change code', own));
+  assert.equal(git('show', '--format=', '--name-only', 'HEAD'), 'app/code.txt');
+  assert.equal(readFileSync(join(root, 'README.md'), 'utf8').replace(/\r\n/g, '\n'), '# project\n');
+  assert.equal(existsSync(join(app, 'readme.txt')), false);
+  assert.equal(git('status', '--porcelain'), '');
+  // A planned commit naming a README leaves it out too, and a deleted README comes back.
+  unlinkSync(join(root, 'README.md'));
+  writeFileSync(join(app, 'a.txt'), 'a');
+  const shas = await commitPlan(app, [{ message: 'Add a', files: ['app/a.txt', 'README.md'] }], 'rest', 'Card: x', own);
+  assert.equal(shas.length, 1);
+  assert.equal(git('show', '--format=', '--name-only', 'HEAD'), 'app/a.txt');
+  assert.equal(readFileSync(join(root, 'README.md'), 'utf8').replace(/\r\n/g, '\n'), '# project\n');
+  assert.equal(isProtected('docs/ReadMe.rst'), true);
+  assert.equal(isProtected('docs/readme-guide.md'), false);
+});
+
+test('a README used as the board file is Clauto\'s own and is left alone', async () => {
+  const { app, git } = nestedRepo();
+  const root = join(app, '..');
+  writeFileSync(join(root, 'README.md'), '# board\n');
+  git('add', '-A');
+  git('commit', '-qm', 'readme board');
+  writeFileSync(join(root, 'README.md'), '# board\nmoved a card\n');
+  assert.deepEqual(await restoreProtected(app, ['README.md']), []);
+  assert.equal(readFileSync(join(root, 'README.md'), 'utf8').replace(/\r\n/g, '\n'), '# board\nmoved a card\n');
 });

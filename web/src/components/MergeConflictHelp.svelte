@@ -19,7 +19,7 @@
 <details class="conflict-help">
   <summary><Icon name="alert" size={14} />Resolve conflicts</summary>
   <div class="instructions">
-    <p><strong>{conflict.reason}.</strong> This branch and its cards are kept in review. Clauto aborted the failed rebase so the repo is ready for you to repair it.</p>
+    <p><strong>{conflict.reason}.</strong> This branch and its cards are kept in review. Clauto first tried to resolve the conflicts with AI; when that didn't hold, it aborted the rebase so the repo is ready for you to repair it.</p>
     <p>Files that conflicted:</p>
     <ul>{#each conflict.files as file (file)}<li><code>{file}</code></li>{/each}</ul>
     <p>Pause autopilot while repairing this branch. Open a terminal in the project repository and use these steps.</p>

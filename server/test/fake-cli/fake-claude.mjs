@@ -65,6 +65,28 @@ if (val('--json-schema')?.includes('"sameBranchAs"')) {
   process.exit(0);
 }
 
+// Merge conflicts: keep both sides of every conflicted file listed, base first. A file whose conflict
+// mentions [unresolvable], or any while $FAKE_NO_RESOLVE is set, is left as it is and reported unresolved.
+if (val('--json-schema')?.includes('"resolved"')) {
+  const root = execFileSync('git', ['rev-parse', '--show-toplevel']).toString().trim();
+  const files = (prompt.split('Files with conflicts')[1] ?? '').split('\n\n')[0].split('\n').filter((l) => l.startsWith('- ')).map((l) => l.slice(2));
+  let resolved = !process.env.FAKE_NO_RESOLVE;
+  for (const f of files) {
+    const file = `${root}/${f}`;
+    if (!existsSync(file)) continue;
+    const text = readFileSync(file, 'utf8');
+    if (!resolved || text.includes('[unresolvable]')) {
+      resolved = false;
+      continue;
+    }
+    if (prompt.includes('[touch-readme]')) writeFileSync(`${root}/README.md`, 'changed by the resolver\n');
+    writeFileSync(file, text.split('\n').filter((l) => !/^(<{7}|={7}|>{7}|\|{7})/.test(l)).join('\n'));
+  }
+  const answer = resolved ? { status: 'resolved', summary: 'kept both sides', verification: 'Simulated.' } : { status: 'unresolved', summary: 'the two changes contradict each other', verification: 'Simulated.' };
+  out({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(answer), structured_output: answer, session_id: session, total_cost_usd: 0.05, usage: { input_tokens: 60, output_tokens: 20 }, permission_denials: [], num_turns: 1 });
+  process.exit(0);
+}
+
 // Icebox ideas: as many as the schema asks for. The prompt lists the board's cards, so task markers don't apply.
 const schema = val('--json-schema') ? JSON.parse(val('--json-schema')) : null;
 if (schema?.properties?.ideas) {

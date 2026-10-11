@@ -25,11 +25,13 @@ Clauto has no tagged release yet. The installer and `clauto update` follow the `
 - **Budgets.** A budget per 5-hour window and a weekly cap, optionally planned by day from your account's real weekly reset. Budget checks cover the whole task, including the fix and review runs it usually needs. When the top card doesn't fit, a smaller card behind it may run first.
 - **Pacing.** Effort leans one step up when the week is heading well short of its cap, or one step down when it is heading past it.
 - **Controls.** Pause, Stop now and optional active hours. A waiting task parks its changes on its branch so your checkout stays clean.
+- **README files stay yours.** Card work never changes README files: the AI is told to leave them alone, any edit it makes is undone before committing, and a README conflict keeps the base branch's version.
 - **Crash safety.** Every step is written to SQLite before it happens; an interrupted task resumes its saved CLI session, and CLI processes orphaned by a crash are cleaned up at the next start.
 - **Git safety.** No pushing unless you allow it, never with force. The AI can't commit, switch branches or rewrite history on its own, and commits carry no AI attribution. A dirty tree or a board missing a lane puts the project on hold with an explanation.
 
 ### Review & push
 - **Review & push.** One dialog per project lists finished branches with their tests, commits and files. *Merge & push* replays them onto the base branch, runs the tests on the result and pushes; *Discard* sends a card back.
+- **Automatic conflict resolution.** When a branch conflicts with the base branch, Clauto has the AI resolve it on a cheap but capable model (Sonnet at medium effort on the default ladder, one rung stronger for big conflicts or a retry, within autopilot's range), then continues the rebase and runs the tests on the merged result. Only conflicts it can't settle are left for you, with the reason.
 - **Try it.** Runs a card's branch in a separate worktree and opens the app, without touching your checkout.
 - **Refine.** Prompt more on a finished card before merging it. The follow-up continues the card's own AI session on its branch, is committed there and runs the tests again, and the card stays in review until it's right.
 

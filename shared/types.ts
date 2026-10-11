@@ -544,6 +544,8 @@ export interface ShipJob {
   step: string;
   startedAt: number;
   merged: string[];
+  /** Merged branches whose conflicts with the base branch Clauto resolved itself (with the AI) on the way. */
+  resolved: string[];
   conflicts: MergeConflict[];
   pushed: boolean;
   error: string | null;

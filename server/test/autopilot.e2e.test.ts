@@ -31,6 +31,7 @@ const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, 
 let n = 0;
 const live: { inst: { autopilot: { pause(): void }; close(): void } }[] = [];
 afterEach(() => {
+  delete process.env.FAKE_NO_RESOLVE;
   // Always stop timers and watchers, even when a test failed half way.
   for (const f of live.splice(0)) {
     f.inst.autopilot.pause();
@@ -1280,6 +1281,8 @@ test('review and push: a conflicting branch is skipped and kept; a dirty tree bl
   const branches = view.branches.map((b: any) => b.branch);
   const notifications = toasts(f);
 
+  // The AI can't settle these conflicts, so they are left to the user.
+  process.env.FAKE_NO_RESOLVE = '1';
   writeFileSync(join(f.repo, 'scratch.txt'), 'x');
   const refused = await apiPost(f, `/projects/${p.id}/ship`, { branches });
   assert.equal(refused.status, 409);
@@ -1293,7 +1296,7 @@ test('review and push: a conflicting branch is skipped and kept; a dirty tree bl
   assert.deepEqual(job.merged, [branches[0]]);
   assert.deepEqual(job.conflicts.map((c) => c.branch), [branches[1]]);
   assert.equal(job.state, 'error', 'partial merges must not claim that all selected work succeeded');
-  assert.deepEqual(job.conflicts[0], { branch: branches[1], title: 'Add feature B', base: 'main', reason: 'Conflicts with changes already on main', files: ['work.txt'] });
+  assert.deepEqual(job.conflicts[0], { branch: branches[1], title: 'Add feature B', base: 'main', reason: 'Conflicts with changes already on main that the AI could not resolve: the two changes contradict each other', files: ['work.txt'] });
   assert.ok(notifications.some((n) => n.level === 'error' && /merge conflicts need attention/.test(n.title) && /Add feature B.*Resolve conflicts/.test(n.body)));
   assert.equal(job.pushed, true);
   assert.equal(sh(f.repo, 'status', '--porcelain'), '');
@@ -1334,12 +1337,15 @@ test('review and push: a conflicting branch is skipped and kept; a dirty tree bl
 test('review and push: an entirely conflicting selection reports failure and keeps all work', async () => {
   const f = fixture([], { remote: true });
   const p = addProject(f);
+  writeFileSync(join(f.repo, 'notes.txt'), 'start\n');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'Notes');
   sh(f.repo, 'checkout', '-qb', 'clauto/conflict');
-  writeFileSync(join(f.repo, 'README.md'), 'card changes\n');
+  writeFileSync(join(f.repo, 'notes.txt'), 'card changes [unresolvable]\n');
   sh(f.repo, 'commit', '-qam', 'Card changes');
   const cardHead = sh(f.repo, 'rev-parse', 'HEAD');
   sh(f.repo, 'checkout', '-q', 'main');
-  writeFileSync(join(f.repo, 'README.md'), 'base changes\n');
+  writeFileSync(join(f.repo, 'notes.txt'), 'base changes\n');
   sh(f.repo, 'commit', '-qam', 'Base changes');
   sh(f.repo, 'push', '-q', 'origin', 'main');
   const baseHead = sh(f.repo, 'rev-parse', 'HEAD');
@@ -1350,7 +1356,8 @@ test('review and push: an entirely conflicting selection reports failure and kee
   assert.equal(job.state, 'error');
   assert.deepEqual(job.merged, []);
   assert.equal(job.pushed, false);
-  assert.deepEqual(job.conflicts[0].files, ['README.md']);
+  assert.deepEqual(job.conflicts[0].files, ['notes.txt']);
+  assert.match(job.conflicts[0].reason, /could not resolve: the two changes contradict each other/);
   assert.ok(notifications.some((n) => n.level === 'error' && /Resolve conflicts/.test(n.body)));
   assert.equal(sh(f.repo, 'rev-parse', 'main'), baseHead);
   assert.equal(sh(f.repo, 'rev-parse', 'clauto/conflict'), cardHead);
@@ -1360,6 +1367,61 @@ test('review and push: an entirely conflicting selection reports failure and kee
   await f.inst.shipper.discard(p, 'clauto/conflict');
   assert.deepEqual((await f.inst.shipper.changes(p)).branches, []);
   assert.deepEqual(f.db.getMeta(`ship-conflicts:${p.id}`, {}), {});
+});
+
+test('review and push: the AI resolves merge conflicts on a cheap but capable model, then merges and pushes', async () => {
+  const f = fixture(['Add feature A', 'Add feature B [touch-readme]'], { remote: true });
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 2, 20000, 'both cards in Testing');
+  f.inst.autopilot.pause();
+  const p = f.db.listProjects()[0];
+  const branches = (await apiGet(f, `/projects/${p.id}/changes`)).branches.map((b: any) => b.branch);
+  assert.equal((await apiPost(f, `/projects/${p.id}/ship`, { branches })).status, 200);
+  await until(() => f.inst.shipper.job(p.id)?.state !== 'running', 15000, 'merge finished');
+  const job = f.inst.shipper.job(p.id)!;
+  assert.equal(job.state, 'done', job.error ?? '');
+  assert.deepEqual(job.merged, branches);
+  assert.deepEqual(job.resolved, [branches[1]]);
+  assert.deepEqual(job.conflicts, []);
+  // Both cards' lines are kept, and what the resolver did to the README was undone.
+  assert.equal(readFileSync(join(f.repo, 'work.txt'), 'utf8').replace(/\r\n/g, '\n'), 'Add feature A\nAdd feature B [touch-readme]\n');
+  assert.equal(sh(f.repo, 'diff', '--name-only', sh(f.repo, 'rev-list', '--max-parents=0', 'main'), 'main', '--', 'README.md'), '');
+  assert.equal(sh(f.repo, 'status', '--porcelain'), '');
+  const resolver = workCalls(f.log).filter((c) => c.args.some((a: string) => a.includes('"resolved"')));
+  assert.equal(resolver.length, 1);
+  const flag = (c: any, name: string) => c.args[c.args.indexOf(name) + 1];
+  assert.equal(flag(resolver[0], '--model'), 'sonnet');
+  assert.equal(flag(resolver[0], '--effort'), 'medium');
+  assert.match(resolver[0].prompt, /- work\.txt/);
+  assert.deepEqual(lanes(f.boardFile).Done.sort(), ['Add feature A', 'Add feature B [touch-readme]']);
+  assert.match(readFileSync(f.boardFile, 'utf8'), /conflicts resolved by AI \(sonnet medium\)/);
+  assert.equal(sh(f.remote, 'rev-parse', 'main'), sh(f.repo, 'rev-parse', 'main'));
+});
+
+test('review and push: a README conflict keeps the base branch\'s README without asking the AI', async () => {
+  const f = fixture([], { remote: true });
+  const p = addProject(f, { testCommand: '' });
+  writeFileSync(join(f.repo, 'README.md'), 'start\n');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'Readme');
+  sh(f.repo, 'checkout', '-qb', 'clauto/readme');
+  writeFileSync(join(f.repo, 'README.md'), 'card changes\n');
+  writeFileSync(join(f.repo, 'feature.txt'), 'feature\n');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'Card changes');
+  sh(f.repo, 'checkout', '-q', 'main');
+  writeFileSync(join(f.repo, 'README.md'), 'base changes\n');
+  sh(f.repo, 'commit', '-qam', 'Base changes');
+  await f.inst.shipper.start(p, ['clauto/readme']);
+  await until(() => !f.inst.shipper.running, 15000, 'merged');
+  const job = f.inst.shipper.job(p.id)!;
+  assert.equal(job.state, 'done', job.error ?? '');
+  assert.deepEqual(job.merged, ['clauto/readme']);
+  assert.deepEqual(job.resolved, ['clauto/readme']);
+  assert.equal(readFileSync(join(f.repo, 'README.md'), 'utf8').replace(/\r\n/g, '\n'), 'base changes\n');
+  assert.equal(readFileSync(join(f.repo, 'feature.txt'), 'utf8').replace(/\r\n/g, '\n'), 'feature\n');
+  assert.equal(fakeCalls(f.log).length, 0, 'no AI run for a README-only conflict');
+  assert.equal(await gitOperation(f.repo), null);
 });
 
 test('review and push: a Git failure without unmerged files is surfaced as an error', async () => {

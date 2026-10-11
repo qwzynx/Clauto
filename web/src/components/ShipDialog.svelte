@@ -321,7 +321,7 @@
     {/if}
 
     {#if conflicts.length}
-      <div class="callout warn" role="alert"><Icon name="alert" size={16} /><span><strong>Merge conflicts need attention.</strong> {plural(conflicts.length, 'branch')} could not be merged. Choose <strong>Resolve conflicts</strong> on the affected cards below, then refresh and retry.</span></div>
+      <div class="callout warn" role="alert"><Icon name="alert" size={16} /><span><strong>Merge conflicts need attention.</strong> {plural(conflicts.length, 'branch')} could not be merged, even after Clauto tried to resolve the conflicts with AI. Choose <strong>Resolve conflicts</strong> on the affected cards below, then refresh and retry.</span></div>
     {/if}
 
     {#if job}
@@ -340,6 +340,7 @@
             </span>
           </div>
           {#if job.error}<p class="jsub err">{job.error}</p>{/if}
+          {#if job.resolved?.length}<p class="jsub">Clauto resolved merge conflicts in {plural(job.resolved.length, 'branch')} with AI before merging; the tests ran on the result.</p>{/if}
           {#if job.conflicts.length}
             <p class="jsub">{plural(job.conflicts.length, 'branch')} could not be merged in this attempt. {#if job.merged.length}{plural(job.merged.length, 'card')} merged into <code>{base}</code>{job.pushed ? ' and pushed' : ''}.{:else}No cards were merged.{/if}</p>
           {/if}

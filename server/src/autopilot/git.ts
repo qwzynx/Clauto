@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import path, { resolve } from 'node:path';
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { canonical } from '../paths.ts';
 import { isWin } from '../platform.ts';
 
@@ -153,10 +153,44 @@ export async function checkout(dir: string, branch: string) {
   await ok(dir, ['checkout', branch]);
 }
 
+/** README files (README, README.md, docs/readme.txt…), which card work must never change. */
+export function isProtected(file: string): boolean {
+  return /^readme(\.[^/]*)?$/i.test(file.replace(/\\/g, '/').split('/').pop() ?? '');
+}
+
+/**
+ * Undo whatever the AI did to README files in the working tree and index: an edited or deleted one comes
+ * back as HEAD has it, a new one is removed. `exclude` (Clauto's own files) is left alone. Returns the paths it undid.
+ */
+export async function restoreProtected(dir: string, exclude: string[] = []): Promise<string[]> {
+  dir = await topLevel(dir);
+  const fold = (f: string) => (isWin ? f.toLowerCase() : f);
+  const skip = new Set(exclude.map(fold));
+  const entries = (await ok(dir, ['status', '--porcelain', '-z', '--untracked-files=all'], { raw: true })).split('\0').filter(Boolean);
+  const paths: string[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const [x, y] = entries[i];
+    paths.push(entries[i].slice(3));
+    // A rename's origin follows it: a README renamed away has to come back too.
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') paths.push(entries[++i] ?? '');
+  }
+  const undone: string[] = [];
+  for (const f of new Set(paths.filter((f) => f && isProtected(f) && !skip.has(fold(f))))) {
+    if ((await git(dir, ['cat-file', '-e', `HEAD:${f}`])).code === 0) await ok(dir, ['--literal-pathspecs', 'checkout', 'HEAD', '--', f]);
+    else {
+      await git(dir, ['--literal-pathspecs', 'rm', '-q', '--cached', '-f', '--', f]);
+      rmSync(resolve(dir, f), { force: true });
+    }
+    undone.push(f);
+  }
+  return undone;
+}
+
 /** Commit everything except Clauto's own files. Returns the short sha, or null if there was nothing to commit. */
 export async function commitAll(dir: string, message: string, exclude: string[], temporary = false): Promise<string | null> {
   // From the repo's top folder, where the excluded paths (relative to it) mean what they say.
   dir = await topLevel(dir);
+  await restoreProtected(dir, exclude);
   await ok(dir, ['add', '-A']);
   for (const f of exclude) await git(dir, ['--literal-pathspecs', 'reset', '-q', '--', f]);
   const staged = await git(dir, ['diff', '--cached', '--quiet']);
@@ -183,6 +217,7 @@ export async function commitPlan(dir: string, plan: PlannedCommit[], fallback: s
   // Start from an empty index; only what each commit claims is staged. Paths are relative to the repo's top folder.
   dir = await topLevel(dir);
   await ok(dir, ['reset', '-q']);
+  await restoreProtected(dir, exclude);
   const groups = plan.slice(0, MAX_PLANNED_COMMITS);
   const shas: string[] = [];
   const withTrailer = (m: string) => `${cleanMessage(m)}\n\n${trailer}`;

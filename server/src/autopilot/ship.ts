@@ -1,3 +1,5 @@
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { providerEfforts, type BranchChange, type CardFate, type ChangesView, type Choice, type ManualOverride, type MergeConflict, type Project, type RefineJob, type ShipJob } from '../../../shared/types.ts';
 import type { Autopilot } from './loop.ts';
 import type { Ctx, TaskRow } from './task.ts';
@@ -9,6 +11,10 @@ import { added, providerSettings } from '../providers.ts';
 import * as g from './git.ts';
 import { reviewSummary } from '../../../shared/review.ts';
 import { rememberReviewWork, recordPushedReview, type ReviewWork } from './report.ts';
+import { baseOnly, CONFLICT_SCHEMA, conflictInstructions, conflictPrompt, conflictRung, countHunks, filesWithMarkers, strongerRung } from './resolve.ts';
+
+/** A branch whose commits keep conflicting one after another this many times is left to the user. */
+const MAX_CONFLICT_STOPS = 20;
 
 /**
  * The review-and-push flow for a project, which works like a pull request: list the
@@ -187,7 +193,7 @@ export class Shipper {
       if (view.blocker) throw new Error(view.blocker);
       const branches = view.branches.filter((b) => selected.includes(b.branch));
       if (!branches.length && !(view.remote && view.unpushed.length)) throw new Error('Nothing to merge or push.');
-      const job: ShipJob = { projectId: p.id, state: 'running', step: 'starting', startedAt: Date.now(), merged: [], conflicts: [], pushed: false, error: null };
+      const job: ShipJob = { projectId: p.id, state: 'running', step: 'starting', startedAt: Date.now(), merged: [], resolved: [], conflicts: [], pushed: false, error: null };
       this.jobs.set(p.id, job);
       this.emit(job);
       void this.run(p, view, branches, job).finally(() => this.release(p.id));
@@ -490,22 +496,34 @@ export class Shipper {
 
       const start = await g.revParse(dir, base);
       const work: ReviewWork[] = [];
+      /** What the AI did about each branch's conflicts, for its cards' notes. */
+      const resolutions = new Map<string, string>();
       for (const b of branches) {
         step(`merging ${b.title}`);
         if (!(await g.isAncestor(dir, base, b.branch))) {
           // Replay the branch on top of the current base so the history stays linear.
           const r = await g.git(dir, ['rebase', '-q', base, b.branch]);
-          if (r.code !== 0) {
-            const files = await g.unmergedFiles(dir);
-            // A hook, permissions problem or other Git failure is not a merge conflict.
+          const first = r.code !== 0 ? await g.unmergedFiles(dir) : [];
+          // A hook, permissions problem or other Git failure is not a merge conflict.
+          if (r.code !== 0 && !first.length) {
             if (await g.gitOperation(dir)) await g.gitOk(dir, ['rebase', '--abort']);
             await g.checkout(dir, base);
-            if (!files.length) throw new Error(`Could not rebase ${b.title} onto ${base}: ${r.err || r.out}`);
-            const conflict: MergeConflict = { branch: b.branch, title: b.title, base, reason: `Conflicts with changes already on ${base}`, files };
+            throw new Error(`Could not rebase ${b.title} onto ${base}: ${r.err || r.out}`);
+          }
+          const outcome = r.code !== 0 ? await this.resolveConflicts(p, b, base, step) : null;
+          if (outcome && !outcome.ok) {
+            if (await g.gitOperation(dir)) await g.gitOk(dir, ['rebase', '--abort']);
+            await g.checkout(dir, base);
+            const files = outcome.files.length ? outcome.files : first;
+            const conflict: MergeConflict = { branch: b.branch, title: b.title, base, reason: `Conflicts with changes already on ${base} that the AI could not resolve: ${outcome.why}`, files };
             this.saveConflict(p.id, b.branch, conflict);
             job.conflicts.push(conflict);
             this.emit(job);
             continue;
+          }
+          if (outcome?.ok) {
+            job.resolved.push(b.branch);
+            resolutions.set(b.branch, outcome.note);
           }
           await g.checkout(dir, base);
         }
@@ -522,6 +540,7 @@ export class Shipper {
           await g.gitOk(dir, ['reset', '-q', '--hard', start]);
           const last = test.output.trim().split('\n').slice(-3).join(' | ');
           job.merged = [];
+          job.resolved = [];
           throw new Error(`Tests failed after merging, so nothing was pushed and ${base} is back where it was. ${last}`);
         }
       }
@@ -541,7 +560,7 @@ export class Shipper {
         } else job.error = `Merged into ${base}, but the push failed: ${(r.err || r.out).split('\n').slice(-2).join(' ')}`;
       }
 
-      await this.finishCards(p, base, branches, job);
+      await this.finishCards(p, base, branches, job, resolutions);
       step('finished');
       job.state = job.error || job.conflicts.length ? 'error' : 'done';
     } catch (e) {
@@ -557,8 +576,94 @@ export class Shipper {
     else this.c.notifier.send('errors', `${p.name}: merge and push failed`, job.error ?? '');
   }
 
+  /**
+   * Finish a rebase of `b` onto `base` that stopped on conflicts, with no one at the keyboard: README files keep
+   * the base branch's side (card work never changes them), the AI merges the rest on a cheap but capable model
+   * (see conflictRung), one stronger retry when markers are left, and the rebase goes on commit by commit. On
+   * failure the rebase is left for the caller to abort, with the files that were still in conflict.
+   */
+  private async resolveConflicts(p: Project, b: BranchChange, base: string, step: (s: string) => void): Promise<{ ok: true; note: string } | { ok: false; why: string; files: string[] }> {
+    const dir = p.dir;
+    const root = await g.topLevel(dir);
+    const own = await g.ownPaths(dir, [this.boardFile(p)]);
+    const settings = this.c.settings();
+    const on = this.tasksByBranch(p.id).get(b.branch) ?? [];
+    const task = on.at(-1);
+    const provider = task && added(settings, task.provider) ? task.provider : settings.providers[0];
+    if (!provider) return { ok: false, why: 'no provider is added to run the AI on', files: await g.unmergedFiles(dir) };
+    const ps = providerSettings(settings, provider);
+    const efforts = providerEfforts(provider);
+    const used = new Set<string>();
+    let readmes = 0;
+    for (let stop = 0; stop < MAX_CONFLICT_STOPS; stop++) {
+      const unmerged = await g.unmergedFiles(dir);
+      if (unmerged.length) {
+        const { keepBase, forAi } = baseOnly(unmerged);
+        for (const f of keepBase) {
+          // During a rebase "ours" is the base branch; a README the card deleted or the base never had goes.
+          if ((await g.git(root, ['--literal-pathspecs', 'checkout', '--ours', '--', f])).code === 0) await g.gitOk(root, ['--literal-pathspecs', 'add', '--', f]);
+          else await g.git(root, ['--literal-pathspecs', 'rm', '-q', '-f', '--', f]);
+          readmes++;
+        }
+        if (forAi.length) {
+          let rung = conflictRung(ps.ladder, ps.range, efforts, forAi.length, countHunks(root, forAi));
+          const commit = (await g.git(root, ['log', '-1', '--format=%h %s', 'REBASE_HEAD'])).out || 'unknown';
+          let problem = '';
+          for (let attempt = 0; attempt < 2; attempt++) {
+            if (attempt) rung = strongerRung(ps.ladder, ps.range, efforts, rung);
+            used.add(`${rung.model} ${rung.effort}`);
+            step(`resolving conflicts in ${b.title} with ${rung.model} at ${rung.effort} effort`);
+            const choice: Choice = { provider, model: rung.model, effort: rung.effort, appendNote: '', complexity: 0.5, preset: presetOf(p.dial) };
+            const prompt = conflictPrompt({ branch: b.branch, base, cards: b.cards.map((c) => ({ title: c.title, summary: c.summary ?? null })), commit, files: forAi });
+            const exec = await this.c.runner.run({
+              kind: 'task', projectId: p.id, taskId: task?.id ?? null, choice,
+              prompt: attempt ? `${prompt}\n\nAn earlier attempt left this unresolved: ${problem}` : prompt,
+              append: conflictInstructions(p), cwd: dir,
+              allowedTools: allowedToolsFor(p), disallowedTools: GIT_WRITE_TOOLS, autoPermissions: p.autoPermissions, jsonSchema: CONFLICT_SCHEMA,
+              estimate: null, features: null,
+            });
+            const r = exec.result;
+            if (task && provider === 'claude' && exec.actual.window) this.c.db.sql.prepare('UPDATE tasks SET usage_pct = usage_pct + ?, updated_at = ? WHERE id = ?').run(exec.actual.window, Date.now(), task.id);
+            const structured = r.structured ?? tryJson(r.text);
+            const left = filesWithMarkers(root, forAi);
+            if (r.ok && structured?.status === 'resolved' && !left.length) {
+              problem = '';
+              break;
+            }
+            problem = !r.ok
+              ? (r.error ?? 'the run failed')
+              : structured?.status !== 'resolved' ? String(structured?.summary || 'the AI reported the conflicts unresolved') : `conflict markers are left in ${left.join(', ')}`;
+            problem = problem.replace(/\s+/g, ' ').trim().slice(0, 300);
+            // Waiting out a limit or an outage is not worth holding the merge for: the user can retry.
+            if (r.killed || r.rateLimited || r.unavailable) break;
+          }
+          if (problem) return { ok: false, why: problem, files: unmerged };
+        }
+        // Whatever the AI did to README files beyond the conflicts is undone: back to the index's version, or gone when it made a new one.
+        for (const f of (await g.dirtyFiles(root, own)).filter(g.isProtected)) {
+          if ((await g.git(root, ['--literal-pathspecs', 'checkout', '--', f])).code === 0) continue;
+          if ((await g.git(root, ['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', f])).code !== 0) rmSync(join(root, f), { force: true });
+        }
+        await g.gitOk(root, ['add', '-A']);
+        for (const f of own) await g.git(root, ['--literal-pathspecs', 'reset', '-q', '--', f]);
+      }
+      const c = await g.git(root, ['-c', 'core.editor=true', 'rebase', '--continue']);
+      if (c.code !== 0 && !(await g.unmergedFiles(dir)).length) {
+        // The resolution left nothing of this commit (the base already had it): drop it and go on.
+        const empty = (await g.git(root, ['diff', '--cached', '--quiet'])).code === 0;
+        const skip = empty ? await g.git(root, ['rebase', '--skip']) : c;
+        if (skip.code !== 0 && !(await g.unmergedFiles(dir)).length) return { ok: false, why: `git could not continue the rebase: ${(skip.err || skip.out).split('\n').slice(-2).join(' ')}`, files: unmerged };
+      }
+      if (!(await g.gitOperation(dir))) {
+        const how = [used.size ? `conflicts resolved by AI (${[...used].join(', then ')})` : '', readmes ? 'README kept as on the base branch' : ''].filter(Boolean).join(' · ');
+        return { ok: true, note: how || 'conflicts resolved' };
+      }
+    }
+    return { ok: false, why: `more than ${MAX_CONFLICT_STOPS} card commits conflicted`, files: await g.unmergedFiles(dir) };
+  }
+
   /** Merged cards go to Done and their branches are deleted. */
-  private async finishCards(p: Project, base: string, branches: BranchChange[], job: ShipJob) {
+  private async finishCards(p: Project, base: string, branches: BranchChange[], job: ShipJob, resolutions: Map<string, string>) {
     const file = this.boardFile(p);
     const tasks = this.tasksByBranch(p.id);
     for (const name of job.merged) {
@@ -567,7 +672,8 @@ export class Shipper {
       await g.deleteBranch(p.dir, name).catch(() => {});
       this.saveConflict(p.id, name, null);
       if (!file) continue;
-      const what = `merged into ${base}${job.pushed ? ' and pushed' : ''} · ${b.commits.length} commit${b.commits.length === 1 ? '' : 's'}`;
+      const resolved = resolutions.get(name);
+      const what = `merged into ${base}${job.pushed ? ' and pushed' : ''} · ${b.commits.length} commit${b.commits.length === 1 ? '' : 's'}${resolved ? ` · ${resolved}` : ''}`;
       const note = `${stamp()} · ${what}`;
       for (const card of b.cards) {
         try {
@@ -610,6 +716,6 @@ export class Shipper {
 
   private emit(job: ShipJob | RefineJob) {
     if ('runId' in job) this.c.hub.send({ type: 'refine', job: { ...job } });
-    else this.c.hub.send({ type: 'ship', job: { ...job, merged: [...job.merged], conflicts: [...job.conflicts] } });
+    else this.c.hub.send({ type: 'ship', job: { ...job, merged: [...job.merged], resolved: [...job.resolved], conflicts: [...job.conflicts] } });
   }
 }
