@@ -2,6 +2,7 @@
   import { fade } from 'svelte/transition';
   import { flip } from 'svelte/animate';
   import Icon from './Icon.svelte';
+  import UpdateButton from './UpdateButton.svelte';
   import Segmented from './Segmented.svelte';
   import BrandMark from '../ui/BrandMark.svelte';
   import Spinner from '../ui/Spinner.svelte';
@@ -87,6 +88,7 @@
     </ul>
     <div class="grow"></div>
     <div class="rail-foot">
+      <UpdateButton compact />
       <span class="conn" use:tooltip={{ text: `${linkText}${ap ? ` · ${ap.headline}` : ''}`, placement: 'right' }}>
         <StatusDot tone={linkTone} label={linkText} />
       </span>
@@ -163,6 +165,7 @@
     </ol>
 
     <div class="foot">
+      <UpdateButton />
       <div class="conn-row">
         <StatusDot tone={linkTone} label={linkText} />
         <span class="conn-t">{linkText}</span>

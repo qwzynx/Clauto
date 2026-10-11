@@ -398,6 +398,17 @@ export interface Forecast {
   pace: { step: -1 | 0 | 1; why: string };
 }
 
+export interface UpdateStatus {
+  state: 'idle' | 'checking' | 'current' | 'available' | 'updating' | 'restarting' | 'error';
+  checkedAt: number | null;
+  currentCommit: string | null;
+  latestCommit: string | null;
+  commitsBehind: number;
+  canUpdate: boolean;
+  message: string;
+  error: string | null;
+}
+
 export interface AppState {
   settings: Settings;
   boards: BoardSummary[];
@@ -415,6 +426,7 @@ export interface AppState {
   /** The same for Codex's OpenAI API key, 'env' when it comes from CODEX_API_KEY or OPENAI_API_KEY. */
   codexApiKeyHint: string | null;
   version: string;
+  update: UpdateStatus;
   /** Card branches running for you to try, at most one per project. */
   previews: Preview[];
   widget: WidgetStatus;

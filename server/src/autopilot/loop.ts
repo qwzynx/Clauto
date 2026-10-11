@@ -294,13 +294,19 @@ export class Autopilot {
     return (this.busy && this.status.current?.projectId === projectId) || this.tasks.pending()?.project_id === projectId;
   }
 
-  drain() {
-    this.draining = true;
+  drain(on = true) {
+    this.draining = on;
+    if (!on) this.wake();
   }
 
   /** A task is running. */
   get working(): boolean {
     return this.busy;
+  }
+
+  /** A pass may still be checking a project before it starts a run. Wait for it before restarting. */
+  get idle(): boolean {
+    return !this.busy && !this.ticking;
   }
 
   /** Look at the board again in `delay` ms. During a pass it is remembered and applied when the pass ends, never run beside it. */

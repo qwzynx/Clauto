@@ -36,6 +36,8 @@ import { fetchCodexModels } from './codex/models.ts';
 import { computeStats } from './stats.ts';
 import { apiKeyHint, billsApi, setApiKey } from './billing.ts';
 import { setStartOnBoot, serviceInstalled, serviceInfo } from './service.ts';
+import { checkForUpdates, UpdateConflict, Updates, type UpdateDriver } from './updates.ts';
+import { update } from './launcher.ts';
 import type {
   AppState,
   AutopilotEffort,
@@ -71,9 +73,10 @@ const FORECAST_TTL_MS = 20_000;
  * `installed`: which provider CLIs are on this computer, to settle which providers a first start adds (see Db.settleProviders).
  * `port`: where `serve` listens, for the desktop widget to load the UI from. `widget`: stands in for Electron in the tests.
  * `openWindow`: opens Clauto's app window at a URL on this computer (the tests stand in for it).
+ * `updates`: stands in for fetching and installing updates in tests. `restart`: replaces this server after an update.
  */
 export function createApp(
-  opts: { db?: Db; installed?: (p: Provider) => boolean; port?: number; widget?: WidgetLauncher; openWindow?: (url: string) => void } = {},
+  opts: { db?: Db; installed?: (p: Provider) => boolean; port?: number; widget?: WidgetLauncher; openWindow?: (url: string) => void; updates?: UpdateDriver; restart?: () => void | Promise<void> } = {},
 ) {
   const db = opts.db ?? new Db();
   if (opts.installed) db.settleProviders(opts.installed);
@@ -123,6 +126,34 @@ export function createApp(
   // In development the API doesn't serve the UI, so scripts/dev.mjs points the widget at the Vite server.
   const widgetUrl = () => process.env.CLAUTO_WIDGET_URL || `http://localhost:${opts.port ?? 4711}/#/widget`;
   const widget = new DesktopWidget(hub, widgetUrl, () => pushState(), opts.widget ?? electronLauncher(undefined, join(dataDir(), 'widget')));
+  const idle = () => autopilot.idle && !shipper.running && runner.activeCount === 0;
+  const updates = new Updates(opts.updates ?? {
+    check: () => checkForUpdates(ROOT),
+    install: async (progress) => {
+      autopilot.drain();
+      try {
+        await update(opts.port ?? 4711, { restart: false, progress, stopWidget: () => widget.stop() });
+      } catch (e) {
+        autopilot.drain(false);
+        if (settings().desktopWidget) void widget.sync(true);
+        throw e;
+      }
+    },
+    restart: async () => {
+      try {
+        if (!opts.restart) throw new Error('This server cannot restart itself. Restart Clauto to load the update.');
+        // Let connected pages receive the restarting state before closing their streams.
+        await new Promise((r) => setTimeout(r, 750));
+        await opts.restart();
+      } catch (e) {
+        autopilot.drain(false);
+        throw e;
+      }
+    },
+  }, () => {
+    if (db.getMeta('appUpdatePending', false) !== updates.pendingInstall) db.setMeta('appUpdatePending', updates.pendingInstall);
+    pushState();
+  }, idle, db.getMeta('appUpdatePending', false));
 
   // --- live state push (debounced) ---
   let pushTimer: NodeJS.Timeout | null = null;
@@ -241,6 +272,7 @@ export function createApp(
       apiKeyHint: apiKeyHint(db),
       codexApiKeyHint: apiKeyHint(db, 'codex'),
       version: VERSION,
+      update: updates.status,
       previews: previews.list(),
       widget: widget.status,
     };
@@ -301,10 +333,14 @@ export function createApp(
   app.use('/api/*', async (c, next) => {
     if (c.req.path.startsWith('/api/auth/')) return next();
     if (!isAuthed(c)) return c.json({ error: 'auth required', pinSet: auth.pinSet() }, 401);
+    if (updates.busy && !['GET', 'HEAD'].includes(c.req.method) && !c.req.path.startsWith('/api/updates')) {
+      return c.json({ error: 'Clauto is updating. Wait for it to restart before starting new work.' }, 409);
+    }
     return next();
   });
 
   app.onError((err, c) => {
+    if (err instanceof UpdateConflict) return c.json({ error: err.message }, 409);
     if (err instanceof BadRequest) return c.json({ error: err.message }, 400);
     if (err instanceof SyntaxError) return c.json({ error: 'Invalid JSON' }, 400);
     console.error('[api]', err);
@@ -802,6 +838,14 @@ export function createApp(
   });
   app.delete('/api/projects/:id/try', (c) => c.json({ ok: previews.stop(Number(c.req.param('id'))) }));
 
+  // App updates share startup results and stream progress to every connected sidebar.
+  app.get('/api/updates', (c) => c.json(updates.status));
+  app.post('/api/updates/check', async (c) => {
+    const { startup } = await c.req.json<{ startup?: boolean }>();
+    return c.json(await updates.check(!startup));
+  });
+  app.post('/api/updates/install', async (c) => c.json(await updates.start(), 202));
+
   // autopilot
   app.post('/api/autopilot', async (c) => {
     const { action } = await c.req.json<{ action: 'start' | 'pause' | 'pause-after' | 'stop' }>();
@@ -997,9 +1041,9 @@ export function createApp(
 
   // For a restart on code changes: let running work finish and start nothing new.
   const drain = () => autopilot.drain();
-  const idle = () => !autopilot.working && !shipper.running && runner.activeCount === 0;
+  const restartBlocked = () => updates.busy;
 
-  return { app, boot, close, drain, idle, prune, db, autopilot, shipper, hub, usage, runner, store, estimator, calibrator, auth };
+  return { app, boot, close, drain, idle, restartBlocked, updates, prune, db, autopilot, shipper, hub, usage, runner, store, estimator, calibrator, auth };
 }
 
 /** A request the client got wrong: the message is shown to them as is. */

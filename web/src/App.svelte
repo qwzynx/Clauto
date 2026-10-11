@@ -17,6 +17,7 @@
   import Settings from './routes/Settings.svelte';
   import Privacy from './routes/Privacy.svelte';
   import Widget from './routes/Widget.svelte';
+  import { checkUpdates, observeUpdate } from './lib/updates.svelte.ts';
 
   onMount(connect);
 
@@ -29,6 +30,15 @@
   const isId = (s: string | undefined) => !!s && /^\d+$/.test(s);
   // The dev kit mounts its own copy of the shared defs and tooltip bubble.
   const shared = $derived(page !== '_kit');
+
+  let checkedUpdates = false;
+  $effect(() => {
+    if (app.state && !app.auth.needed && page !== 'widget' && !checkedUpdates) {
+      checkedUpdates = true;
+      void checkUpdates(true);
+    }
+    if (app.state?.update && page !== 'widget') observeUpdate(app.state.update);
+  });
 </script>
 
 {#if shared}

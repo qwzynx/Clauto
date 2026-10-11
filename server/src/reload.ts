@@ -16,6 +16,8 @@ export interface Drainable {
   drain(): void;
   /** Nothing is running that a restart would cut short. */
   idle(): boolean;
+  /** An app update will restart explicitly once its install and build have finished. */
+  restartBlocked?(): boolean;
 }
 
 /** Exit once a .ts file under `dirs` changes, after running work has finished. */
@@ -24,12 +26,17 @@ export function exitOnCodeChange(server: Drainable, dirs = codeDirs(), exit: () 
   const watchers = dirs.map((dir) =>
     watch(dir, { recursive: true }, (_event, file) => {
       if (!file?.endsWith('.ts')) return;
+      if (server.restartBlocked?.()) return;
       if (timer) clearTimeout(timer);
       timer = setTimeout(restart, SETTLE_MS);
     }),
   );
 
   function restart() {
+    if (server.restartBlocked?.()) {
+      timer = setTimeout(restart, IDLE_POLL_MS);
+      return;
+    }
     for (const w of watchers) w.close();
     server.drain();
     console.log('Code changed: restarting once running work finishes.');

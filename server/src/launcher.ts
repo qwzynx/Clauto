@@ -18,6 +18,7 @@ import {
 import { isMac, isWin, npmEnv, openAppWindow, which } from './platform.ts';
 import { VERSION } from './version.ts';
 import { desktopStale, stopDesktopProcesses } from './widget.ts';
+import { updateCommand } from './updates.ts';
 
 export const DEFAULT_PORT = 4711;
 
@@ -58,25 +59,25 @@ async function waitUntilUp(port: number, ms = 15000): Promise<boolean> {
 
 const has = (cmd: string) => which(cmd);
 
-function webBuilt(): boolean {
-  return existsSync(join(repoRoot(), 'web/dist/index.html'));
+function webBuilt(root = repoRoot()): boolean {
+  return existsSync(join(root, 'web/dist/index.html'));
 }
 
 /** The commit the web build was made from, recorded next to the build so `update` can tell a stale one. */
-const builtMarker = () => join(repoRoot(), 'web/dist/.built-commit');
-const headCommit = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot(), encoding: 'utf8' }).trim();
+const builtMarker = (root = repoRoot()) => join(root, 'web/dist/.built-commit');
+const headCommit = (root = repoRoot()) => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
 
-function markBuilt() {
+function markBuilt(root = repoRoot()) {
   try {
-    writeFileSync(builtMarker(), headCommit());
+    writeFileSync(builtMarker(root), headCommit(root));
   } catch {
     // not a git checkout: `update` will just rebuild next time
   }
 }
 
-function webBuiltAtHead(): boolean {
+function webBuiltAtHead(root = repoRoot()): boolean {
   try {
-    return webBuilt() && readFileSync(builtMarker(), 'utf8').trim() === headCommit();
+    return webBuilt(root) && readFileSync(builtMarker(root), 'utf8').trim() === headCommit(root);
   } catch {
     return false;
   }
@@ -481,36 +482,42 @@ function isLink(p: string) {
 
 // --- update --------------------------------------------------------------
 
-export async function update(port: number): Promise<void> {
-  const root = repoRoot();
-  const run = (cmd: string, args: string[]) => {
+export async function update(port: number, opts: { root?: string; restart?: boolean; progress?: (message: string) => void; stopWidget?: () => void } = {}): Promise<void> {
+  const root = opts.root ?? repoRoot();
+  const progress = (message: string) => { say(message); opts.progress?.(message); };
+  const run = async (cmd: string, args: string[]) => {
     say(`$ ${cmd} ${args.join(' ')}`);
-    // cross-spawn: npm is npm.cmd on Windows
-    const r = crossSpawn.sync(cmd, args, { cwd: root, stdio: 'inherit', env: npmEnv() });
-    if (r.status !== 0) throw new Error(`${cmd} ${args.join(' ')} failed`);
+    await updateCommand(root, cmd, args, 10 * 60_000);
   };
-  const before = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
-  run('git', ['pull', '--ff-only']);
-  const after = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
-  if (before === after && webBuiltAtHead()) return say('Already up to date.');
-  run('npm', ['install', '--no-audit', '--no-fund']);
+  const before = await updateCommand(root, 'git', ['rev-parse', 'HEAD']);
+  progress('Downloading the update…');
+  await run('git', ['pull', '--ff-only']);
+  const after = await updateCommand(root, 'git', ['rev-parse', 'HEAD']);
+  if (before === after && webBuiltAtHead(root)) return say('Already up to date.');
+  progress('Installing dependencies…');
+  await run('npm', ['install', '--no-audit', '--no-fund']);
   // The desktop widget's runtime is only installed once the widget is turned on. When an update changes it, the
   // widget must not be running from it (Windows won't replace files in use), so Clauto stops, taking the widget
   // with it, and starts again at the end.
   let stopped = false;
   const desktop = join(root, 'desktop');
   if (desktopStale(desktop)) {
-    if (await isRunning(port)) {
+    opts.stopWidget?.();
+    if (opts.restart !== false && await isRunning(port)) {
       await stop();
       stopped = true;
     }
     stopDesktopProcesses(desktop);
-    run('npm', ['ci', '--prefix', 'desktop', '--no-audit', '--no-fund']);
+    progress('Updating the desktop widget…');
+    await run('npm', ['ci', '--prefix', 'desktop', '--no-audit', '--no-fund']);
   }
-  run('npm', ['run', 'build']);
-  markBuilt();
-  if (stopped) await start(port);
-  else if (await isRunning(port)) await restart(port);
+  progress('Building the updated app…');
+  await run('npm', ['run', 'build']);
+  markBuilt(root);
+  if (opts.restart !== false) {
+    if (stopped) await start(port);
+    else if (await isRunning(port)) await restart(port);
+  }
   say('Updated.');
 }
 

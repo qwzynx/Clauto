@@ -1,11 +1,13 @@
 import { serve } from '@hono/node-server';
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { resolve } from 'node:path';
 import { createApp } from './app.ts';
 import { installed } from './providers.ts';
 import { Db } from './db.ts';
 import { Auth } from './auth.ts';
-import { installService, uninstallService, clearPidFile } from './service.ts';
+import { installService, uninstallService, clearPidFile, pidFile } from './service.ts';
 import * as launcher from './launcher.ts';
 import { exitOnCodeChange } from './reload.ts';
 import type { AppState } from '../../shared/types.ts';
@@ -69,12 +71,30 @@ async function main() {
         process.exit(1);
       });
       const host = flag(args, 'host') ?? process.env.CLAUTO_HOST ?? '::';
-      const server = createApp({ installed, port });
-      serve({ fetch: server.app.fetch, port, hostname: host }, () => {
+      const supervised = args.includes('--restart-on-change');
+      const server = createApp({ installed, port, restart: async () => {
+        server.close();
+        httpServer.close();
+        // Service managers relaunch a supervised server. A standalone server replaces itself
+        // with the same arguments and environment, including its port, host and data folder.
+        if (!supervised) {
+          const child = spawn(process.execPath, process.argv.slice(1), {
+            cwd: process.cwd(), env: process.env, detached: true, stdio: 'inherit', windowsHide: true,
+          });
+          await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+          // The replacement is a background process, even when the original was foreground.
+          // Record it so `clauto stop` can still stop the app after an update.
+          writeFileSync(pidFile(), String(child.pid));
+          child.unref();
+        }
+        process.exit(0);
+      } });
+      const httpServer = serve({ fetch: server.app.fetch, port, hostname: host }, () => {
         console.log(`Clauto listening on:\n  ${addresses(port).join('\n  ')}`);
         server.boot();
+        void server.updates.check();
       });
-      if (args.includes('--restart-on-change')) exitOnCodeChange(server);
+      if (supervised) exitOnCodeChange(server);
       // Exit straight away: state is already in SQLite, and an interrupted task
       // resumes from its saved session on the next start.
       const exit = () => process.exit(0);

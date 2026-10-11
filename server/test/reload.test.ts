@@ -33,3 +33,20 @@ test('a .ts change drains the server and exits once running work finishes', asyn
   busy = false;
   await until(() => exited);
 });
+
+test('an app update suppresses code-change restarts until its build finishes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clauto-reload-update-'));
+  let updating = true;
+  let exited = false;
+  const watchers = exitOnCodeChange({ drain: () => {}, idle: () => true, restartBlocked: () => updating }, [dir], () => (exited = true));
+  try {
+    writeFileSync(join(dir, 'app.ts'), 'downloaded update');
+    await new Promise((r) => setTimeout(r, 2500));
+    assert.equal(exited, false, 'the installer controls its own restart');
+    updating = false;
+    writeFileSync(join(dir, 'app.ts'), 'later edit');
+    await until(() => exited);
+  } finally {
+    for (const watcher of watchers) watcher.close();
+  }
+});
