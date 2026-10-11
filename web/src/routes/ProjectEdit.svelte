@@ -15,6 +15,7 @@
   import TryButton from '../components/TryButton.svelte';
   import FolderPicker from '../components/FolderPicker.svelte';
   import FormBar from '../components/projects/FormBar.svelte';
+  import RunMenu from '../components/projects/RunMenu.svelte';
   import ProjectReport from '../components/projects/ProjectReport.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
   import Panel from '../ui/Panel.svelte';
@@ -34,7 +35,7 @@
     dir: '',
     kanbanPath: '',
     testCommand: '',
-    runCommand: '',
+    runCommands: [],
     runUrl: '',
     dial: 0.5,
     allowedTools: [],
@@ -103,7 +104,8 @@
   });
 
   function norm(f: ProjectConfig, pin: boolean): ProjectConfig {
-    const b: ProjectConfig = { ...f, allowedTools: [...f.allowedTools] };
+    // Empty rows of the run command list are only room to type in; the server drops them too.
+    const b: ProjectConfig = { ...f, allowedTools: [...f.allowedTools], runCommands: f.runCommands.map((c) => c.trim()).filter(Boolean) };
     if (!pin) {
       delete b.model;
       delete b.effort;
@@ -279,6 +281,22 @@
   // Autopilot's own provider setting, when it overrides every project's.
   const override = $derived(app.state?.autopilot.provider ?? 'project');
   const OVERRIDE: Record<string, string> = { auto: 'Auto', claude: 'Claude', codex: 'Codex' };
+  // The run commands as rows to type in: always at least one, empty to start with.
+  const runRows = $derived(form.runCommands.length ? form.runCommands : ['']);
+  function setRun(i: number, v: string) {
+    const next = [...runRows];
+    next[i] = v;
+    form.runCommands = next;
+  }
+  async function addRun() {
+    form.runCommands = [...runRows, ''];
+    await tick();
+    document.getElementById(`f-run-${runRows.length - 1}`)?.focus();
+  }
+  function removeRun(i: number) {
+    form.runCommands = runRows.filter((_, j) => j !== i);
+    document.getElementById(`f-run-${Math.max(0, i - 1)}`)?.focus();
+  }
   const lockedTools = $derived(form.testCommand.trim() ? [...defaults, `Bash(${form.testCommand.trim()}:*)`] : defaults);
   const suggestions = ['Bash(npm run lint:*)', 'Bash(npm run build:*)', 'Bash(npm install:*)', 'Bash(pnpm *)', 'Bash(cargo build:*)', 'Bash(cargo test:*)', 'Bash(python -m pytest:*)', 'Bash(make:*)', 'WebFetch', 'WebSearch'];
   const heading = $derived(id === null ? 'New project' : project?.name || form.name.trim() || 'Project');
@@ -288,6 +306,7 @@
 <PageHeader title={heading} back={{ href: '#/projects', label: 'Projects' }}>
   {#snippet actions()}
     {#if project}
+      <RunMenu {project} small={false} />
       <button type="button" class="btn btn-secondary" onclick={() => (reviewing = true)}>
         <Icon name="git-merge" size={16} />Review &amp; push{#if ready}<span class="badge" aria-label="{ready} ready">{ready}</span>{/if}
       </button>
@@ -430,15 +449,40 @@
       </Panel>
 
       <Panel labelledby="s-try">
-        <PanelHeader title="Try it" id="s-try" />
+        <PanelHeader title="Run" id="s-try" />
         <p class="desc">
-          Press <em>Try it</em> on a card in Testing, here or in Review &amp; push, to start that version of the app. Its branch is checked out on its own, outside your project folder, so autopilot and your own changes are left alone. Only one runs at a time.
+          Press <em>Run</em> on the project to start the app from any of its branches, or <em>Try it</em> on a card in Testing, here or in Review &amp; push, to start that version. The branch is checked out on its own, outside your project folder, so autopilot and your own changes are left alone. Only one runs at a time.
         </p>
         <div class="fields">
-          <Field label="Run command" for="f-run" layout="row" hint="Starts the app. Dependencies aren't shared with your project folder, so install them here too.">
-            <input id="f-run" class="input input-mono" bind:value={form.runCommand} placeholder="npm install && npm run dev" spellcheck="false" autocapitalize="off" autocomplete="off" />
+          <Field label="Run commands" for="f-run-0" layout="row" hint="Start the app. Several run side by side, such as a backend and a frontend. Dependencies aren't shared with your project folder, so install them here too.">
+            <div class="cmds">
+              {#each runRows as cmd, i (i)}
+                <div class="pathrow">
+                  <input
+                    id="f-run-{i}"
+                    class="input input-mono"
+                    value={cmd}
+                    oninput={(e) => setRun(i, e.currentTarget.value)}
+                    placeholder={i === 0 ? 'npm install && npm run dev' : 'cd frontend && npm install && npm run dev'}
+                    aria-label={runRows.length > 1 ? `Run command ${i + 1}` : undefined}
+                    spellcheck="false"
+                    autocapitalize="off"
+                    autocomplete="off"
+                  />
+                  {#if runRows.length > 1}
+                    <button type="button" class="btn btn-ghost btn-icon" aria-label="Remove run command {i + 1}" title="Remove" onclick={() => removeRun(i)}><Icon name="trash" size={16} /></button>
+                  {/if}
+                </div>
+              {/each}
+              <button type="button" class="btn btn-ghost btn-sm add-cmd" onclick={addRun}><Icon name="plus" size={15} />Add a command</button>
+            </div>
           </Field>
-          <Field label="App address" for="f-run-url" layout="row" hint="Opened once it answers. Leave empty to open the first address the run command prints.">
+          <Field
+            label="App address"
+            for="f-run-url"
+            layout="row"
+            hint={runRows.length > 1 ? 'Opened once it answers. With several commands, set it so the right one opens; empty opens the first address any of them prints.' : 'Opened once it answers. Leave empty to open the first address the run command prints.'}
+          >
             <input id="f-run-url" class="input input-mono" type="url" bind:value={form.runUrl} placeholder="http://localhost:5173" spellcheck="false" autocapitalize="off" autocomplete="off" />
           </Field>
         </div>
@@ -638,6 +682,16 @@
   }
   .pathrow .btn {
     flex-shrink: 0;
+  }
+  .cmds {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .add-cmd {
+    align-self: flex-start;
+    gap: 6px;
   }
   .callout {
     display: flex;

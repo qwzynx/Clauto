@@ -40,7 +40,7 @@ test('trying a card runs its branch in a checkout of its own and stops it again'
     ...DEFAULT_PROJECT,
     name: 'App',
     dir: repo,
-    runCommand: `node -e "console.log(require('fs').readFileSync('app.txt','utf8').trim() + ' at http://localhost:4567/'); setInterval(() => {}, 1000)"`,
+    runCommands: [`node -e "console.log(require('fs').readFileSync('app.txt','utf8').trim() + ' at http://localhost:4567/'); setInterval(() => {}, 1000)"`],
   });
   db.sql
     .prepare(`INSERT INTO tasks (project_id, card_id, title, round, state, branch, created_at, updated_at) VALUES (?, 'c1', 'New look', 1, 'testing', 'clauto/new-look', 0, 0)`)

@@ -7,7 +7,7 @@
   import Popover from '../ui/Popover.svelte';
   import Icon from './Icon.svelte';
 
-  // Start a finished card's version of the app (its branch, with the project's run command), open it, stop it.
+  // Start a finished card's version of the app (its branch, with the project's run commands), open it, stop it.
   let { project, branch, cardId, title }: { project: Project; branch?: string; cardId?: string | null; title: string } = $props();
 
   let busy = $state(false);
@@ -18,8 +18,8 @@
   const live = $derived(mine && (preview!.state === 'preparing' || preview!.state === 'running'));
 
   async function start() {
-    if (!project.runCommand) {
-      toast('info', 'Add a run command first', `Tell Clauto how to start ${project.name} under “Try it” in its settings.`);
+    if (!project.runCommands.length) {
+      toast('info', 'Add a run command first', `Tell Clauto how to start ${project.name} under “Run” in its settings.`);
       go(`/projects/${project.id}`);
       return;
     }

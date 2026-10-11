@@ -74,11 +74,12 @@ export interface ProjectConfig {
   kanbanPath: string;
   testCommand: string;
   /**
-   * Starts the app so you can try a finished card (e.g. "npm install && npm run dev"). It runs in a
-   * separate checkout of the card's branch, so autopilot and your own checkout are left alone.
+   * Start the app, e.g. "npm install && npm run dev", to run a branch or try a finished card. They run side by
+   * side (a backend and a frontend, say) in a separate checkout of the branch, so autopilot and your own
+   * checkout are left alone.
    */
-  runCommand: string;
-  /** Where the app opens once it runs. Empty: the first web address the run command prints. */
+  runCommands: string[];
+  /** Where the app opens once it runs. Empty: the first web address the run commands print. */
   runUrl: string;
   /** Dial position (0..1) used for autopilot runs. */
   dial: number;
@@ -443,16 +444,18 @@ export interface WidgetStatus {
   error: string | null;
 }
 
-/** A card's branch checked out on its own and started with the project's run command, so you can try it. */
+/** A branch (a card's, or any other) checked out on its own and started with the project's run commands, so you can try it. */
 export interface Preview {
   projectId: number;
   branch: string;
   title: string;
   /** Ids of the cards done on the branch. */
   cards: string[];
+  /** How many run commands it started. */
+  commands: number;
   /** Short sha of what runs. */
   sha: string | null;
-  /** 'preparing': checking the branch out; 'running': the run command is up; 'exited': it stopped by itself. */
+  /** 'preparing': checking the branch out; 'running': the run commands are up; 'exited': they stopped by themselves. */
   state: 'preparing' | 'running' | 'exited' | 'error';
   /** Where to open the app, once known. */
   url: string | null;
@@ -461,6 +464,20 @@ export interface Preview {
   startedAt: number;
   /** Why it stopped or failed, with the end of its output. */
   error: string | null;
+}
+
+/** GET /api/projects/:id/run-branches: what the project's Run menu offers. */
+export interface RunBranches {
+  /** The base branch, when it exists here; listed first. */
+  base: string | null;
+  /** The branch the project folder has checked out. */
+  current: string | null;
+  /** Local branches, then branches only on a remote, without card branches. */
+  branches: string[];
+  /** Those of `branches` that are only on a remote. */
+  remote: string[];
+  /** Card branches (clauto/*) with the titles of their cards. */
+  cards: { branch: string; title: string }[];
 }
 
 export interface CommitInfo {

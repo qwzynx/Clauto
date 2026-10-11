@@ -33,6 +33,7 @@ Clauto has no tagged release yet. The installer and `clauto update` follow the `
 - **Review & push.** One dialog per project lists finished branches with their tests, commits and files. *Merge & push* replays them onto the base branch, runs the tests on the result and pushes; *Discard* sends a card back.
 - **Automatic conflict resolution.** When a branch conflicts with the base branch, Clauto has the AI resolve it on a cheap but capable model (Sonnet at medium effort on the default ladder, one rung stronger for big conflicts or a retry, within autopilot's range), then continues the rebase and runs the tests on the merged result. Only conflicts it can't settle are left for you, with the reason.
 - **Try it.** Runs a card's branch in a separate worktree and opens the app, without touching your checkout.
+- **Run any branch.** *Run* on a project, in the Projects list or on its page, starts the app from a branch picked from a menu: the base branch, your other local and remote branches, or a card's. A project can have several run commands, such as a backend and a frontend, which start side by side.
 - **Refine.** Prompt more on a finished card before merging it. The follow-up continues the card's own AI session on its branch, is committed there and runs the tests again, and the card stays in review until it's right.
 
 ### Claude and Codex

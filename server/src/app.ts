@@ -660,7 +660,7 @@ export function createApp(
   // projects
   app.get('/api/projects', (c) => c.json(db.listProjects()));
   app.post('/api/projects', async (c) => {
-    const cfg = normalizeProject(await c.req.json<Partial<ProjectConfig>>());
+    const cfg = normalizeProject(legacyRun(await c.req.json<Partial<ProjectConfig>>()));
     const p = db.createProject(cfg);
     guard.update(db.listProjects(), [dataDir()]);
     connectBoard(p);
@@ -671,7 +671,7 @@ export function createApp(
     const id = Number(c.req.param('id'));
     const existing = db.getProject(id);
     if (!existing) return c.json({ error: 'not found' }, 404);
-    const cfg = normalizeProject({ ...existing, ...(await c.req.json<Partial<ProjectConfig>>()) });
+    const cfg = normalizeProject({ ...existing, ...legacyRun(await c.req.json<Partial<ProjectConfig>>()) });
     db.updateProject(id, cfg);
     if (cfg.kanbanPath !== existing.kanbanPath) {
       guard.update(db.listProjects(), [dataDir()]);
@@ -825,7 +825,12 @@ export function createApp(
     }
   });
 
-  // try a finished card: its branch, started on its own with the project's run command
+  // run a branch, or try a finished card: its branch, started on its own with the project's run commands
+  app.get('/api/projects/:id/run-branches', async (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    return c.json(await previews.branches(p));
+  });
   app.post('/api/projects/:id/try', async (c) => {
     const p = db.getProject(Number(c.req.param('id')));
     if (!p) return c.json({ error: 'not found' }, 404);
@@ -1059,6 +1064,12 @@ const textField = (v: unknown, key: string, fallback = ''): string => {
 /** A flag from JSON, or from a form that sent "true" / "false". Missing means `fallback`. */
 const boolField = (v: unknown, fallback: boolean): boolean => (v === undefined || v === null ? fallback : typeof v === 'string' ? !/^(false|0|no|off|)$/i.test(v.trim()) : !!v);
 
+/** A client written before a project could have several run commands sends the one it has. */
+function legacyRun(body: Partial<ProjectConfig> & { runCommand?: unknown }): Partial<ProjectConfig> {
+  const { runCommand, ...rest } = body;
+  return rest.runCommands === undefined && runCommand !== undefined ? { ...rest, runCommands: [runCommand as string] } : rest;
+}
+
 function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {
   const raw = { ...DEFAULT_PROJECT, ...pick(input) } as Record<string, unknown>;
   const provider = textField(raw.provider, 'provider');
@@ -1068,6 +1079,7 @@ function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {
   const effort = textField(raw.effort, 'effort');
   if (effort && !EFFORTS.includes(effort as Effort)) throw new BadRequest(`effort must be one of ${EFFORTS.join(', ')}`);
   if (raw.allowedTools !== undefined && raw.allowedTools !== null && !Array.isArray(raw.allowedTools)) throw new BadRequest('allowedTools must be a list');
+  if (raw.runCommands !== null && !Array.isArray(raw.runCommands)) throw new BadRequest('runCommands must be a list');
   const cfg: ProjectConfig = {
     provider: provider as ProviderMode,
     leadProvider: leadProvider as Provider,
@@ -1075,7 +1087,7 @@ function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {
     dir: '',
     kanbanPath: '',
     testCommand: textField(raw.testCommand, 'testCommand'),
-    runCommand: textField(raw.runCommand, 'runCommand'),
+    runCommands: ((raw.runCommands as unknown[] | null) ?? []).map((t) => textField(t, 'runCommands')).filter(Boolean),
     runUrl: textField(raw.runUrl, 'runUrl'),
     dial: Number.isFinite(Number(raw.dial)) && raw.dial !== null && raw.dial !== '' ? clamp(Number(raw.dial), 0, 1) : DEFAULT_PROJECT.dial,
     allowedTools: ((raw.allowedTools as unknown[] | null | undefined) ?? []).map((t) => (typeof t === 'string' ? t.trim() : '')).filter(Boolean),

@@ -2,7 +2,9 @@
   import type { BoardSummary, Project } from '../../../../shared/types.ts';
   import { app } from '../../lib/store.svelte.ts';
   import { media } from '../../lib/media.svelte.ts';
+  import { go } from '../../lib/router.svelte.ts';
   import Icon from '../Icon.svelte';
+  import RunMenu from './RunMenu.svelte';
   import Toggle from '../Toggle.svelte';
   import Spinner from '../../ui/Spinner.svelte';
 
@@ -54,6 +56,15 @@
     e.preventDefault();
     onmove(e.key === 'ArrowUp' ? -1 : 1);
   }
+  // A click anywhere on the box opens the project, except on its own controls (and the menus they open,
+  // which sit inside it), or when it ends a text selection, such as copying the path.
+  function openProject(e: MouseEvent) {
+    if (e.defaultPrevented || e.button !== 0) return;
+    const t = e.target as Element;
+    if (t.closest('a, button, input, select, textarea, label, [role="menuitem"], [role="menuitemradio"], [role="option"], [role="switch"], [popover], dialog')) return;
+    if (getSelection()?.toString()) return;
+    go(`/projects/${p.id}`);
+  }
   // Plain ↑/↓ on a grip only moves between the rows' grips.
   function gripKey(e: KeyboardEvent) {
     if (e.altKey || e.ctrlKey || e.metaKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
@@ -64,8 +75,8 @@
   }
 </script>
 
-<!-- The row's keyboard and drag handlers are extras on top of real controls (the grip, the arrows): the row itself has no role. -->
-<div class="prow" role="presentation" class:paused={!p.enabled} class:drag-above={drag === 'above'} class:drag-below={drag === 'below'} class:dragging={drag === 'self'} onkeydown={key} {draggable} {ondragstart} {ondragenter} {ondragend}>
+<!-- The row's keyboard, click and drag handlers are extras on top of real controls (the name link, the grip, the arrows): the row itself has no role. -->
+<div class="prow" role="presentation" class:paused={!p.enabled} class:drag-above={drag === 'above'} class:drag-below={drag === 'below'} class:dragging={drag === 'self'} onclick={openProject} onkeydown={key} {draggable} {ondragstart} {ondragenter} {ondragend}>
   <div class="prio-wrap" class:touch={media.coarse}>
     {#if media.coarse}
       <button type="button" class="btn btn-ghost btn-icon" aria-label="Move {p.name} up" disabled={index === 0} onclick={() => onmove(-1)}><Icon name="chevron-up" size={18} /></button>
@@ -121,6 +132,7 @@
   </div>
 
   <div class="ship">
+    <RunMenu project={p} />
     <button type="button" class="btn btn-secondary btn-sm" onclick={onreview} title="Review and push finished cards">
       <Icon name="git-merge" size={16} />Review &amp; push{#if ready}<span class="badge" aria-label="{ready} ready">{ready}</span>{/if}
     </button>
@@ -145,6 +157,7 @@
     align-items: start;
     padding: 14px 12px 12px 16px;
     border-top: 1px solid var(--line-subtle);
+    cursor: pointer;
     transition: background var(--dur-2);
   }
   /* The hairline sits between rows, not above the first: each row now lives in its own <li> (the list animates them). */
@@ -364,6 +377,7 @@
   .ship {
     grid-area: ship;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     min-width: 0;

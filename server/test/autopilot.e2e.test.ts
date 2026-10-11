@@ -98,7 +98,7 @@ function addProject(f: ReturnType<typeof fixture>, extra: Partial<Project> = {})
     dir: f.repo,
     kanbanPath: f.boardFile,
     testCommand: `node -e "process.exit(require('node:fs').existsSync('FAIL') ? 1 : 0)"`,
-    runCommand: '',
+    runCommands: [],
     runUrl: '',
     dial: 0.5,
     allowedTools: [],

@@ -170,7 +170,7 @@ export const DEFAULT_PROJECT: ProjectConfig = {
   dir: '',
   kanbanPath: '',
   testCommand: '',
-  runCommand: '',
+  runCommands: [],
   runUrl: '',
   dial: 0.5,
   allowedTools: [],
@@ -310,7 +310,12 @@ export class Db {
       priority: number;
       config: string;
     }[];
-    return rows.map((r) => ({ ...DEFAULT_PROJECT, ...JSON.parse(r.config), id: r.id, priority: r.priority }));
+    return rows.map((r) => {
+      // Projects saved before a project could have several run commands kept one in runCommand.
+      const { runCommand, ...cfg } = JSON.parse(r.config) as Partial<ProjectConfig> & { runCommand?: string };
+      if (!Array.isArray(cfg.runCommands)) cfg.runCommands = runCommand?.trim() ? [runCommand.trim()] : [];
+      return { ...DEFAULT_PROJECT, ...cfg, id: r.id, priority: r.priority };
+    });
   }
 
   getProject(id: number): Project | undefined {

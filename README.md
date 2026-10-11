@@ -66,7 +66,7 @@ Know what a prompt costs before you send it, and let autopilot work through your
 - [Crash safety](#crash-safety)
 - [Review & push](#review--push)
 - [Refining a card](#refining-a-card)
-- [Trying a card](#trying-a-card)
+- [Running a branch or trying a card](#running-a-branch-or-trying-a-card)
 
 </td>
 <td valign="top" width="25%">
@@ -147,7 +147,7 @@ Everything runs locally: **one Node process, one SQLite file**, and the `claude`
 | 🛡️ **Git-safe by design** | One branch per card, no force-pushes, no pushing unless you allow it, and your commits carry no AI attribution. |
 | 📅 **Weekly pacing** | The weekly cap is split into days that start from your real weekly reset. Effort is leaned up or down by one step to stay on pace. |
 | 💾 **Crash-safe** | Every step is written to SQLite before it happens. After a restart an interrupted task resumes its saved CLI session. |
-| 🧪 **Try before merge** | **Try it** runs a card's branch in a separate worktree and opens the app, so your checkout isn't touched. |
+| 🧪 **Try before merge** | **Run** starts the app from any branch, and **Try it** from a card's branch, in a separate worktree, so your checkout isn't touched. |
 | ⏱️ **Desktop widget** | An always-on-top circle on the edge of your screen shows how much of your limits is used. |
 | 📱 **Phone-ready PWA** | Use it from your phone over your LAN with a PIN, or over Tailscale without one. |
 
@@ -724,15 +724,15 @@ Close but not quite right? Press **Refine** on a card in *Review & push*, say wh
 - A follow-up that breaks the tests is still committed, but the branch shows *tests failed*. Prompt again to fix it, or drop the commit.
 - While it runs, autopilot, prompts and merges leave the project alone. It uses the same checks as **Merge & push**: autopilot can't be working in the project and the repo can't have uncommitted changes.
 
-### Trying a card
+### Running a branch or trying a card
 
-Press **Try it** on a card in Testing (in the project's board panel, or in *Review & push*) to start that version of the app:
+Press **Run** on a project (in the Projects list, or on its page) and pick a branch from the menu: the base branch comes first, then your other branches (those only on a remote too), then autopilot's card branches. Or press **Try it** on a card in Testing (in the project's board panel, or in *Review & push*) to start that card's version of the app:
 
 1. Clauto checks the card's branch out into a **separate folder** (a git worktree under `previews/` in its data folder), so your project folder and autopilot carry on undisturbed. The checkout is detached, so the branch can still be merged or discarded while it runs.
-2. It runs the project's **run command** there, e.g. `npm install && npm run dev`. Dependencies aren't shared with your project folder, so install them in the command. The folder is reused, so later installs are quick.
+2. It runs the project's **run commands** there, e.g. `npm install && npm run dev`. Add more than one when the app needs several things running, such as `cd api && npm start` and `cd web && npm run dev`: they start side by side. One that finishes cleanly (an install, `docker compose up -d`) leaves the others running; one that fails stops them all. Dependencies aren't shared with your project folder, so install them in the commands. The folder is reused, so later installs are quick.
 3. It opens the app in a new tab at the **app address** once that answers, or else at the first local address the command prints (`Local: http://localhost:5173/`). Opened from a phone, a `localhost` address points at the computer running Clauto.
 
-One app runs per project: trying another card stops the first. **Stop** ends it, and so does stopping Clauto. If the command exits by itself, the notification shows the end of its output.
+One app runs per project: running another branch or card stops the first. With several commands, set the **app address** so the right one opens. **Stop** ends it, and so does stopping Clauto. If the command exits by itself, the notification shows the end of its output.
 
 ---
 

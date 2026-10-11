@@ -2,8 +2,8 @@ import type { Preview, Project } from '../../../shared/types.ts';
 import { api } from './api.ts';
 import { app, previewWatchers, setPreview, toast } from './store.svelte.ts';
 
-// Trying a finished card: the server checks its branch out on its own and starts the project's
-// run command there. The tab is opened on the click itself (so it isn't blocked as a popup) and
+// Running a branch, or trying a finished card: the server checks the branch out on its own and starts
+// the project's run commands there. The tab is opened on the click itself (so it isn't blocked as a popup) and
 // sent to the app once the server knows its address.
 
 const waiting = new Map<number, Window>();
@@ -32,7 +32,8 @@ export async function tryCard(project: Project, ref: { branch?: string; cardId?:
   waiting.get(project.id)?.close();
   waiting.delete(project.id);
   const tab = window.open('', '_blank');
-  if (tab) say(tab, `Starting ${title}…`, `Checking the branch out and running ${project.runCommand}.`);
+  const cmds = project.runCommands;
+  if (tab) say(tab, `Starting ${title}…`, `Checking the branch out and running ${cmds.length > 1 ? `its ${cmds.length} run commands` : cmds[0]}.`);
   try {
     const p = await api.post<Preview>(`/projects/${project.id}/try`, ref);
     if (tab) waiting.set(project.id, tab);
