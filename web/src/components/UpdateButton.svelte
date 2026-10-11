@@ -2,7 +2,7 @@
   import Icon from './Icon.svelte';
   import Spinner from '../ui/Spinner.svelte';
   import { app } from '../lib/store.svelte.ts';
-  import { installUpdate, updateRequest } from '../lib/updates.svelte.ts';
+  import { checkUpdates, installUpdate, updateRequest } from '../lib/updates.svelte.ts';
   import { tooltip } from '../lib/tooltip.ts';
 
   let { compact = false }: { compact?: boolean } = $props();
@@ -11,7 +11,7 @@
   const checking = $derived(status?.state === 'checking' || updateRequest.pending);
   const available = $derived(status?.canUpdate ?? false);
   const label = $derived(status?.state === 'restarting' ? 'Restarting…' : installing ? 'Updating…' : checking ? 'Checking…' : available ? 'Update app' : 'Check for updates');
-  const detail = $derived(status?.error || status?.message || 'Check for updates and install them');
+  const detail = $derived(status?.error || status?.message || 'Check for a new version of Clauto');
 </script>
 
 <div class="update" class:compact>
@@ -19,7 +19,7 @@
     class="update-button" class:available type="button"
     disabled={!app.state || app.link !== 'live' || installing || checking}
     aria-label={label} aria-busy={installing || checking}
-    onclick={() => void installUpdate()}
+    onclick={() => available ? void installUpdate() : void checkUpdates()}
     use:tooltip={{ text: compact ? `${label} · ${detail}` : detail, placement: compact ? 'right' : 'top' }}
   >
     {#if installing || checking}<Spinner size={16} label={label} />{:else}<Icon name={available ? 'download' : 'refresh'} size={18} />{/if}

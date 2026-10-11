@@ -18,7 +18,6 @@ import {
 import { isMac, isWin, npmEnv, openAppWindow, which } from './platform.ts';
 import { VERSION } from './version.ts';
 import { desktopStale, stopDesktopProcesses } from './widget.ts';
-import { updateCommand, fetchUpdateMain, webBuilt, webBuiltAtHead, markBuilt } from './updates.ts';
 
 export const DEFAULT_PORT = 4711;
 
@@ -59,11 +58,35 @@ async function waitUntilUp(port: number, ms = 15000): Promise<boolean> {
 
 const has = (cmd: string) => which(cmd);
 
+function webBuilt(root = repoRoot()): boolean {
+  return existsSync(join(root, 'web/dist/index.html'));
+}
+
+/** The commit the web build was made from, recorded next to the build so `update` can tell a stale one. */
+const builtMarker = (root = repoRoot()) => join(root, 'web/dist/.built-commit');
+const headCommit = (root = repoRoot()) => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+
+function markBuilt(root = repoRoot()) {
+  try {
+    writeFileSync(builtMarker(root), headCommit(root));
+  } catch {
+    // not a git checkout: `update` will just rebuild next time
+  }
+}
+
+function webBuiltAtHead(root = repoRoot()): boolean {
+  try {
+    return webBuilt(root) && readFileSync(builtMarker(root), 'utf8').trim() === headCommit(root);
+  } catch {
+    return false;
+  }
+}
+
 function buildWeb() {
   say('Building the web UI…');
   const r = crossSpawn.sync('npm', ['run', 'build', '--silent'], { cwd: repoRoot(), stdio: 'inherit', env: npmEnv() });
   if (r.status !== 0) throw new Error('web build failed (run `npm install` first?)');
-  markBuilt(repoRoot());
+  markBuilt();
 }
 
 // --- start / stop -------------------------------------------------------
@@ -71,7 +94,7 @@ function buildWeb() {
 /** Start Clauto in the background: through systemd if installed, else as a detached process. */
 export async function start(port: number): Promise<void> {
   if (await isRunning(port)) return say(`Clauto is already running on port ${port}.`);
-  if (!webBuilt(repoRoot())) buildWeb();
+  if (!webBuilt()) buildWeb();
   if (serviceInstalled()) {
     startService();
   } else {
@@ -360,7 +383,7 @@ export async function install(o: InstallOptions): Promise<void> {
   say('\nInstalling Clauto\n');
   if (!has('claude') && !has('codex')) warn('Install Claude Code or Codex CLI and log in before running prompts or autopilot');
 
-  if (!webBuilt(repoRoot())) buildWeb();
+  if (!webBuilt()) buildWeb();
   ok('web UI built');
 
   ok(linkBin());
@@ -458,33 +481,35 @@ function isLink(p: string) {
 
 // --- update --------------------------------------------------------------
 
-export async function update(port: number, opts: { root?: string; restart?: boolean; force?: boolean; progress?: (message: string) => void; stopWidget?: () => void } = {}): Promise<boolean> {
-  const root = opts.root ?? repoRoot();
-  const progress = (message: string) => { say(message); opts.progress?.(message); };
+/**
+ * `clauto update`. The sidebar's Update button runs the same steps inside the server (`inApp`): it reports each
+ * step, stops only the desktop widget instead of the whole server, and leaves the restart to the server itself.
+ */
+export async function update(port: number, inApp?: { root?: string; progress: (message: string) => void; stopWidget: () => void }): Promise<void> {
+  const root = inApp?.root ?? repoRoot();
   const run = async (cmd: string, args: string[]) => {
     say(`$ ${cmd} ${args.join(' ')}`);
-    await updateCommand(root, cmd, args, 10 * 60_000);
+    // cross-spawn: npm is npm.cmd on Windows. In the server, output goes to its log and stderr is kept for the error.
+    const child = crossSpawn(cmd, args, {
+      cwd: root,
+      stdio: inApp ? ['ignore', 'inherit', 'pipe'] : 'inherit',
+      env: inApp ? { ...npmEnv(), GIT_TERMINAL_PROMPT: '0' } : npmEnv(),
+      windowsHide: true,
+    });
+    let stderr = '';
+    child.stderr?.on('data', (data) => {
+      process.stderr.write(data);
+      stderr = (stderr + data).slice(-2000);
+    });
+    const code = await new Promise<number | null>((resolve, reject) => child.on('error', reject).on('close', resolve));
+    if (code !== 0) throw new Error(stderr.trim() || `${cmd} ${args.join(' ')} failed`);
   };
-  const before = await updateCommand(root, 'git', ['rev-parse', 'HEAD']);
-  const branch = await updateCommand(root, 'git', ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => '');
-  if (branch !== 'main') throw new Error('App updates install only on main. Switch this checkout to main before updating.');
-  progress('Downloading GitHub main…');
-  const latest = await fetchUpdateMain(root, 10 * 60_000);
-  if (before !== latest) {
-    try {
-      await updateCommand(root, 'git', ['merge-base', '--is-ancestor', before, latest]);
-    } catch {
-      throw new Error('Local main has commits outside GitHub main. Resolve them before updating; no local work was changed.');
-    }
-    await run('git', ['merge', '--ff-only', latest]);
-  }
-  const after = await updateCommand(root, 'git', ['rev-parse', 'HEAD']);
-  if (after !== latest) throw new Error('The checkout changed during the update. Try again from main.');
-  if (!opts.force && before === after && webBuiltAtHead(root)) {
-    say('Already up to date.');
-    return false;
-  }
-  progress('Installing dependencies…');
+  const before = headCommit(root);
+  inApp?.progress('Downloading the update…');
+  await run('git', ['pull', '--ff-only']);
+  const after = headCommit(root);
+  if (before === after && webBuiltAtHead(root)) return say('Already up to date.');
+  inApp?.progress('Installing dependencies…');
   await run('npm', ['install', '--no-audit', '--no-fund']);
   // The desktop widget's runtime is only installed once the widget is turned on. When an update changes it, the
   // widget must not be running from it (Windows won't replace files in use), so Clauto stops, taking the widget
@@ -492,24 +517,23 @@ export async function update(port: number, opts: { root?: string; restart?: bool
   let stopped = false;
   const desktop = join(root, 'desktop');
   if (desktopStale(desktop)) {
-    opts.stopWidget?.();
-    if (opts.restart !== false && await isRunning(port)) {
+    if (inApp) inApp.stopWidget();
+    else if (await isRunning(port)) {
       await stop();
       stopped = true;
     }
     stopDesktopProcesses(desktop);
-    progress('Updating the desktop widget…');
+    inApp?.progress('Updating the desktop widget…');
     await run('npm', ['ci', '--prefix', 'desktop', '--no-audit', '--no-fund']);
   }
-  progress('Building the updated app…');
+  inApp?.progress('Building the updated app…');
   await run('npm', ['run', 'build']);
   markBuilt(root);
-  if (opts.restart !== false) {
+  if (!inApp) {
     if (stopped) await start(port);
     else if (await isRunning(port)) await restart(port);
   }
   say('Updated.');
-  return true;
 }
 
 /** Add a folder to the Windows user PATH (registry), keeping %VARS% in existing entries unexpanded. */
