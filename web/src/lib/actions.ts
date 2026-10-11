@@ -21,6 +21,7 @@ export async function autopilot(action: 'start' | 'pause' | 'pause-after' | 'sto
     if (resuming) toast('info', 'Autopilot resumed', 'Picking up where it left off.');
     else if (action === 'start') toast('info', 'Autopilot started', 'Taking the top card of This week when the budget allows.');
     else if (action === 'stop') toast('info', 'Stopping the current task');
+    else if (action === 'pause-after') toast('info', 'Autopilot stops after this task', 'The current card finishes first; no new card is picked up.');
     return true;
   } catch (e) {
     toast('error', 'Could not change autopilot', msg(e));

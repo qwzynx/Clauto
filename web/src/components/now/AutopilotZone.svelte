@@ -9,10 +9,10 @@
   import AutopilotProvider from '../AutopilotProvider.svelte';
   import LaneTable from './LaneTable.svelte';
   import ShipDialog from '../ShipDialog.svelte';
+  import StopMenu from '../StopMenu.svelte';
   import { app } from '../../lib/store.svelte.ts';
   import { autopilot, pending } from '../../lib/actions.ts';
   import { media } from '../../lib/media.svelte.ts';
-  import { tooltip } from '../../lib/tooltip.ts';
   import { countdown, elapsed } from '../../lib/format.ts';
 
   let { s }: { s: AppState } = $props();
@@ -102,7 +102,7 @@
             </button>
           {/if}
           {#if stoppable && !confirming}
-            <button type="button" class="btn btn-danger btn-sm" use:tooltip={working ? 'Kill the running task now' : 'Give up on the paused task'} onclick={ask}><Icon name="stop" size={13} /> Stop now</button>
+            <StopMenu small working={ap.mode === 'working'} tip={ap.mode === 'working' ? '' : working ? 'Kill the running task now' : 'Give up on the paused task'} onstopnow={ask} />
           {/if}
         </div>
       </div>

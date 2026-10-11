@@ -6,6 +6,7 @@
   import StatusDot from '../ui/StatusDot.svelte';
   import AutopilotDial from '../components/AutopilotDial.svelte';
   import AutopilotProvider from '../components/AutopilotProvider.svelte';
+  import StopMenu from '../components/StopMenu.svelte';
   import { app, providers } from '../lib/store.svelte.ts';
   import { autopilot, pending, refreshUsage } from '../lib/actions.ts';
   import { ago, clockTime, countdownShort } from '../lib/format.ts';
@@ -139,7 +140,7 @@
               <button bind:this={cancelBtn} class="btn btn-ghost" type="button" onclick={() => disarm()}>Cancel</button>
             </div>
           {:else}
-            <button class="btn btn-danger" type="button" onclick={arm} disabled={offline || busy}><Icon name="stop" size={14} /> Stop now</button>
+            <StopMenu working={s?.autopilot.mode === 'working'} disabled={offline || busy} onstopnow={arm} />
           {/if}
         {/if}
       </div>
