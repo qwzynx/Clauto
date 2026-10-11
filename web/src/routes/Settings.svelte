@@ -29,6 +29,7 @@
   import SectionNav from '../components/settings/SectionNav.svelte';
   import LimitsEditor from '../components/settings/LimitsEditor.svelte';
   import ModelLadder from '../components/settings/ModelLadder.svelte';
+  import ModelRange from '../components/settings/ModelRange.svelte';
   import RungPicker from '../components/settings/RungPicker.svelte';
   import ApiBilling from '../components/settings/ApiBilling.svelte';
 
@@ -697,6 +698,11 @@
           {/if}
           <div class="mt"><ModelLadder bind:ladder={s.ladder} options={claudeOptions} efforts={EFFORTS} name="Claude" /></div>
           <div class="zone">
+            <h3 class="sub">Autopilot's range on Claude</h3>
+            <p class="note">The weakest and strongest model and effort autopilot may pick for a card on its own, retries and reviews included. Each card still gets the cheapest pick that fits it, so a rename stays near the left end. A card's tag and a project's pinned model run as written.</p>
+            <div class="mt"><ModelRange bind:range={s.range} ladder={s.ladder} efforts={EFFORTS} name="Claude" /></div>
+          </div>
+          <div class="zone">
             <h3 class="sub">Icebox ideas on Claude</h3>
             <p class="note">Before a card starts, autopilot tops each project's Icebox up to 5 ideas of its own, on the account the card runs on. On Claude these runs always use this model and effort.</p>
             <div class="mt"><RungPicker bind:rung={s.ideas} id="idea-claude" options={withLadder(claudeOptions, s.ladder)} efforts={EFFORTS} label="Icebox ideas on Claude" /></div>
@@ -714,6 +720,11 @@
             </p>
           {/if}
           <div class="mt"><ModelLadder bind:ladder={s.codexLadder} options={codexOptions} efforts={CODEX_EFFORTS} name="Codex" /></div>
+          <div class="zone">
+            <h3 class="sub">Autopilot's range on Codex</h3>
+            <p class="note">The weakest and strongest model and effort autopilot may pick for a card on Codex on its own, retries and reviews included. A card's tag and a project's pinned model run as written.</p>
+            <div class="mt"><ModelRange bind:range={s.codexRange} ladder={s.codexLadder} efforts={CODEX_EFFORTS} name="Codex" /></div>
+          </div>
           <div class="zone">
             <h3 class="sub">Icebox ideas on Codex</h3>
             <p class="note">When the card about to start runs on Codex, its project's Icebox ideas come from this model and effort.</p>

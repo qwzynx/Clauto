@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_SETTINGS } from '../src/db.ts';
-import { AUTOPILOT_EFFORTS, type AutopilotEffort, type Effort, type Rung } from '../../shared/types.ts';
-import { escalationCap, lean, relCost, stepUp } from '../src/usage/lean.ts';
+import { AUTOPILOT_EFFORTS, EFFORTS, type AutopilotEffort, type Effort, type Rung } from '../../shared/types.ts';
+import { escalationCap, lean, rangeOf, relCost, stepUp } from '../src/usage/lean.ts';
+import { modelScale, rangeBounds } from '../../shared/scale.ts';
 import { route, type RouteIn } from '../src/usage/route.ts';
 import { CODEX_EFFORTS, providerSettings } from '../src/providers.ts';
 import { rungIndex } from '../src/usage/presets.ts';
@@ -64,14 +65,14 @@ const base = (extra: Partial<RouteIn> = {}): RouteIn => ({
 });
 
 test('route: the size picks a rung, what was learned moves it, tags and pins stay as written', () => {
-  // cx .25 on Auto is the sixth rung of nine.
-  assert.equal(show(route(base()).choice), 'opus/medium');
+  // cx .25 on Auto is the fourth rung of nine: Auto starts above Haiku and a small card stays low.
+  assert.equal(show(route(base()).choice), 'sonnet/medium');
   assert.equal(route(base()).src, 'auto');
   // What recent cards of this size taught moves it by whole rungs, within the ladder.
-  assert.equal(show(route(base({ offset: { k: 1, why: 'x' } })).choice), 'opus/high');
-  assert.equal(show(route(base({ offset: { k: -2, why: 'x' } })).choice), 'sonnet/medium');
+  assert.equal(show(route(base({ offset: { k: 1, why: 'x' } })).choice), 'sonnet/high');
+  assert.equal(show(route(base({ offset: { k: -2, why: 'x' } })).choice), 'haiku/medium');
   assert.equal(show(route(base({ cx: 1, offset: { k: 2, why: 'x' } })).choice), 'opus/max');
-  assert.equal(show(route(base({ cx: 0, offset: { k: -2, why: 'x' } })).choice), 'sonnet/low');
+  assert.equal(show(route(base({ cx: 0, offset: { k: -2, why: 'x' } })).choice), 'haiku/low');
   // On a dial that isn't Auto the band may stretch one rung and no more.
   const lowDial = base({ dial: 0.33, cx: 1 });
   assert.equal(rungIndex(ladder.length, 0.33, 1).idx, 5);
@@ -101,12 +102,12 @@ test('route: the size picks a rung, what was learned moves it, tags and pins sta
   assert.equal(pinned.src, 'pin');
   assert.equal(route(base({ pin: { model: 'opus', effort: 'max' }, stop: 'fast' })).choice.effort, 'medium');
   // A pin of only the effort keeps that effort and takes the model from the size.
-  assert.equal(show(route(base({ pin: { effort: 'low' } })).choice), 'opus/low');
+  assert.equal(show(route(base({ pin: { effort: 'low' } })).choice), 'sonnet/low');
   // A failed round starts a rung above what it ran on; a tag or a pin ignore that.
   assert.equal(show(route(base({ cx: 0.1, floor: { rung: rung('opus', 'medium'), why: 'it was blocked' } })).choice), 'opus/high');
-  assert.equal(show(route(base({ cx: 0.1 })).choice), 'sonnet/high');
+  assert.equal(show(route(base({ cx: 0.1 })).choice), 'sonnet/low');
   assert.equal(show(route(base({ floor })).choice), 'opus/max');
-  assert.equal(show(route(base({ floor: { rung: rung('sonnet', 'high'), why: 'it was sent back' } })).choice), 'opus/medium');
+  assert.equal(show(route(base({ floor: { rung: rung('sonnet', 'high'), why: 'it was sent back' } })).choice), 'sonnet/xhigh');
   assert.match(route(base({ floor })).why, /above last round \(it was blocked\)/);
 });
 
@@ -162,4 +163,55 @@ test('route: Codex picks an effort on its own ladder and never "max"; the review
   assert.equal(codexReview({ pin: { model: 'opus', effort: 'xhigh' } }).effort, 'xhigh');
   assert.equal(codexReview({ pin: { model: 'opus' } }).model, 'default');
   assert.equal(codexReview({ tag: { model: 'opus' } }).effort, codexReview({}).effort);
+});
+
+test('Auto: a rename runs on the bottom of the ladder above Haiku, a change across several parts on opus high', () => {
+  const pick = (cx: number) => show(route(base({ cx })).choice);
+  assert.equal(pick(0), 'sonnet/low');
+  assert.equal(pick(0.2), 'sonnet/low', 'the most a mechanical card can be');
+  assert.equal(pick(0.55), 'opus/high');
+  assert.equal(pick(0.7), 'opus/high');
+  assert.equal(pick(1), 'opus/max');
+  // Never dearer than a bigger card.
+  for (let cx = 0; cx < 1; cx += 0.05) assert.ok(relCost(route(base({ cx })).choice) <= relCost(route(base({ cx: cx + 0.05 })).choice));
+  // A ladder without Haiku starts at its first rung.
+  assert.equal(show(route(base({ cx: 0, ladder: ladder.filter((r) => r.model !== 'haiku') })).choice), 'sonnet/low');
+});
+
+test('route: the range keeps what autopilot picks itself between its ends, retries included; a tag or a pin runs as written', () => {
+  const range = { min: rung('sonnet', 'low'), max: rung('opus', 'high') };
+  // Clamped at the top, and the reasons say so.
+  const big = route(base({ cx: 1, range }));
+  assert.equal(show(big.choice), 'opus/high');
+  assert.match(big.why, /range ≤ opus\/high/);
+  // Max leans up but not past the top end.
+  assert.equal(show(route(base({ cx: 0.55, stop: 'max', range })).choice), 'opus/high');
+  // Fastest leans below the bottom end without a range, and stops at it with one.
+  const floorRange = { min: rung('sonnet', 'medium'), max: null };
+  assert.equal(show(route(base({ cx: 0.25, stop: 'fastest' })).choice), 'sonnet/low');
+  const low = route(base({ cx: 0.25, stop: 'fastest', range: floorRange }));
+  assert.equal(show(low.choice), 'sonnet/medium');
+  assert.match(low.why, /range ≥ sonnet\/medium/);
+  // Learning and a failed round stay inside it too.
+  assert.equal(show(route(base({ cx: 0.9, offset: { k: 2, why: 'x' }, range })).choice), 'opus/high');
+  assert.equal(show(route(base({ floor: { rung: rung('opus', 'high'), why: 'it was blocked' }, range })).choice), 'opus/high');
+  // A tag or a pin is the user's own choice.
+  assert.equal(show(route(base({ tag: { model: 'opus', effort: 'max' }, range })).choice), 'opus/max');
+  assert.equal(show(route(base({ pin: { model: 'opus', effort: 'max' }, range })).choice), 'opus/max');
+  // The reviewer is held to it as well.
+  assert.equal(show(route(base({ cx: 1, role: 'review', stop: 'max', range })).choice), 'opus/high');
+  // A retry never climbs past the top end.
+  const { allow } = rangeOf(ladder, range);
+  assert.equal(show(stepUp(ladder, rung('opus', 'high'), 1000, false, EFFORTS, allow)), 'opus/high');
+  assert.equal(show(stepUp(ladder, rung('opus', 'medium'), 1000, false, EFFORTS, allow)), 'opus/high');
+  // An end that isn't on the ladder any more leaves that side open.
+  assert.equal(show(route(base({ cx: 1, range: { min: null, max: rung('gone', 'high') } })).choice), 'opus/max');
+});
+
+test('the scale runs weakest to strongest: each model on the ladder at each of its efforts, Haiku only as the ladder lists it', () => {
+  const scale = modelScale(ladder, EFFORTS).map(show);
+  assert.deepEqual(scale.slice(0, 3), ['haiku/low', 'haiku/medium', 'sonnet/low']);
+  assert.equal(scale.length, 2 + 5 + 5);
+  assert.equal(scale.at(-1), 'opus/max');
+  assert.deepEqual(rangeBounds(modelScale(ladder, EFFORTS), { min: rung('opus', 'high'), max: rung('sonnet', 'low') }), { lo: 2, hi: 9 }, 'ends given the wrong way round swap');
 });

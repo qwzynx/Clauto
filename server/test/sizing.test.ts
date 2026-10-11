@@ -19,14 +19,15 @@ test('cards are sized by what they ask for: a table of cards and the rung Auto g
   const csv = "Add CSV export\n\n- pick columns\n- choose delimiter\n- remember the last choice\n- export the filtered rows only\n\nFrom the toolbar and every table's menu, see src/export.ts and src/table.ts.";
   const refactor = 'Refactor the auth flow across server/src/auth.ts, server/src/app.ts and web/src/lib/api.ts, migrate sessions to the new store, and fix the race condition in token refresh.';
   const table: [string, number, string, number?][] = [
-    ['Fix a typo in README.md', 0.06, 'sonnet/high'],
-    ['Bump the version', 0.04, 'sonnet/high'],
-    ['Rename foo to bar everywhere', 0.09, 'sonnet/high'],
-    ['Add comment support to the editor', 0.42, 'opus/high'],
-    ['Fix the off-by-one in pagination (see [[Style guide]])', 0.35, 'opus/medium', 1],
-    ['Fix the login bug', 0.32, 'opus/medium'],
-    ['Add tests for the parser', 0.1, 'sonnet/high'],
-    [csv, 0.7, 'opus/xhigh'],
+    ['Fix a typo in README.md', 0.06, 'sonnet/low'],
+    ['Bump the version', 0.04, 'sonnet/low'],
+    ['Rename foo to bar everywhere', 0.09, 'sonnet/low'],
+    ['Add comment support to the editor', 0.42, 'opus/medium'],
+    ['Fix the off-by-one in pagination (see [[Style guide]])', 0.35, 'sonnet/high', 1],
+    ['Fix the login bug', 0.32, 'sonnet/medium'],
+    ['Add tests for the parser', 0.1, 'sonnet/low'],
+    ['Add dark mode that affects multiple parts of the app', 0.52, 'opus/high'],
+    [csv, 0.7, 'opus/high'],
     [refactor, 0.85, 'opus/xhigh'],
   ];
   for (const [card, cx, rung, notes] of table) {

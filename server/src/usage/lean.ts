@@ -1,4 +1,5 @@
-import { EFFORTS, type AutopilotEffort, type Effort, type Rung } from '../../../shared/types.ts';
+import { modelScale, rangeBounds, scaleIndex } from '../../../shared/scale.ts';
+import { EFFORTS, type AutopilotEffort, type Effort, type Rung, type RungRange } from '../../../shared/types.ts';
 import { EFFORT_MULT, weight } from './estimator.ts';
 import { family } from './presets.ts';
 
@@ -53,12 +54,36 @@ export function lean(ladder: Rung[], base: Rung, effort: AutopilotEffort, keepMo
 /**
  * The next option up from `cur` for a retry: the cheapest one costing more than it, and no more than
  * `cap`. A pin or a tag without an effort (`keepModel`) only gets more effort, never another model;
- * Haiku has no effort to raise, so it only moves on when the model may change. `cur` itself when
- * nothing fits.
+ * Haiku has no effort to raise, so it only moves on when the model may change. `allow` keeps it inside
+ * autopilot's range (see clampToRange). `cur` itself when nothing fits.
  */
-export function stepUp(ladder: Rung[], cur: Rung, cap: number, keepModel: boolean, efforts: readonly Effort[] = EFFORTS): Rung {
+export function stepUp(ladder: Rung[], cur: Rung, cap: number, keepModel: boolean, efforts: readonly Effort[] = EFFORTS, allow: (r: Rung) => boolean = () => true): Rung {
   const own = family(cur.model) === 'haiku' ? [cur] : efforts.map((e) => ({ model: cur.model, effort: e }));
   const here = relCost(cur);
-  const up = (keepModel ? own : [...own, ...ladder]).filter((r) => relCost(r) > here * 1.0001 && relCost(r) <= cap);
+  const up = (keepModel ? own : [...own, ...ladder]).filter((r) => relCost(r) > here * 1.0001 && relCost(r) <= cap && allow(r));
   return up.length ? up.reduce((a, b) => (relCost(b) < relCost(a) ? b : a)) : cur;
+}
+
+/**
+ * Autopilot's range on a ladder: `allow` says whether a model and effort lie inside it, `clamp` moves
+ * one outside it to the nearest end. Something not on the ladder's scale (only a tag or a pin names
+ * one) is left alone. `open` when the range spans the whole scale.
+ */
+export function rangeOf(ladder: Rung[], range: RungRange | null | undefined, efforts: readonly Effort[] = EFFORTS) {
+  const scale = modelScale(ladder, efforts);
+  const { lo, hi } = rangeBounds(scale, range);
+  const at = (r: Rung) => scaleIndex(scale, r);
+  return {
+    open: lo === 0 && hi === scale.length - 1,
+    min: scale[lo],
+    max: scale[hi],
+    allow: (r: Rung) => {
+      const i = at(r);
+      return i < 0 || (i >= lo && i <= hi);
+    },
+    clamp: (r: Rung): Rung => {
+      const i = at(r);
+      return i < 0 ? r : i < lo ? scale[lo] : i > hi ? scale[hi] : r;
+    },
+  };
 }

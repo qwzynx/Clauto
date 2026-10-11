@@ -28,7 +28,8 @@ const FILE_EXT = 'ts|tsx|js|jsx|mjs|cjs|py|rs|go|svelte|vue|java|kt|swift|rb|php
 const FILE_REF = new RegExp(`(?<![\\w@/.-])(?:\\.{0,2}/)?[\\w.-]+(?:/[\\w.-]+)*\\.(?:${FILE_EXT})\\b`, 'gi');
 const DIR_REF = /(?<![\w@/.:-])(?:\.{0,2}\/)?(?:(?:src|lib|app|apps|server|web|client|test|tests|docs|packages|components|scripts|public|assets|dist|bin|cmd|pkg|internal|api|routes|pages|shared|utils|styles|templates)\/[\w.-]+(?:\/[\w.-]+)*|[\w.-]+(?:\/[\w.-]+)*\/)/gi;
 const MODAL = /\b(should|must|needs? to|ensure|make sure)\b/gi;
-const GLOBAL = /\b(everywhere|throughout|across|every\s+\w+|all\s+\w+s|entire|codebase)\b/i;
+/** A change that reaches into many parts of the code: "everywhere", "across the app", "affects multiple screens". */
+const GLOBAL = /\b(everywhere|throughout|across|every\s+\w+|all\s+\w+s|entire|codebase|multiple|several|various|(?:app|site|project|repo|system)-?wide|cross-cutting|(?:other|different|many)\s+(?:parts|places|pages|screens|views|modules|components|areas|files|features))\b/i;
 const NARROW = /\b(just|only|single|one[- ]line(?:r)?|small|quick|minor|tiny|simple)\b/gi;
 
 const clamp01 = (n: number) => Math.min(1, Math.max(0, n));

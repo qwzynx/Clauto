@@ -610,6 +610,7 @@ export class Autopilot {
       offset: s.calibrate ? this.c.calibrator.offset(p.id, size.cx, ps.ladder) : null,
       floor,
       pace: this.paceOf(provider),
+      range: ps.range,
     });
     const est = this.c.estimator.estimate(features(prompt, rt.choice, 'task', p.id), rt.choice.model, provider);
     const workflow: ProviderMode = mode === 'both' ? 'both' : provider;
@@ -621,7 +622,7 @@ export class Autopilot {
       const review = route({
         provider: other, ladder: os.ladder, economyNote: s.economyNote, dial: p.dial,
         pin: { effort: p.effort && codexSafe(p.effort, other) }, tag: found?.effort ? { model: found.model, effort: codexSafe(found.effort, other) } : null,
-        cx: size.cx, sizeWhy: size.why, stop: this.status.effort, pace: this.paceOf(other), role: 'review',
+        cx: size.cx, sizeWhy: size.why, stop: this.status.effort, pace: this.paceOf(other), role: 'review', range: os.range,
       });
       secondNeed = windowNeed(this.c.estimator.estimate(features(prompt, review.choice, 'task', p.id), review.choice.model, other), taskMultiplier(this.c.db, other, workflow));
     }

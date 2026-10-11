@@ -46,6 +46,12 @@ export interface Rung {
   effort: Effort;
 }
 
+/** The weakest and strongest model and effort autopilot may pick on its own; null leaves that end open (see modelScale). */
+export interface RungRange {
+  min: Rung | null;
+  max: Rung | null;
+}
+
 /** A model a provider offers, to choose from a list: the name it runs by and how it reads. */
 export interface ModelOption {
   id: string;
@@ -158,6 +164,10 @@ export interface Settings extends Limits {
   ladder: Rung[];
   /** The same for Codex. Its model "default" is the Codex CLI's own default model. */
   codexLadder: Rung[];
+  /** The part of Claude's ladder autopilot may pick from on its own; a card's tag and a project's pinned model run as written. */
+  range: RungRange;
+  /** The same for Codex. */
+  codexRange: RungRange;
   /** Model and effort for the runs that fill a project's Icebox with ideas, on Claude and on Codex. */
   ideas: Rung;
   codexIdeas: Rung;

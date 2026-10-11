@@ -141,6 +141,8 @@ export const DEFAULT_SETTINGS: Settings = {
     { model: 'opus', effort: 'max' },
   ],
   codexLadder: codexLadderOf(),
+  range: { min: null, max: null },
+  codexRange: { min: null, max: null },
   ideas: { model: 'sonnet', effort: 'medium' },
   codexIdeas: { model: 'default', effort: 'medium' },
   economyNote:
@@ -259,6 +261,8 @@ export class Db {
       notifications: { ...DEFAULT_SETTINGS.notifications, ...stored.notifications },
       ladder: stored.ladder?.length ? stored.ladder : DEFAULT_SETTINGS.ladder,
       codexLadder: stored.codexLadder?.length ? stored.codexLadder : codexLadderOf(codexModel),
+      range: { ...DEFAULT_SETTINGS.range, ...stored.range },
+      codexRange: { ...DEFAULT_SETTINGS.codexRange, ...stored.codexRange },
       ideas: { ...DEFAULT_SETTINGS.ideas, ...stored.ideas },
       codexIdeas: { ...DEFAULT_SETTINGS.codexIdeas, ...(codexModel ? { model: codexModel } : {}), ...stored.codexIdeas },
       // Until Codex is limited on its own, its limits start as copies of the shared ones.

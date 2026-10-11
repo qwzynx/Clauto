@@ -28,16 +28,46 @@ export function complexity(prompt: string): number {
 export const cardComplexity = (card: string) => sizeCard(card).cx;
 
 /**
- * Where on the cost ladder (cheapest first) a run sits, and the band the dial allows around it.
- * On Auto (`auto`: a project's dial in the middle) even the smallest card starts from the middle of
- * the ladder and its size climbs from there to the strongest rung; where the knob sits inside the Auto
- * region only nudges the pick. Otherwise the dial sets the centre of a band of ±25% of the ladder and
- * the size moves the pick within it.
+ * How far up the ladder (from its first non-Haiku rung, 0, to its top, 1) Auto puts a card of each size:
+ * a typo, a rename or a test stays at the bottom, a fix or a plain feature sits in the middle, a feature
+ * or a change that reaches into several parts of the code climbs to the upper rungs, and only the
+ * biggest cards reach the top. Points in between are joined by straight lines.
  */
-export function rungIndex(n: number, dial: number, cx: number, auto = false): { idx: number; lo: number; hi: number } {
+const AUTO_CURVE: [number, number][] = [
+  [0, 0],
+  [0.2, 0],
+  [0.5, 0.6],
+  [1, 0.94],
+];
+
+function autoCurve(cx: number): number {
+  const x = Math.min(1, Math.max(0, cx));
+  for (let i = 1; i < AUTO_CURVE.length; i++) {
+    const [x0, y0] = AUTO_CURVE[i - 1];
+    const [x1, y1] = AUTO_CURVE[i];
+    if (x <= x1) return y0 + ((x - x0) / (x1 - x0)) * (y1 - y0);
+  }
+  return AUTO_CURVE.at(-1)![1];
+}
+
+/** The first rung Auto starts from: Haiku is cheap but weak at a whole coding task, so Auto only gets there by leaning down. */
+export const autoFloor = (ladder: Rung[]) => Math.max(0, ladder.findIndex((r) => family(r.model) !== 'haiku'));
+
+/**
+ * Where on the cost ladder (cheapest first) a run sits, and the band the dial allows around it.
+ * On Auto (`auto`: a project's dial in the middle) the card's size alone places it, from `floor` (the
+ * first rung Auto uses, see autoFloor) for a rename up to the strongest rung for the biggest change
+ * (see AUTO_CURVE); where the knob sits inside the Auto region only nudges the pick. Otherwise the dial
+ * sets the centre of a band of ±25% of the ladder and the size moves the pick within it.
+ */
+export function rungIndex(n: number, dial: number, cx: number, auto = false, floor = 0): { idx: number; lo: number; hi: number } {
   if (n === 0) throw new Error('empty model ladder');
   const span = n - 1;
-  if (auto) return { idx: Math.min(span, Math.max(0, Math.round((0.5 + 0.5 * cx + dial - PRESET_DIAL.balanced) * span))), lo: 0, hi: span };
+  if (auto) {
+    const from = Math.min(span, Math.max(0, floor));
+    const at = from + autoCurve(cx) * (span - from) + (dial - PRESET_DIAL.balanced) * span;
+    return { idx: Math.min(span, Math.max(0, Math.round(at))), lo: 0, hi: span };
+  }
   const base = dial * span;
   const lo = Math.max(0, Math.floor(base - 0.25 * span));
   const hi = Math.min(span, Math.ceil(base + 0.25 * span));
@@ -51,7 +81,7 @@ export function pickRung(ladder: Rung[], dial: number, cx: number): Rung {
 
 /** Autopilot's Auto setting (the middle of a project's dial) picks what does the card best (see rungIndex); autopilot's effort setting then leans it per card (see lean). */
 export function autoRung(ladder: Rung[], dial: number, cx: number): Rung {
-  return ladder[rungIndex(ladder.length, dial, cx, true).idx];
+  return ladder[rungIndex(ladder.length, dial, cx, true, autoFloor(ladder)).idx];
 }
 
 /** Whether a project's dial sits on Auto, where autopilot sizes each card up itself. */

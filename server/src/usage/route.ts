@@ -1,7 +1,7 @@
-import { EFFORTS, type AutopilotEffort, type Choice, type Effort, type ManualOverride, type Provider, type Rung } from '../../../shared/types.ts';
+import { EFFORTS, type AutopilotEffort, type Choice, type Effort, type ManualOverride, type Provider, type Rung, type RungRange } from '../../../shared/types.ts';
 import { CODEX_EFFORTS } from '../providers.ts';
-import { escalationCap, lean, LEAN, relCost, stepUp } from './lean.ts';
-import { isAuto, presetOf, rungIndex, tagOverride, type Tag } from './presets.ts';
+import { escalationCap, lean, LEAN, rangeOf, relCost, stepUp } from './lean.ts';
+import { autoFloor, isAuto, presetOf, rungIndex, tagOverride, type Tag } from './presets.ts';
 
 /** Where a pick came from: a card's tag, the project's pinned model or effort, or the project's dial (on Auto, or set to Low or Max). */
 export type Src = 'tag' | 'pin' | 'auto' | 'dial';
@@ -27,6 +27,8 @@ export interface RouteIn {
   pace?: { step: -1 | 0 | 1; why: string } | null;
   /** The reviewer in a paired card, on the other provider: it sits a rung below the implementer would, and only the effort of a tag or pin carries over (the model is the implementer's). */
   role?: 'work' | 'review';
+  /** The weakest and strongest autopilot may pick on its own (Settings.range); a tag or a pin runs as written. */
+  range?: RungRange | null;
 }
 
 export interface RouteOut {
@@ -62,7 +64,7 @@ export function route(i: RouteIn): RouteOut {
   const src: Src = fixed ? (i.tag ? 'tag' : 'pin') : auto ? 'auto' : 'dial';
   const explicit = !!i.tag?.effort;
 
-  const at = rungIndex(n, i.dial, i.cx, auto);
+  const at = rungIndex(n, i.dial, i.cx, auto, autoFloor(i.ladder));
   const learned = !fixed && !review ? i.offset?.k ?? 0 : 0;
   // The dial's band may stretch a rung either way; Auto has no band but the ladder.
   let idx = Math.min(auto ? n - 1 : Math.min(n - 1, at.hi + 1), Math.max(auto ? 0 : Math.max(0, at.lo - 1), at.idx + learned));
@@ -72,9 +74,10 @@ export function route(i: RouteIn): RouteOut {
   const rung = i.ladder[idx];
   let base: Rung = { model: manual.model || rung.model, effort: manual.effort ?? rung.effort };
 
+  const range = rangeOf(i.ladder, fixed ? null : i.range, efforts);
   let floored = false;
   if (i.floor && !fixed && !review) {
-    const up = stepUp(i.ladder, i.floor.rung, Infinity, false, efforts);
+    const up = stepUp(i.ladder, i.floor.rung, Infinity, false, efforts, range.allow);
     if (relCost(up) > relCost(base)) {
       base = up;
       floored = true;
@@ -83,7 +86,10 @@ export function route(i: RouteIn): RouteOut {
 
   const keepModel = src === 'tag' || src === 'pin';
   const step = fixed ? 0 : i.pace?.step ?? 0;
-  const picked = explicit ? base : lean(i.ladder, base, i.stop, keepModel, step, efforts);
+  const leanedTo = explicit ? base : lean(i.ladder, base, i.stop, keepModel, step, efforts);
+  // The range has the last word on what autopilot picks itself.
+  const picked = range.clamp(leanedTo);
+  const ranged = picked !== leanedTo;
   const leaned = !explicit && i.stop !== 'auto';
   const down = LEAN[i.stop] < 1;
   const preset = leaned ? (down ? 'low' : 'max') : presetOf(i.dial);
@@ -103,9 +109,10 @@ export function route(i: RouteIn): RouteOut {
     `size ${i.cx.toFixed(2).replace(/^0/, '')} (${i.sizeWhy})`,
     k ? `${k > 0 ? '+' : ''}${k} rung${Math.abs(k) > 1 ? 's' : ''}: ${i.offset?.why ?? ''}` : '',
     floored ? `↑ above last round (${i.floor!.why})` : '',
-    leaned && (picked.model !== base.model || picked.effort !== base.effort)
-      ? `${LABEL[i.stop]}: ${picked.model !== base.model ? 'model' : 'effort'} ${relCost(picked) < relCost(base) ? '↓' : '↑'}`
+    leaned && (leanedTo.model !== base.model || leanedTo.effort !== base.effort)
+      ? `${LABEL[i.stop]}: ${leanedTo.model !== base.model ? 'model' : 'effort'} ${relCost(leanedTo) < relCost(base) ? '↓' : '↑'}`
       : '',
+    ranged ? `range ${picked === range.min ? '≥' : '≤'} ${picked.model}/${picked.effort}` : '',
     !fixed && i.pace ? i.pace.why : '',
   ].filter(Boolean).join(' · ');
 
@@ -113,7 +120,7 @@ export function route(i: RouteIn): RouteOut {
     choice,
     src,
     autoBase: base,
-    cap: explicit ? relCost(picked) : escalationCap(base, i.stop),
+    cap: explicit ? relCost(picked) : Math.max(relCost(picked), escalationCap(base, i.stop)),
     why: why.length > MAX_WHY ? `${why.slice(0, MAX_WHY - 1)}…` : why,
   };
 }

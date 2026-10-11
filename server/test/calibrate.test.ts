@@ -226,8 +226,8 @@ test('a card whose last round failed or was sent back starts a rung above what t
   const ap = new Autopilot(ctx);
   const project = { id: 1, dial: PRESET_DIAL.balanced } as Project;
   const card = { id: 'card9', title: 'Fix the login bug', body: '', checked: false };
-  assert.equal(`${ap.plan(project, '', card, 'claude').choice.model}/${ap.plan(project, '', card, 'claude').choice.effort}`, 'opus/medium');
-  // The first round ran on opus/medium and was blocked.
+  assert.equal(`${ap.plan(project, '', card, 'claude').choice.model}/${ap.plan(project, '', card, 'claude').choice.effort}`, 'sonnet/medium');
+  // A first round on opus/medium was blocked.
   s.settle('F', { card: 'card9' });
   const again = ap.plan(project, '', card, 'claude');
   assert.equal(`${again.choice.model}/${again.choice.effort}`, 'opus/high');

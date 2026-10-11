@@ -1136,6 +1136,21 @@ function parseSettings(body: unknown, prev: Settings): Settings {
   }
   if (has(b, 'ladder')) next.ladder = ladder(b.ladder, 'ladder', EFFORTS);
   if (has(b, 'codexLadder')) next.codexLadder = ladder(b.codexLadder, 'codexLadder', CODEX_EFFORTS);
+  // Autopilot's range: either end may be open (null).
+  for (const [k, efforts] of [['range', EFFORTS], ['codexRange', CODEX_EFFORTS]] as const) {
+    if (!has(b, k)) continue;
+    const o = b[k] as Record<string, unknown> | null;
+    if (!o || typeof o !== 'object' || Array.isArray(o)) throw new BadRequest(`${k} must be an object with min and max`);
+    for (const end of ['min', 'max'] as const) {
+      if (!has(o, end)) continue;
+      if (o[end] === null) next[k] = { ...next[k], [end]: null };
+      else {
+        const r = rung(o[end], efforts);
+        if (!r) throw new BadRequest(`${k}.${end} needs a model and an effort (${efforts.join(', ')}), or null`);
+        next[k] = { ...next[k], [end]: r };
+      }
+    }
+  }
   for (const [k, efforts] of [['ideas', EFFORTS], ['codexIdeas', CODEX_EFFORTS]] as const) {
     if (!has(b, k)) continue;
     const r = rung({ ...prev[k], ...(b[k] as object) }, efforts);

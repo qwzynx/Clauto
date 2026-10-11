@@ -141,7 +141,7 @@ Everything runs locally: **one Node process, one SQLite file**, and the `claude`
 | | |
 | :-- | :-- |
 | 📏 **Usage estimates** | Each prompt shows a range against your 5-hour window before it runs. A regression fitted on your own runs corrects the range from the first run on. |
-| 🪜 **Model ladder** | Cards are sized by what they ask for. A typo fix starts mid-ladder, a big refactor climbs to the strongest model. Tags like `#opus max` take precedence. |
+| 🪜 **Model ladder** | Cards are sized by what they ask for. A rename runs on Sonnet at low effort, a feature that reaches into several parts on Opus at high, and only the biggest changes go further. You can set the weakest and strongest model autopilot may use. Tags like `#opus max` take precedence. |
 | ⚖️ **Auto provider** | Each card runs on whichever account, Claude or Codex, has more room left under its own limits. Paired mode lets one implement and the other review. |
 | 🧠 **Learns from outcomes** | Clean, retried, blocked or sent back: the next pick for that card size moves up or down by up to two rungs. |
 | 🛡️ **Git-safe by design** | One branch per card, no force-pushes, no pushing unless you allow it, and your commits carry no AI attribution. |
@@ -341,7 +341,7 @@ A card can override the project's model and effort with a tag such as `#opus max
 #opus/max   #opus-max   #opus_max   #opus:max   #{{opus max}}
 ```
 
-The dial reads **Low / Auto / Max**. On **Auto** (the default), autopilot sizes up each card and picks what does it best: even a typo fix starts from the middle of the ladder, and bigger cards climb to the strongest model and effort. A card is sized by what it asks for, not by how long it is (see [Picking the model](#picking-the-model)). **Low** and **Max** keep it to the cheaper or stronger part of the ladder.
+The dial reads **Low / Auto / Max**. On **Auto** (the default), autopilot sizes up each card and picks the cheapest option that does it well: a typo fix or a rename runs on the first rung above Haiku, and bigger cards climb to the strongest model and effort. A card is sized by what it asks for, not by how long it is (see [Picking the model](#picking-the-model)). **Low** and **Max** keep it to the cheaper or stronger part of the ladder.
 
 </details>
 
@@ -537,10 +537,23 @@ On **Auto** the card is sized first, from what it asks for. Its first verb sets 
 | :-- | :-- |
 | Steps, "should" and "must" lines | "just" |
 | File and folder names, code blocks | "only" |
-| A wide reach ("everywhere", "every list") | "small" |
+| A wide reach ("everywhere", "every list", "multiple screens") | "small" |
 | Linked notes | |
 
-"Add comment support" is a feature, "add comments to the parser" a chore. Clauto's own `↳` notes and the text of linked notes never count. The size picks a rung: a typo starts from the middle of the ladder, a big refactor near the top.
+"Add comment support" is a feature, "add comments to the parser" a chore. Clauto's own `↳` notes and the text of linked notes never count. The size picks a rung, starting above Haiku. On the default ladder:
+
+| Card | Size | Auto picks |
+| :-- | :-: | :-- |
+| Fix a typo, rename foo to bar, add tests | ≤ .20 | sonnet low |
+| Fix the login bug | .32 | sonnet medium |
+| Add comment support to the editor | .42 | opus medium |
+| A feature that affects multiple parts of the app | .52–.70 | opus high |
+| A refactor across several files with a migration | .85 | opus xhigh |
+| The biggest cards | 1 | opus max |
+
+A pick that turns out too weak corrects itself: a failed run retries a step up, and [learning from outcomes](#learning-from-outcomes) moves later cards of that size up the ladder.
+
+**Autopilot's range.** Under each ladder in **Settings → Models**, a horizontal graph lays out every model at every effort, weakest on the left and strongest on the right. Drag its two handles to set the weakest and strongest autopilot may use, for example *sonnet low → opus high*. Every pick autopilot makes itself stays inside it: the Auto pick, the effort dial's leaning, learning, pacing, retries and the paired reviewer. A card's tag and a project's pinned model still run as written.
 
 Every card says how it was picked, on its *picked up* note and in the Autopilot panel:
 

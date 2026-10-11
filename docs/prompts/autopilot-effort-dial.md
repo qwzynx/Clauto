@@ -70,3 +70,30 @@ Everything a card runs on now goes through one pure function, `route` (`server/s
 - **Settings**: `lookahead` (0 to 3, 2 by default), and the switches `pacing`, `calibrate` and `escalate`, all on by default.
 
 Tests: `server/test/sizing.test.ts`, `route.test.ts`, `calibrate.test.ts`, `budget.test.ts`, the Codex test in `codex.test.ts`, and the end-to-end tests at the end of `autopilot.e2e.test.ts` (the fake Claude CLI has a new `[error-once]` marker, the fake Codex CLI `FAKE_CODEX_COUNTER` and `FAKE_CODEX_SCALE`).
+
+## Follow-up prompt (cheaper picks and a range)
+
+> I want more clever but cheaper autopilot. For example, the auto should use opus 5.5 high for 1 feature that affects multiple other parts. should even go as low as sonnet 5.5 low for things like renaming. In the setting you should add the option for the user to limit autopilot's use of some models. it should be a linear horizontal graph. for example on the very left is the weakest model and lowest effort and you set it to lets say sonnet 5.5 low and on the very right it starts from the strongest and highest effort and you could set it to opus5.5 high.
+
+## What was built (third upgrade)
+
+The tables above show the picks from before this upgrade. Auto now starts cheaper and relies on retries and learning to climb when a card needs it.
+
+- **Cheaper Auto** (`rungIndex` and `AUTO_CURVE` in `server/src/usage/presets.ts`): on Auto a card's size places it between the first rung that isn't Haiku (`autoFloor`; Haiku is weak at a whole coding task, and on Claude's prices Sonnet at low effort costs less anyway) and the top of the ladder, along a curve through (0, 0), (.2, 0), (.5, .6) and (1, .94). Every mechanical card (capped at .20) sits on the bottom rung, a fix or a plain feature in the middle, and a feature that reaches into several parts on the upper rungs. The project dial's position inside the Auto region still nudges the pick. "multiple", "several", "various", "app-wide", "cross-cutting" and "other/different/many parts/pages/screens/…" now count as a wide reach in `sizeCard`.
+
+  | Card | Size | Before | Now |
+  | --- | --- | --- | --- |
+  | Fix a typo / rename / bump / add tests | ≤ .20 | sonnet high | sonnet low |
+  | Fix the login bug | .32 | opus medium | sonnet medium |
+  | Fix the off-by-one (with a linked note) | .35 | opus medium | sonnet high |
+  | Add comment support to the editor | .42 | opus high | opus medium |
+  | Add dark mode that affects multiple parts of the app | .52 | opus high | opus high |
+  | Add CSV export (4 bullets, 2 files, "every table") | .70 | opus xhigh | opus high |
+  | Refactor across 3 files, migrate, race condition | .85 | opus xhigh | opus xhigh |
+  | The biggest cards | 1 | opus max | opus max |
+
+- **Range** (`Settings.range`, `Settings.codexRange`, both `{ min: Rung | null, max: Rung | null }`; null leaves that end open). `modelScale` in `shared/scale.ts` lays the ladder out as a line, weakest first: each model in the order the ladder first lists it, at each effort the provider has (Haiku only at the steps the ladder gives it). `rangeOf` in `server/src/usage/lean.ts` clamps a pick into the range and tells retries what they may climb to. `route` clamps after leaning, so Auto's pick, the effort dial, learning, a failed round's floor, pacing and the paired reviewer all stay inside it, and its reason ends in `range ≤ opus/high` or `range ≥ sonnet/low` when the range moved it. `TaskRunner.escalate` passes the range to `stepUp`. A tag or a pin is never held to the range. An end that names something no longer on the ladder counts as open.
+- **API**: `PUT /api/settings` takes `range` and `codexRange`; either end may be a `{ model, effort }` or null. Codex's "max" is stored as xhigh.
+- **UI**: `web/src/components/settings/ModelRange.svelte`, under each provider's ladder in Settings → Models. A bar for every step of the scale, growing to the right; the steps inside the range are filled. Two handles to drag (or move with the arrow keys, Page Up/Down a model at a time, Home/End); *Allow all* opens both ends.
+
+Tests: the new cases at the end of `server/test/route.test.ts` (cheaper Auto, the range, the scale), the updated tables in `sizing.test.ts` and `usage.test.ts`, and the range checks in `api.test.ts`.

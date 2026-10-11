@@ -15,7 +15,8 @@ Clauto has no tagged release yet. The installer and `clauto update` follow the `
 - **Plain Markdown lists.** Any `.md` task list works as a board, not only Obsidian Kanban.
 - **Icebox ideas.** Autopilot keeps five of its own ideas in each project's Icebox, suggested from a read-only look at the repository. Your own Icebox cards are never touched.
 - **Linked notes.** Notes a card links to are read into its prompt. The AI itself never gets access to the vault.
-- **Card sizing.** Cards are sized from what they ask for: the first verb, steps, criteria, file names and how far the change reaches. The size picks a rung on the model ladder, and every card explains how its model was picked.
+- **Card sizing.** Cards are sized from what they ask for: the first verb, steps, criteria, file names and how far the change reaches. The size picks a rung on the model ladder, cheapest first: a rename runs on Sonnet at low effort, a feature that reaches into several parts on Opus at high. Every card explains how its model was picked.
+- **Autopilot's range.** A two-handled graph in Settings → Models sets the weakest and strongest model and effort autopilot may pick on its own, per provider, retries and reviews included. Tags and pinned models run as written.
 - **Effort dial.** Five stops, *Fastest* to *Max*, spend less or more than Auto on each card, keeping its model where possible and moving the effort.
 - **Learning from outcomes.** For each project and card size, Clauto learns how cards turned out (clean, retried, blocked, or sent back by you) and moves future picks up or down by up to two rungs.
 - **Self-check.** Review the whole card, including on Fast and after test repairs. Failed checks retry instead of counting as reviewed; lost sessions restart the review. Paired cards use the other provider, and self-check can be turned off in Settings.

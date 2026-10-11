@@ -9,7 +9,7 @@ import { parseTag, presetOf, type Tag } from '../usage/presets.ts';
 import type { Calibrator } from '../usage/calibrate.ts';
 import { route, type Src } from '../usage/route.ts';
 import { sizeCard } from '../usage/sizing.ts';
-import { stepUp } from '../usage/lean.ts';
+import { rangeOf, stepUp } from '../usage/lean.ts';
 import { paceFor } from '../usage/budget.ts';
 import type { Runner } from '../runner.ts';
 import type { Hub } from '../hub.ts';
@@ -679,7 +679,11 @@ export class TaskRunner {
     const s = this.c.settings();
     if (!s.escalate || task.cap === null || !task.pick_src) return { choice, label: null };
     const provider = choice.provider ?? 'claude';
-    const next = stepUp(providerSettings(s, provider).ladder, choice, task.cap, task.pick_src === 'tag' || task.pick_src === 'pin', provider === 'codex' ? CODEX_EFFORTS : EFFORTS);
+    const ps = providerSettings(s, provider);
+    const efforts = provider === 'codex' ? CODEX_EFFORTS : EFFORTS;
+    const fixed = task.pick_src === 'tag' || task.pick_src === 'pin';
+    // A retry stays inside autopilot's range, which a tag or a pin isn't held to.
+    const next = stepUp(ps.ladder, choice, task.cap, fixed, efforts, fixed ? undefined : rangeOf(ps.ladder, ps.range, efforts).allow);
     if (next.model === choice.model && next.effort === choice.effort) return { choice, label: null };
     this.update(task.id, { model: next.model, effort: next.effort, why: `${task.why ?? ''} · ↑ ${next.model}/${next.effort} after ${cause}`.slice(0, MAX_WHY) });
     return { choice: { ...choice, model: next.model, effort: next.effort, appendNote: '' }, label: `retrying on ${next.model}/${next.effort}` };
@@ -900,6 +904,7 @@ export class TaskRunner {
       stop: task.stop && AUTOPILOT_EFFORTS.includes(task.stop) ? task.stop : 'auto',
       pace: paceFor(this.c.db, provider, usage, settings, Date.now()),
       role: 'review',
+      range: own.range,
     });
     return this.checkWork(task, p, file, { ...rt.choice, appendNote: '' }, signal,
       `Review the implementation of this card independently. The changes are uncommitted: inspect them with \`git diff\` and \`git status\` (new files only show in the status), and look for missed requirements, regressions and missing tests. Fix concrete issues you find; avoid unrelated refactoring. Check the entire card, exercise changed user flows with the available tools, then propose commits for all of its changes and report verification evidence.\n\nCard:\n${original}\n\nImplementer's summary:\n${task.summary ?? ''}`, true);

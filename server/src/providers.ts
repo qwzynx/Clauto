@@ -49,9 +49,9 @@ export const metaKey = (base: string, p: Provider) => (p === 'claude' ? base : `
 export const otherProvider = (p: Provider): Provider => p === 'claude' ? 'codex' : 'claude';
 /** Codex's ladder before one is set: a model (the CLI's default unless named) at each of its efforts. */
 export const codexLadderOf = (model = 'default'): Rung[] => CODEX_EFFORTS.map((effort) => ({ model, effort }));
-/** The settings as one provider sees them: its own ladder, Icebox ideas model and limits in place of Claude's or the shared ones. */
+/** The settings as one provider sees them: its own ladder, autopilot's range on it, Icebox ideas model and limits in place of Claude's or the shared ones. */
 export function providerSettings(s: Settings, p: Provider): Settings {
-  return p === 'claude' ? s : { ...s, ladder: s.codexLadder, ideas: s.codexIdeas, ...limitsFor(s, p) };
+  return p === 'claude' ? s : { ...s, ladder: s.codexLadder, range: s.codexRange, ideas: s.codexIdeas, ...limitsFor(s, p) };
 }
 export function providerChoice(s: Settings, provider: Provider, dial: number, prompt: string, manual?: ManualOverride): Choice {
   return { ...choose(providerSettings(s, provider), dial, prompt, manual), provider };

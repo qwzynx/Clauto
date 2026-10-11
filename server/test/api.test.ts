@@ -286,6 +286,9 @@ test('settings: a bad field rejects the whole request and saves nothing', async 
     [{ codexLadder: [] }, /codexLadder/],
     [{ codexLadder: [{ model: 'gpt-5-codex', effort: 'huge' }] }, /codexLadder/],
     [{ codexIdeas: { model: '' } }, /codexIdeas/],
+    [{ range: 'all' }, /range/],
+    [{ range: { max: { model: 'opus', effort: 'huge' } } }, /range\.max/],
+    [{ codexRange: { min: { model: '' } } }, /codexRange\.min/],
     [{ codexLimits: 'lots' }, /codexLimits/],
     [{ codexLimits: { weeklyCapPct: 'x' } }, /codexLimits\.weeklyCapPct/],
     [{ codexLimits: { weeklyDays: [1, 2] } }, /codexLimits\.weeklyDays/],
@@ -321,6 +324,8 @@ test('settings: a partial update merges with what is stored, numbers are clamped
     ideas: { effort: 'high' },
     codexLadder: [{ model: ' gpt-5-codex ', effort: 'max' }, { model: '', effort: 'low' }, { model: 'gpt-5-codex-mini', effort: 'low' }],
     codexIdeas: { model: 'gpt-5-codex-mini' },
+    range: { min: { model: ' sonnet ', effort: 'low' }, max: { model: 'opus', effort: 'high' } },
+    codexRange: { max: { model: 'gpt-5-codex', effort: 'max' } },
     perProviderLimits: 'true',
     codexLimits: { windowBudgetPct: 300, weeklyRamp: true },
     economyNote: '  be brief  ',
@@ -342,6 +347,9 @@ test('settings: a partial update merges with what is stored, numbers are clamped
   // Codex has no "max": it runs as its strongest effort.
   assert.deepEqual(settings.codexLadder, [{ model: 'gpt-5-codex', effort: 'xhigh' }, { model: 'gpt-5-codex-mini', effort: 'low' }]);
   assert.deepEqual(settings.codexIdeas, { model: 'gpt-5-codex-mini', effort: prev.codexIdeas.effort });
+  assert.deepEqual(settings.range, { min: { model: 'sonnet', effort: 'low' }, max: { model: 'opus', effort: 'high' } });
+  // An end left out stays open; Codex's "max" is its strongest effort.
+  assert.deepEqual(settings.codexRange, { min: null, max: { model: 'gpt-5-codex', effort: 'xhigh' } });
   assert.equal(settings.perProviderLimits, true);
   assert.deepEqual(settings.codexLimits, { ...prev.codexLimits, windowBudgetPct: 100, weeklyRamp: true });
   assert.equal(settings.economyNote, 'be brief');

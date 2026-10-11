@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Db, DEFAULT_SETTINGS } from '../src/db.ts';
 import { UsageTracker, WINDOW_MS, WEEK_MS } from '../src/usage/limits.ts';
 import { Estimator, features, ridge, priorUnits, weight, mainModel } from '../src/usage/estimator.ts';
-import { autoRung, cardComplexity, choose, complexity, isAuto, parseTag, pickRung, presetOf, tagOverride, PRESET_DIAL } from '../src/usage/presets.ts';
+import { autoFloor, autoRung, cardComplexity, choose, complexity, isAuto, parseTag, pickRung, presetOf, tagOverride, PRESET_DIAL } from '../src/usage/presets.ts';
 import { inActiveHours, nextActiveStart, nextMidnight } from '../src/autopilot/hours.ts';
 import { Autopilot } from '../src/autopilot/loop.ts';
 import type { Ctx } from '../src/autopilot/task.ts';
@@ -332,13 +332,14 @@ test('dial picks cheaper rungs at Low and stronger at Max; manual overrides win'
   assert.equal(choose(DEFAULT_SETTINGS, 0.9, 'hi').appendNote, '');
 });
 
-test('Auto picks what does the card best: from the middle of the ladder up to the strongest rung', () => {
+test('Auto picks what does the card best: from the first rung above Haiku up to the strongest', () => {
   const ladder = DEFAULT_SETTINGS.ladder;
   assert.ok(isAuto(PRESET_DIAL.balanced) && !isAuto(PRESET_DIAL.low) && !isAuto(PRESET_DIAL.max));
-  assert.deepEqual(autoRung(ladder, 0.5, 0), ladder[(ladder.length - 1) / 2]);
+  assert.deepEqual(autoRung(ladder, 0.5, 0), ladder[autoFloor(ladder)]);
+  assert.equal(ladder[autoFloor(ladder)].model, 'sonnet');
   assert.deepEqual(autoRung(ladder, 0.5, 1), ladder[ladder.length - 1]);
-  // A short card that says little still gets a capable run.
-  assert.deepEqual(choose(DEFAULT_SETTINGS, 0.5, 'Fix the login bug', {}, true).model, 'opus');
+  // A short prompt that says little runs cheap: a card is sized as work instead (see sizeCard).
+  assert.deepEqual(choose(DEFAULT_SETTINGS, 0.5, 'Fix the login bug', {}, true).model, 'sonnet');
   // Beyond the ±25% band the plain dial would allow.
   assert.equal(pickRung(ladder, 0.5, 1).effort !== 'max', true);
   const small = choose(DEFAULT_SETTINGS, 0.5, 'Fix a typo in the README', {}, true);
@@ -349,7 +350,7 @@ test('Auto picks what does the card best: from the middle of the ladder up to th
     {},
     true,
   );
-  assert.equal(`${small.model}/${small.effort}`, 'sonnet/high');
+  assert.equal(`${small.model}/${small.effort}`, 'sonnet/low');
   assert.equal(big.model, 'opus');
   assert.equal(tagOverride(ladder, { model: 'opus' }, 0.5, 1, true).effort, 'max');
 });
@@ -360,19 +361,18 @@ test('a card is sized as work, so a one-line feature is not mistaken for a trivi
     const r = autoRung(ladder, PRESET_DIAL.balanced, cardComplexity(card));
     return `${r.model}/${r.effort}`;
   };
-  // Typo-sized wording stays in the middle of the ladder.
-  for (const card of ['Fix a typo in README.md', 'Rename the export button', 'Bump the version']) assert.equal(auto(card), 'sonnet/high', card);
+  // Typo-sized wording runs on the bottom of the ladder above Haiku.
+  for (const card of ['Fix a typo in README.md', 'Rename the export button', 'Bump the version']) assert.equal(auto(card), 'sonnet/low', card);
   // A one-line feature reads as a short prompt (it used to land on opus/medium), but it's a whole change to make.
   const feature = 'Filter rework: add a new filter that chooses the main ranking system. It should be either by time or by number of plays';
   assert.ok(complexity(feature) < 0.3 && cardComplexity(feature) > 0.5);
   assert.equal(auto(feature), 'opus/high');
-  assert.equal(auto('Adding local database that saves the data but resets fully when new data is put in'), 'opus/high');
-  // A change that reaches everywhere climbs a little (it used to jump to opus/xhigh on wording alone: the size now
-  // adds one "wide reach" step, and only steps, files and the like push a feature that far), and a card with steps and files climbs further.
+  assert.equal(auto('Adding local database that saves the data but resets fully when new data is put in'), 'opus/medium');
+  // A change that reaches everywhere climbs to opus/high, and so does a card with steps and files: only the biggest cards go past it.
   assert.equal(auto('Add numbers to the left of the lists everywhere (top tracks, artists, albums, podcasts). Should consider every list'), 'opus/high');
   const detailed = 'Add CSV export\n\n- pick columns\n- choose delimiter\n- remember the last choice\n- export the filtered rows only\n\nFrom the toolbar and every table\'s menu, see src/export.ts and src/table.ts.';
   assert.ok(cardComplexity(detailed) > cardComplexity(feature));
-  assert.equal(auto(detailed), 'opus/xhigh');
+  assert.equal(auto(detailed), 'opus/high');
 });
 
 test('ridge recovers a linear relation', () => {
@@ -581,7 +581,8 @@ test('autopilot effort: Auto follows the project, the other settings lean each c
   const fast = choiceFor(project(), small);
   assert.equal(fast.preset, 'low');
   assert.equal(fast.appendNote, DEFAULT_SETTINGS.economyNote);
-  assert.ok(relCost(fast) < relCost(auto));
+  assert.ok(relCost(fast) <= relCost(auto), 'a typo already runs on the cheapest rung');
+  assert.ok(relCost(choiceFor(project(), 'Add comment support to the editor')) < relCost({ model: 'opus', effort: 'medium' }));
   assert.equal(choiceFor(project(), big).model, 'opus', 'a big card keeps its model');
   // So does a one-line feature card.
   assert.equal(choiceFor(project(), 'Filters rework: the time of day filter should be 2 points on one slider instead of 2 separate sliders.').model, 'opus');

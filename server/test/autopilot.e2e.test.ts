@@ -1858,7 +1858,8 @@ test('a task that escalated resumes on the escalated rung after a pause', async 
 
 test("the paired reviewer follows the effort setting and the card's size, a rung below the implementer", async () => {
   const reviewEffort = async (effort: 'fastest' | 'auto' | 'max') => {
-    const f = fixture(['Build the paired feature']);
+    // A feature reaching into several parts, so the reviewer sits mid-ladder and each setting moves it.
+    const f = fixture(['Build the paired feature across several screens']);
     // A card that needs most of the window starts only in a fresh one, which the ideas run would use up first.
     withoutIcebox(f);
     freshWindow(f);
@@ -1893,16 +1894,16 @@ test('the pick and why are saved on the task, written on the card and shown whil
   start(f);
   await until(() => f.inst.autopilot.status.current?.step === 'AI is working', 10000, 'working');
   const cur = f.inst.autopilot.status.current!;
-  assert.equal(cur.pick, 'opus/xhigh', 'opus/high, a step up');
-  assert.match(cur.why!, /^opus\/xhigh · size \.45 \(feature, 1 file\) · pacing ↑: 2\.0 days left and only 14% of the 80% cap in sight$/);
+  assert.equal(cur.pick, 'opus/high', 'opus/medium, a step up');
+  assert.match(cur.why!, /^opus\/high · size \.45 \(feature, 1 file\) · pacing ↑: 2\.0 days left and only 14% of the 80% cap in sight$/);
   assert.deepEqual((await apiGet(f, '/state')).autopilot.current.why, cur.why);
   await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'Testing');
   stop(f);
   const t = taskOf(f);
   assert.deepEqual([t.pick_src, t.stop, t.why], ['auto', 'auto', cur.why]);
   assert.ok(Math.abs(t.size - 0.45) < 1e-9 && t.cap > 0);
-  assert.match(readFileSync(f.boardFile, 'utf8'), /· picked up · opus\/xhigh · est [\d.]+–[\d.]+% · size \.45 \(feature, 1 file\) · pacing ↑: 2\.0 days left and only 14% of the 80% cap in sight %%/);
-  assert.equal(rungOf(fakeCalls(f.log)[0]).effort, 'xhigh');
+  assert.match(readFileSync(f.boardFile, 'utf8'), /· picked up · opus\/high · est [\d.]+–[\d.]+% · size \.45 \(feature, 1 file\) · pacing ↑: 2\.0 days left and only 14% of the 80% cap in sight %%/);
+  assert.equal(rungOf(fakeCalls(f.log)[0]).effort, 'high');
 });
 
 test("a tag or a pin is the user's call: pacing and learning never move it, and the card says where the pick came from", async () => {
