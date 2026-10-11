@@ -53,17 +53,21 @@ export class Shipper {
     return this.refines.get(projectId) ?? null;
   }
 
-  /** Finished task branches not merged yet. Read from the DB, so it's cheap enough for every state push. */
-  readyCount(projectId: number): number {
-    // Related cards share a branch, which is ready only once all of them are.
-    const r = this.c.db.sql
-      .prepare(
-        `SELECT COUNT(DISTINCT t.branch) - COUNT(DISTINCT CASE WHEN t.state NOT IN ('testing', 'done') THEN t.branch END) AS n
-         FROM tasks t WHERE t.project_id = ? AND t.branch IS NOT NULL
-         AND t.round = (SELECT MAX(round) FROM tasks WHERE project_id = t.project_id AND card_id = t.card_id)`,
-      )
-      .get(projectId) as { n: number };
-    return r.n;
+  /** Count the finished branches that still have work visible in review, including merges made outside Clauto. */
+  async readyCount(projectId: number): Promise<number> {
+    const p = this.c.db.getProject(projectId);
+    if (!p || !isDir(p.dir)) return 0;
+    const tasks = this.tasksByBranch(projectId);
+    if (![...tasks.values()].some((on) => on.every((t) => ['testing', 'done'].includes(t.state)))) return 0;
+    try {
+      const branches = await g.taskBranches(p.dir);
+      if (!branches.length) return 0;
+      const { ref } = await this.comparison(p);
+      return (await this.reviewBranches(p, ref, branches)).filter((b) => b.ready).length;
+    } catch {
+      // An unavailable repository or comparison branch cannot offer work for review.
+      return 0;
+    }
   }
 
   async changes(p: Project): Promise<ChangesView> {
@@ -73,32 +77,18 @@ export class Shipper {
     if (!isDir(p.dir)) return empty('Project folder does not exist.');
     if (!(await g.isRepo(p.dir))) return empty('Project folder is not a git repository.');
 
-    const base = p.pushBranch || (await g.resolveBase(p.dir, p.baseBranch));
-    const remote = await g.pushRemote(p.dir);
+    const { base, remote, ref, startsFrom } = await this.comparison(p);
     const tracking = remote ? `refs/remotes/${remote}/${base}` : null;
-    // Cards are compared against what the branch holds, or will hold once the merge creates it.
-    let ref = base;
-    let startsFrom: string | null = null;
     let unpushed: ChangesView['unpushed'] = [];
-    if (!(await g.branchExists(p.dir, base))) {
-      ref = await this.startPoint(p, base, remote);
-      startsFrom = ref === tracking ? `${remote}/${base}` : ref;
-    } else if (tracking) {
+    if (!startsFrom && tracking) {
       unpushed = await g.commits(p.dir, (await g.refExists(p.dir, tracking)) ? `${tracking}..${base}` : base);
     }
 
-    const tasks = this.tasksByBranch(p.id);
-    const file = this.boardFile(p);
     const branches: (BranchChange & { order: number })[] = [];
-    for (const branch of await g.taskBranches(p.dir)) {
-      if ((await g.aheadCount(p.dir, ref, branch)) === 0) continue;
-      const on = tasks.get(branch) ?? [];
+    for (const { branch, on, commits, cards, wip, ready } of await this.reviewBranches(p, ref)) {
       // The latest card ran the tests on everything the branch holds.
       const last = on.at(-1);
-      const commits = await g.commits(p.dir, `${ref}..${branch}`);
       const files = await g.changedFiles(p.dir, ref, branch);
-      const cards = on.map((t) => ({ cardId: t.card_id, title: t.title, lane: this.lane(file, t.card_id), summary: t.summary }));
-      const wip = commits.some((c) => c.subject.startsWith('clauto(wip):'));
       branches.push({
         branch,
         cardId: on[0]?.card_id ?? null,
@@ -113,12 +103,39 @@ export class Shipper {
         added: files.reduce((n, f) => n + (f.added ?? 0), 0),
         removed: files.reduce((n, f) => n + (f.removed ?? 0), 0),
         wip,
-        ready: on.length > 0 && on.every((t) => ['testing', 'done'].includes(t.state)) && !wip && cards.every((c) => c.lane?.toLowerCase() !== 'blocked'),
+        ready,
         order: on[0]?.created_at ?? Number.MAX_SAFE_INTEGER,
       });
     }
     branches.sort((a, b) => a.order - b.order);
     return { base, startsFrom, remote, unpushed, branches: branches.map(({ order: _o, ...b }) => b), blocker: await this.blocker(p), job, refine };
+  }
+
+  /** The same comparison target for both the review list and its badge. */
+  private async comparison(p: Project) {
+    const base = p.pushBranch || (await g.resolveBase(p.dir, p.baseBranch));
+    const remote = await g.pushRemote(p.dir);
+    const exists = await g.branchExists(p.dir, base);
+    const ref = exists ? base : await this.startPoint(p, base, remote);
+    const startsFrom = exists ? null : ref === `refs/remotes/${remote}/${base}` ? `${remote}/${base}` : ref;
+    return { base, remote, ref, startsFrom };
+  }
+
+  /** Reviewable work and readiness without the file diffs or merge blockers needed only by the dialog. */
+  private async reviewBranches(p: Project, ref: string, names?: string[]) {
+    const tasks = this.tasksByBranch(p.id);
+    const file = this.boardFile(p);
+    const branches = [];
+    for (const branch of names ?? await g.taskBranches(p.dir)) {
+      const commits = await g.commits(p.dir, `${ref}..${branch}`);
+      if (!commits.length) continue;
+      const on = tasks.get(branch) ?? [];
+      const cards = on.map((t) => ({ cardId: t.card_id, title: t.title, lane: this.lane(file, t.card_id), summary: t.summary }));
+      const wip = commits.some((c) => c.subject.startsWith('clauto(wip):'));
+      const ready = on.length > 0 && on.every((t) => ['testing', 'done'].includes(t.state)) && !wip && cards.every((c) => c.lane?.toLowerCase() !== 'blocked');
+      branches.push({ branch, on, commits, cards, wip, ready });
+    }
+    return branches;
   }
 
   /** What a push branch that doesn't exist here yet is created from: its remote copy, else the base branch. */

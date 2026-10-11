@@ -126,11 +126,20 @@ export function createApp(
 
   // --- live state push (debounced) ---
   let pushTimer: NodeJS.Timeout | null = null;
+  let pushVersion = 0;
+  let closed = false;
   function pushState() {
+    if (closed) return;
+    pushVersion++;
     if (pushTimer) return;
     pushTimer = setTimeout(() => {
       pushTimer = null;
-      hub.send({ type: 'state', data: appState() });
+      const version = pushVersion;
+      void appState().then((data) => {
+        if (!closed && version === pushVersion) hub.send({ type: 'state', data });
+      }).catch((e) => {
+        if (!closed) console.error('[state]', e);
+      });
     }, 250);
   }
   autopilot.onChange = () => pushState();
@@ -187,20 +196,20 @@ export function createApp(
     return r ? toEvent(r) : null;
   }
 
-  function boards(): AppState['boards'] {
-    return db.listProjects().map((p) => {
+  async function boards(): Promise<AppState['boards']> {
+    return Promise.all(db.listProjects().map(async (p) => {
+      const ready = await shipper.readyCount(p.id);
       try {
         const file = resolveBoardFile(p.kanbanPath, guard);
-        const ready = shipper.readyCount(p.id);
         if (!file || !existsSync(file)) return { projectId: p.id, counts: {}, next: null, error: 'board not found', ready };
         const view = store.view(file);
         const counts = Object.fromEntries(view.lanes.map((l) => [l.name, l.cards.length]));
         const week = view.lanes.find((l) => l.name.toLowerCase() === 'this week');
         return { projectId: p.id, counts, next: week?.cards[0]?.title ?? null, error: null, ready };
       } catch (e) {
-        return { projectId: p.id, counts: {}, next: null, error: (e as Error).message, ready: shipper.readyCount(p.id) };
+        return { projectId: p.id, counts: {}, next: null, error: (e as Error).message, ready };
       }
-    });
+    }));
   }
 
   /** Where each provider's usage is heading; a state push every few seconds shouldn't redo it each time. */
@@ -214,10 +223,11 @@ export function createApp(
     return forecastCache.data;
   }
 
-  function appState(): AppState {
+  async function appState(): Promise<AppState> {
+    const projectBoards = await boards();
     return {
       settings: settings(),
-      boards: boards(),
+      boards: projectBoards,
       usage: usage.state(),
       providerUsage: { claude: usage.state(), codex: runner.usageFor('codex').state() },
       forecast: forecasts(),
@@ -341,18 +351,27 @@ export function createApp(
   });
 
   // state + events
-  app.get('/api/state', (c) => c.json(appState()));
+  app.get('/api/state', async (c) => c.json(await appState()));
   app.get('/api/events', (c) =>
     streamSSE(c, async (stream) => {
       const send = (data: unknown) => void stream.writeSSE({ data: JSON.stringify(data) });
-      send({ type: 'state', data: appState() });
-      const off = hub.subscribe(send);
+      // Git reads are asynchronous; keep events that arrive while the initial state is loading.
+      const queued: unknown[] = [];
+      let loaded = false;
+      const off = hub.subscribe((e) => loaded ? send(e) : queued.push(e));
       viewers++;
       const ping = setInterval(() => void stream.writeSSE({ event: 'ping', data: '' }), 25_000);
-      await new Promise<void>((res) => stream.onAbort(() => res()));
-      clearInterval(ping);
-      viewers--;
-      off();
+      const aborted = new Promise<void>((res) => stream.onAbort(() => res()));
+      try {
+        send({ type: 'state', data: await appState() });
+        loaded = true;
+        queued.splice(0).forEach(send);
+        await aborted;
+      } finally {
+        clearInterval(ping);
+        viewers--;
+        off();
+      }
     }),
   );
 
@@ -684,7 +703,10 @@ export function createApp(
   app.get('/api/projects/:id/changes', async (c) => {
     const p = db.getProject(Number(c.req.param('id')));
     if (!p) return c.json({ error: 'not found' }, 404);
-    return c.json(await shipper.changes(p));
+    const view = await shipper.changes(p);
+    // Opening review also updates badges after Git was changed outside Clauto.
+    pushState();
+    return c.json(view);
   });
   app.post('/api/projects/:id/ship', async (c) => {
     const p = db.getProject(Number(c.req.param('id')));
@@ -961,6 +983,8 @@ export function createApp(
   }
 
   function close() {
+    closed = true;
+    if (pushTimer) clearTimeout(pushTimer);
     watcher.close();
     previews.stopAll();
     widget.stop();

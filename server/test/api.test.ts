@@ -637,6 +637,75 @@ test('a new board is named after the project, without anything a file name canno
 
 // --- reading data ---
 
+test('live state awaits review counts and keeps run events received while loading', { timeout: 5000 }, async () => {
+  const inst = fixture();
+  await addProject(inst);
+  const ready = Promise.withResolvers<number>();
+  const started = Promise.withResolvers<void>();
+  inst.shipper.readyCount = () => {
+    started.resolve();
+    return ready.promise;
+  };
+  const response = await call(inst, '/api/events');
+  const reader = response.body!.getReader();
+  try {
+    await started.promise;
+    const log = { type: 'run-log' as const, runId: 1, line: 'still working', kind: 'text' as const };
+    inst.hub.send(log);
+    ready.resolve(2);
+    const first = await reader.read();
+    assert.equal(first.done, false);
+    const state = JSON.parse(new TextDecoder().decode(first.value).replace(/^data: /, '').trim());
+    assert.equal(state.type, 'state');
+    assert.equal(state.data.boards[0].ready, 2);
+    const second = await reader.read();
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(second.value).replace(/^data: /, '').trim()), log);
+  } finally {
+    ready.resolve(0);
+    await reader.cancel();
+  }
+});
+
+test('a slow review count cannot overwrite a newer live state', { timeout: 5000 }, async () => {
+  const inst = fixture();
+  await addProject(inst);
+  const first = Promise.withResolvers<number>();
+  const second = Promise.withResolvers<number>();
+  const firstStarted = Promise.withResolvers<void>();
+  const secondStarted = Promise.withResolvers<void>();
+  let reads = 0;
+  inst.shipper.readyCount = () => {
+    if (++reads === 1) {
+      firstStarted.resolve();
+      return first.promise;
+    }
+    secondStarted.resolve();
+    return second.promise;
+  };
+  const received: number[] = [];
+  const pushed = Promise.withResolvers<void>();
+  const off = inst.hub.subscribe((e) => {
+    if (e.type === 'state') {
+      received.push(e.data.boards![0].ready);
+      pushed.resolve();
+    }
+  });
+  try {
+    await firstStarted.promise;
+    await put(inst, { pacing: false });
+    await secondStarted.promise;
+    second.resolve(0);
+    await pushed.promise;
+    first.resolve(1);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(received, [0]);
+  } finally {
+    first.resolve(0);
+    second.resolve(0);
+    off();
+  }
+});
+
 test('the runs list leaves out each run\'s log; one run still has it', async () => {
   const inst = fixture();
   const id = run(inst, { log: 'SECRET-LOG-LINE', prompt: 'hello there' });

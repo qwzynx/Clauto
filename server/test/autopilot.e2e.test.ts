@@ -976,6 +976,103 @@ const apiGet = async (f: ReturnType<typeof fixture>, path: string): Promise<any>
 const apiPost = async (f: ReturnType<typeof fixture>, path: string, body: unknown) =>
   f.inst.app.request(`/api${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }, local);
 
+test('review readiness: externally deleted and merged task branches no longer count in app state', { timeout: 30000 }, async () => {
+  const f = fixture([], { remote: true });
+  const p = addProject(f, { pushBranch: 'release' });
+  sh(f.repo, 'branch', 'release', 'main');
+  sh(f.repo, 'checkout', '-qb', 'clauto/external');
+  writeFileSync(join(f.repo, 'external.txt'), 'finished work\n');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'Finished card');
+  const tip = sh(f.repo, 'rev-parse', 'HEAD');
+  sh(f.repo, 'checkout', '-q', 'release');
+  f.db.sql.prepare("INSERT INTO tasks (project_id, card_id, title, round, state, branch, created_at, updated_at) VALUES (?, 'external', 'Finished card', 1, 'testing', 'clauto/external', 1, 1)").run(p.id);
+
+  const check = async (expected: number) => {
+    const view = await apiGet(f, `/projects/${p.id}/changes`);
+    assert.equal(view.branches.filter((b: any) => b.ready).length, expected);
+    assert.equal(await f.inst.shipper.readyCount(p.id), expected);
+    assert.equal((await apiGet(f, '/state')).boards.find((b: any) => b.projectId === p.id).ready, expected);
+  };
+  await check(1);
+  sh(f.repo, 'branch', '-D', 'clauto/external');
+  await check(0);
+  sh(f.repo, 'branch', 'clauto/external', tip);
+  await check(1);
+  sh(f.repo, 'merge', '-q', '--no-ff', '-m', 'Merge outside Clauto', 'clauto/external');
+  const refreshed = Promise.withResolvers<number>();
+  const off = f.inst.hub.subscribe((e) => {
+    if (e.type === 'state') {
+      const ready = e.data.boards!.find((b) => b.projectId === p.id)!.ready;
+      if (ready === 0) refreshed.resolve(ready);
+    }
+  });
+  try {
+    await check(0);
+    assert.equal(await refreshed.promise, 0, 'opening review refreshes the badge in connected windows');
+  } finally {
+    off();
+  }
+  sh(f.repo, 'branch', '-d', 'clauto/external');
+  sh(f.repo, 'push', '-q', 'origin', 'release');
+  await check(0);
+  // Reading review status preserves task history and never rewrites the repository.
+  assert.equal((f.db.sql.prepare('SELECT state FROM tasks WHERE project_id = ?').get(p.id) as { state: string }).state, 'testing');
+  assert.equal(sh(f.repo, 'rev-parse', 'main'), sh(f.remote, 'rev-parse', 'main'));
+});
+
+test('review readiness: shared branch state, blocked cards and WIP commits agree with the dialog', async () => {
+  const f = fixture(['First %%clauto:abc123%%', 'Second %%clauto:def456%%']);
+  const p = addProject(f);
+  // Connect the project's paths without starting autopilot or a provider CLI.
+  await f.inst.app.request(`/api/projects/${p.id}`, { method: 'PUT', body: JSON.stringify(p), headers: { 'content-type': 'application/json' } }, local);
+  sh(f.repo, 'checkout', '-qb', 'clauto/shared');
+  writeFileSync(join(f.repo, 'shared.txt'), 'work\n');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'Shared work');
+  sh(f.repo, 'checkout', '-q', 'main');
+  const insert = f.db.sql.prepare("INSERT INTO tasks (project_id, card_id, title, round, state, branch, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'clauto/shared', 1, 1)");
+  insert.run(p.id, 'abc123', 'First', 1, 'testing');
+  insert.run(p.id, 'def456', 'Second', 1, 'running');
+  const check = async (expected: number) => {
+    const view = await apiGet(f, `/projects/${p.id}/changes`);
+    assert.equal(view.branches.filter((b: any) => b.ready).length, expected);
+    assert.equal(await f.inst.shipper.readyCount(p.id), expected);
+    assert.equal((await apiGet(f, '/state')).boards[0].ready, expected);
+  };
+  await check(0);
+  f.db.sql.prepare("UPDATE tasks SET state = 'done' WHERE card_id = 'def456'").run();
+  await check(1);
+  f.inst.store.move(f.boardFile, 'abc123', 'Blocked');
+  await check(0);
+  f.inst.store.move(f.boardFile, 'abc123', 'Testing');
+  await check(1);
+  insert.run(p.id, 'abc123', 'First', 2, 'blocked');
+  await check(0);
+  f.db.sql.prepare("UPDATE tasks SET state = 'testing' WHERE card_id = 'abc123' AND round = 2").run();
+  sh(f.repo, 'checkout', '-q', 'clauto/shared');
+  sh(f.repo, 'commit', '-qm', 'clauto(wip): unfinished work', '--allow-empty');
+  sh(f.repo, 'checkout', '-q', 'main');
+  await check(0);
+});
+
+test('review readiness: a missing local push branch is compared with its remote copy', async () => {
+  const f = fixture([], { remote: true });
+  const p = addProject(f, { pushBranch: 'release' });
+  sh(f.repo, 'checkout', '-qb', 'clauto/remote-merged');
+  writeFileSync(join(f.repo, 'remote.txt'), 'work\n');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'Already published work');
+  sh(f.repo, 'push', '-q', 'origin', 'HEAD:refs/heads/release');
+  sh(f.repo, 'checkout', '-q', 'main');
+  f.db.sql.prepare("INSERT INTO tasks (project_id, card_id, title, round, state, branch, created_at, updated_at) VALUES (?, 'remote', 'Published card', 1, 'done', 'clauto/remote-merged', 1, 1)").run(p.id);
+  const view = await apiGet(f, `/projects/${p.id}/changes`);
+  assert.equal(view.startsFrom, 'origin/release');
+  assert.deepEqual(view.branches, []);
+  assert.equal(await f.inst.shipper.readyCount(p.id), 0);
+  assert.equal((await apiGet(f, '/state')).boards[0].ready, 0);
+});
+
 test('review: push unpushed commits without merging waiting card branches', async () => {
   const f = fixture([], { remote: true });
   const p = addProject(f);
@@ -1065,7 +1162,7 @@ test('review and push: ready branches merge into main as linear history, get pus
   await until(() => lanes(f.boardFile).Testing.length === 2, 20000, 'both cards in Testing');
   f.inst.autopilot.pause();
   const p = f.db.listProjects()[0];
-  assert.equal(f.inst.shipper.readyCount(p.id), 2);
+  assert.equal(await f.inst.shipper.readyCount(p.id), 2);
 
   const view = await apiGet(f, `/projects/${p.id}/changes`);
   assert.equal(view.blocker, null);
@@ -1091,7 +1188,7 @@ test('review and push: ready branches merge into main as linear history, get pus
   assert.equal(sh(f.repo, 'branch', '--list', 'clauto/*'), '');
   assert.deepEqual(lanes(f.boardFile).Done.sort(), ['[own-file] One', '[own-file] Two']);
   assert.match(readFileSync(f.boardFile, 'utf8'), /merged into main and pushed · 1 commit/);
-  assert.equal(f.inst.shipper.readyCount(p.id), 0);
+  assert.equal(await f.inst.shipper.readyCount(p.id), 0);
   assert.equal((await apiGet(f, `/projects/${p.id}/changes`)).branches.length, 0);
   const report = await apiGet(f, `/projects/${p.id}/report`);
   assert.equal(report.length, 1);
@@ -1279,7 +1376,7 @@ test('related cards get independent branches from the configured base and can be
     assert.equal(sh(f.repo, 'log', '--format=%s', `develop..${task.branch}`), task.title);
     assert.equal(sh(f.repo, 'ls-tree', '--name-only', task.branch, 'previous.txt'), '');
   }
-  assert.equal(f.inst.shipper.readyCount(p.id), 3);
+  assert.equal(await f.inst.shipper.readyCount(p.id), 3);
 
   const view = await apiGet(f, `/projects/${p.id}/changes`);
   assert.deepEqual(view.branches.filter((b: any) => b.ready).map((b: any) => [b.branch, b.cards.map((c: any) => c.title), b.commits.length]),
@@ -1292,7 +1389,7 @@ test('related cards get independent branches from the configured base and can be
   assert.deepEqual(lanes(f.boardFile).Done, ['[own-file] List endpoint']);
   assert.deepEqual(lanes(f.boardFile).Testing.sort(), ['[own-file] Settings dark mode', '[own-file] [related] Paginate the list']);
   assert.equal(sh(f.repo, 'rev-list', '--count', 'develop'), '3');
-  assert.equal(f.inst.shipper.readyCount(p.id), 2);
+  assert.equal(await f.inst.shipper.readyCount(p.id), 2);
 });
 
 test('review: discard shelves the card by default, with explicit options to delete or redo it', async () => {
@@ -1324,7 +1421,7 @@ test('review: discard shelves the card by default, with explicit options to dele
   assert.deepEqual([after.Testing, after.Backlog, after['This week']], [[], ['[own-file] Two'], ['[own-file] Three']]);
   assert.ok(!Object.values(after).flat().includes('[own-file] One'));
   assert.match(readFileSync(f.boardFile, 'utf8'), /work discarded in review · 1 commit on clauto\//);
-  assert.equal(f.inst.shipper.readyCount(p.id), 0);
+  assert.equal(await f.inst.shipper.readyCount(p.id), 0);
   const events = f.db.sql.prepare("SELECT title, to_lane AS toLane FROM board_events WHERE note LIKE 'work discarded%' ORDER BY id").all() as { title: string; toLane: string }[];
   assert.deepEqual(events.map((e) => [e.title, e.toLane]), [['[own-file] One', 'Deleted'], ['[own-file] Two', 'Backlog'], ['[own-file] Three', 'This week']]);
 
@@ -1413,7 +1510,7 @@ for (const fate of ['backlog', 'requeue', 'delete'] as const) {
       assert.ok(!Object.values(after).flat().includes('[own-file] Two'));
     }
     else assert.deepEqual(after[fate === 'backlog' ? 'Backlog' : 'This week'].sort(), ['[own-file] One', '[own-file] Two']);
-    assert.equal(f.inst.shipper.readyCount(p.id), 1);
+    assert.equal(await f.inst.shipper.readyCount(p.id), 1);
     const events = f.db.sql.prepare("SELECT to_lane FROM board_events WHERE note LIKE 'work discarded%'").all() as { to_lane: string }[];
     const destination = fate === 'delete' ? 'Deleted' : fate === 'backlog' ? 'Backlog' : 'This week';
     assert.deepEqual(events.map((e) => e.to_lane), [destination, destination]);
