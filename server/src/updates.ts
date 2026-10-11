@@ -1,4 +1,8 @@
 import crossSpawn from 'cross-spawn';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { UpdateStatus } from '../../shared/types.ts';
 import { killTree, npmEnv } from './platform.ts';
 
@@ -28,11 +32,30 @@ export function updateCommand(root: string, command: string, args: string[], tim
   });
 }
 
+export const webBuilt = (root: string) => existsSync(join(root, 'web/dist/index.html'));
+const builtMarker = (root: string) => join(root, 'web/dist/.built-commit');
+const headCommit = (root: string) => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true }).trim();
+
+/** The sidebar and terminal updater must agree about whether the installed build is current. */
+export function webBuiltAtHead(root: string, commit?: string): boolean {
+  try {
+    return webBuilt(root) && readFileSync(builtMarker(root), 'utf8').trim() === (commit ?? headCommit(root));
+  } catch {
+    return false;
+  }
+}
+
+export function markBuilt(root: string) {
+  try { writeFileSync(builtMarker(root), headCommit(root)); } catch {
+    // A copy without Git metadata will be rebuilt on the next update.
+  }
+}
+
 export interface UpdateCheck {
   currentCommit: string;
   latestCommit: string;
   commitsBehind: number;
-  problem: string | null;
+  needsBuild: boolean;
 }
 
 /** Compare commits, since pre-release installs all report the same package version. */
@@ -51,19 +74,14 @@ export async function checkForUpdates(root: string): Promise<UpdateCheck> {
   await git('fetch', '--quiet', '--no-tags', '--', remote);
   const currentCommit = await git('rev-parse', 'HEAD');
   const latestCommit = await git('rev-parse', '@{upstream}');
-  const [ahead, behind] = (await git('rev-list', '--left-right', '--count', 'HEAD...@{upstream}')).split(/\s+/).map(Number);
-  const dirty = await git('status', '--porcelain', '--untracked-files=normal');
-  const problem = dirty
-    ? 'Clauto has local changes. Commit or move them before updating.'
-    : ahead > 0
-      ? 'Clauto has local commits. Bring this branch in sync with its upstream before updating.'
-      : null;
-  return { currentCommit, latestCommit, commitsBehind: behind, problem };
+  const behind = Number(await git('rev-list', '--count', 'HEAD..@{upstream}'));
+  return { currentCommit, latestCommit, commitsBehind: behind, needsBuild: !webBuiltAtHead(root, currentCommit) };
 }
 
 export interface UpdateDriver {
   check(): Promise<UpdateCheck>;
-  install(progress: (message: string) => void): Promise<void>;
+  /** False means the terminal updater found nothing to install or rebuild. */
+  install(progress: (message: string) => void, retry: boolean): Promise<boolean | void>;
   restart(): void | Promise<void>;
 }
 
@@ -72,6 +90,7 @@ export class UpdateConflict extends Error {}
 /** Shared by startup checks and all connected sidebars. Only one check or install runs at a time. */
 export class Updates {
   status: UpdateStatus = {
+    instanceId: randomUUID(),
     state: 'idle', checkedAt: null, currentCommit: null, latestCommit: null,
     commitsBehind: 0, canUpdate: false, message: '', error: null,
   };
@@ -105,13 +124,13 @@ export class Updates {
     if (!fresh && this.status.checkedAt && Date.now() - this.status.checkedAt < 10_000) return Promise.resolve(this.status);
     this.set({ state: 'checking', canUpdate: false, message: 'Checking for updates…', error: null });
     this.checking = this.driver.check().then((result) => {
-      const available = result.commitsBehind > 0 || this.retryInstall;
+      const available = result.commitsBehind > 0 || result.needsBuild || this.retryInstall;
       this.set({
         currentCommit: result.currentCommit, latestCommit: result.latestCommit, commitsBehind: result.commitsBehind,
         state: available ? 'available' : 'current',
-        checkedAt: Date.now(), canUpdate: available && !result.problem,
-        message: this.retryInstall ? 'Retry the update to finish installing it.' : available ? 'An update is available.' : 'Clauto is up to date.',
-        error: result.problem,
+        checkedAt: Date.now(), canUpdate: available,
+        message: this.retryInstall ? 'Retry the update to finish installing it.' : result.needsBuild && !result.commitsBehind ? 'The app needs to be rebuilt. Update to finish installing it.' : available ? 'An update is available.' : 'Clauto is up to date.',
+        error: null,
       });
       return this.status;
     }).catch((e: unknown) => {
@@ -125,27 +144,32 @@ export class Updates {
     if (this.busy || this.starting) throw new UpdateConflict('An update is already in progress.');
     this.starting = true;
     try {
-      const status = await this.check();
-      if (status.error) throw new UpdateConflict(status.error);
-      if (status.state === 'current') return status;
-      if (!status.canUpdate) throw new UpdateConflict('Check for updates before updating.');
+      // Checks are advisory. A click runs the terminal update pipeline even if a previous
+      // check said "current" or failed; git pull decides whether the checkout can advance.
+      if (this.checking) await this.checking;
       if (!this.canInstall()) throw new UpdateConflict('A task, prompt or review is running. Wait for it to finish before updating.');
+      const retry = this.retryInstall;
       this.retryInstall = true;
       this.set({ state: 'updating', canUpdate: false, message: 'Downloading the update…', error: null });
-      void this.install();
+      void this.install(retry);
       return this.status;
     } finally {
       this.starting = false;
     }
   }
 
-  private async install() {
+  private async install(retry: boolean) {
     try {
-      await this.driver.install((message) => this.set({ message }));
+      const updated = await this.driver.install((message) => this.set({ message }), retry);
       this.retryInstall = false;
+      if (updated === false) {
+        this.set({ state: 'current', canUpdate: false, checkedAt: Date.now(), message: 'Clauto is up to date.', error: null });
+        return;
+      }
       this.set({ state: 'restarting', message: 'Restarting Clauto…' });
       await this.driver.restart();
     } catch (e) {
+      this.retryInstall = true;
       this.set({ state: 'error', canUpdate: this.retryInstall, message: 'The update failed.', error: String(e instanceof Error ? e.message : e) });
     }
   }

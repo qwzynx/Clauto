@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkForUpdates, updateCommand, UpdateConflict, Updates, type UpdateCheck, type UpdateDriver } from '../src/updates.ts';
@@ -30,7 +30,7 @@ function publish(remote: string) {
   git(remote, 'add', '.');
   git(remote, 'commit', '-m', 'new');
 }
-const available: UpdateCheck = { currentCommit: 'old', latestCommit: 'new', commitsBehind: 1, problem: null };
+const available: UpdateCheck = { currentCommit: 'old', latestCommit: 'new', commitsBehind: 1, needsBuild: false };
 const deferred = <T>() => {
   let resolve!: (value: T) => void;
   let reject!: (reason: Error) => void;
@@ -38,6 +38,21 @@ const deferred = <T>() => {
   return { promise, resolve, reject };
 };
 const settle = () => new Promise((r) => setImmediate(r));
+async function waitForFinish(updates: Updates) {
+  const end = Date.now() + 20_000;
+  while (updates.status.state === 'updating' && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+  assert.notEqual(updates.status.state, 'updating', 'update must finish');
+  assert.equal(updates.status.error, null);
+}
+
+function buildableCheckout() {
+  const f = checkout();
+  writeFileSync(join(f.remote, 'package.json'), JSON.stringify({ name: 'clauto-update-test', private: true, scripts: { build: 'node build.mjs' } }));
+  writeFileSync(join(f.remote, '.gitignore'), 'node_modules/\npackage-lock.json\nweb/dist/\n');
+  writeFileSync(join(f.remote, 'build.mjs'), "import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'; mkdirSync('web/dist', { recursive: true }); writeFileSync('web/dist/index.html', readFileSync('app.txt', 'utf8'));");
+  publish(f.remote);
+  return f;
+}
 
 test('checks the configured upstream by commit without changing local files or HEAD', async () => {
   const f = checkout();
@@ -48,22 +63,24 @@ test('checks the configured upstream by commit without changing local files or H
   assert.equal(result.commitsBehind, 1);
   assert.equal(result.currentCommit, initial);
   assert.equal(result.latestCommit, git(f.remote, 'rev-parse', 'HEAD'));
-  assert.equal(result.problem, null);
+  assert.equal(result.needsBuild, true, 'a checkout without a build must be rebuilt');
   assert.equal(git(f.local, 'rev-parse', 'HEAD'), initial);
   assert.equal(git(f.local, 'status', '--porcelain'), '');
 });
 
-test('reports dirty installs and diverged local commits without merging or discarding them', async () => {
+test('checks remain advisory with local changes and commits; git pull protects conflicting work', async () => {
   const f = checkout();
   publish(f.remote);
   writeFileSync(join(f.local, 'app.txt'), 'my changes');
-  assert.match((await checkForUpdates(f.local)).problem!, /local changes/);
+  assert.equal((await checkForUpdates(f.local)).commitsBehind, 1);
+  await assert.rejects(update(4798, { root: f.local, restart: false }), /local changes|overwritten/);
+  assert.equal(readFileSync(join(f.local, 'app.txt'), 'utf8'), 'my changes');
   git(f.local, 'add', '.');
   git(f.local, 'commit', '-m', 'local work');
   const localHead = git(f.local, 'rev-parse', 'HEAD');
   const result = await checkForUpdates(f.local);
   assert.equal(result.commitsBehind, 1);
-  assert.match(result.problem!, /local commits/);
+  await assert.rejects(update(4798, { root: f.local, restart: false }), /fast-forward|diverging/);
   assert.equal(git(f.local, 'rev-parse', 'HEAD'), localHead);
 });
 
@@ -111,6 +128,7 @@ test('an install streams progress, prevents duplicate installs, and restarts onl
     install: async (progress) => { installs++; progress('Building…'); await build.promise; },
     restart: () => { restarts++; },
   }, () => seen.push(updates.status.state));
+  await updates.check();
   const start = updates.start();
   await assert.rejects(updates.start(), UpdateConflict);
   await start;
@@ -127,21 +145,44 @@ test('an install streams progress, prevents duplicate installs, and restarts onl
   assert.ok(seen.includes('checking') && seen.includes('updating') && seen.includes('restarting'));
 });
 
-test('no update, local changes, and running work never invoke the installer', async () => {
-  for (const [result, ready] of [
-    [{ ...available, commitsBehind: 0 }, true],
-    [{ ...available, problem: 'local changes' }, true],
-    [available, false],
-  ] as const) {
-    let installs = 0;
-    const updates = new Updates({ check: async () => result, install: async () => { installs++; }, restart: () => {} }, () => {}, () => ready);
-    if (result.commitsBehind === 0) assert.equal((await updates.start()).state, 'current');
-    else await assert.rejects(updates.start(), UpdateConflict);
-    assert.equal(installs, 0);
-  }
+test('running work blocks the update pipeline', async () => {
+  const updates = new Updates({ check: async () => available, install: async () => assert.fail('must not install'), restart: () => {} }, () => {}, () => false);
+  await assert.rejects(updates.start(), UpdateConflict);
 });
 
-test('failed checks or builds report errors and never restart; a retry can recover', async () => {
+test('an explicit update runs the pipeline even after a current check, without restarting an unchanged app', async () => {
+  let installs = 0;
+  const updates = new Updates({
+    check: async () => ({ ...available, commitsBehind: 0 }),
+    install: async () => { installs++; return false; },
+    restart: () => assert.fail('a current build must stay running'),
+  }, () => {});
+  await updates.check();
+  assert.equal(updates.status.state, 'current');
+  await updates.start();
+  await settle();
+  assert.equal(installs, 1);
+  assert.equal(updates.status.state, 'current');
+  assert.equal(updates.busy, false);
+  assert.equal(updates.pendingInstall, false);
+});
+
+test('an update waits for an in-flight startup check so it cannot overwrite installation progress', async () => {
+  const check = deferred<UpdateCheck>();
+  const build = deferred<void>();
+  const updates = new Updates({ check: () => check.promise, install: () => build.promise, restart: () => {} }, () => {});
+  void updates.check();
+  const start = updates.start();
+  await assert.rejects(updates.start(), UpdateConflict);
+  check.resolve(available);
+  await start;
+  assert.equal(updates.status.state, 'updating');
+  build.resolve();
+  await settle();
+  assert.equal(updates.status.state, 'restarting');
+});
+
+test('a failed background check does not block the terminal pipeline; failed builds are retryable', async () => {
   let checksFail = true;
   let buildsFail = true;
   let restarts = 0;
@@ -151,14 +192,13 @@ test('failed checks or builds report errors and never restart; a retry can recov
     restart: () => { restarts++; },
   }, () => {});
   assert.equal((await updates.check()).error, 'offline');
-  await assert.rejects(updates.start(), /offline/);
-  checksFail = false;
   await updates.start();
   await settle();
   assert.equal(updates.status.error, 'build failed');
   assert.equal(updates.busy, false);
   assert.equal(restarts, 0);
   buildsFail = false;
+  checksFail = false;
   await updates.start();
   await settle();
   assert.equal(restarts, 1);
@@ -187,13 +227,9 @@ test('a failed build can be retried even after Git has already pulled the latest
 });
 
 test('the real installer pulls and builds an isolated app, marks its commit, and reports progress', async () => {
-  const f = checkout();
-  writeFileSync(join(f.remote, 'package.json'), JSON.stringify({ name: 'clauto-update-test', private: true, scripts: { build: 'node build.mjs' } }));
-  writeFileSync(join(f.remote, '.gitignore'), 'node_modules/\npackage-lock.json\nweb/dist/\n');
-  writeFileSync(join(f.remote, 'build.mjs'), "import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'; mkdirSync('web/dist', { recursive: true }); writeFileSync('web/dist/index.html', readFileSync('app.txt', 'utf8'));");
-  publish(f.remote);
+  const f = buildableCheckout();
   const progress: string[] = [];
-  await update(4798, { root: f.local, restart: false, progress: (message) => progress.push(message) });
+  assert.equal(await update(4798, { root: f.local, restart: false, progress: (message) => progress.push(message) }), true);
   const builtAt = git(f.local, 'rev-parse', 'HEAD');
   assert.equal(builtAt, git(f.remote, 'rev-parse', 'HEAD'));
   assert.equal(readFileSync(join(f.local, 'web/dist/index.html'), 'utf8'), 'new');
@@ -206,4 +242,62 @@ test('the real installer pulls and builds an isolated app, marks its commit, and
   git(f.remote, 'commit', '-m', 'broken build');
   await assert.rejects(update(4798, { root: f.local, restart: false }), /broken build/);
   assert.equal(readFileSync(join(f.local, 'web/dist/.built-commit'), 'utf8'), builtAt, 'a failed build cannot be marked installed');
+});
+
+test('sidebar and terminal agree about stale builds, including a missing build at the latest Git commit', async () => {
+  const f = buildableCheckout();
+  git(f.local, 'pull', '--ff-only'); // Code was updated outside the updater, but the UI was never built.
+  writeFileSync(join(f.local, 'notes.txt'), 'keep my unrelated local work');
+  let restarts = 0;
+  const driver: UpdateDriver = {
+    check: () => checkForUpdates(f.local),
+    install: (progress, retry) => update(4798, { root: f.local, restart: false, force: retry, progress }),
+    restart: () => { restarts++; },
+  };
+  const updates = new Updates(driver, () => {});
+  const status = await updates.check();
+  assert.equal(status.currentCommit, status.latestCommit);
+  assert.equal(status.commitsBehind, 0);
+  assert.equal(status.canUpdate, true, 'matching Git commits do not prove the UI was built');
+  await updates.start();
+  await waitForFinish(updates);
+  assert.equal(restarts, 1);
+  assert.equal(readFileSync(join(f.local, 'web/dist/index.html'), 'utf8'), 'new');
+  assert.equal(readFileSync(join(f.local, 'notes.txt'), 'utf8'), 'keep my unrelated local work');
+  assert.equal((await checkForUpdates(f.local)).needsBuild, false);
+
+  const current = new Updates(driver, () => {});
+  await current.check();
+  await current.start(); // Same as running `clauto update` again.
+  await waitForFinish(current);
+  assert.equal(current.status.state, 'current');
+  assert.equal(restarts, 1, 'a no-op update must not restart');
+  assert.equal(await update(4798, { root: f.local, restart: false }), false);
+
+  for (const file of ['.built-commit', 'index.html']) {
+    unlinkSync(join(f.local, 'web/dist', file));
+    const missing = new Updates(driver, () => {});
+    assert.equal((await missing.check()).canUpdate, true);
+    await missing.start();
+    await waitForFinish(missing);
+    assert.equal((await checkForUpdates(f.local)).needsBuild, false);
+  }
+  assert.equal(restarts, 3);
+});
+
+test('a failed restart can retry the installed build instead of stopping at already up to date', async () => {
+  const retries: boolean[] = [];
+  let restarts = 0;
+  const updates = new Updates({
+    check: async () => ({ ...available, commitsBehind: 0 }),
+    install: async (_progress, retry) => { retries.push(retry); return true; },
+    restart: () => { if (++restarts === 1) throw new Error('restart failed'); },
+  }, () => {});
+  await updates.start();
+  await settle();
+  assert.equal(updates.pendingInstall, true);
+  await updates.start();
+  await settle();
+  assert.deepEqual(retries, [false, true]);
+  assert.equal(updates.status.state, 'restarting');
 });

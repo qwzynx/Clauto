@@ -18,7 +18,7 @@ import {
 import { isMac, isWin, npmEnv, openAppWindow, which } from './platform.ts';
 import { VERSION } from './version.ts';
 import { desktopStale, stopDesktopProcesses } from './widget.ts';
-import { updateCommand } from './updates.ts';
+import { updateCommand, webBuilt, webBuiltAtHead, markBuilt } from './updates.ts';
 
 export const DEFAULT_PORT = 4711;
 
@@ -59,35 +59,11 @@ async function waitUntilUp(port: number, ms = 15000): Promise<boolean> {
 
 const has = (cmd: string) => which(cmd);
 
-function webBuilt(root = repoRoot()): boolean {
-  return existsSync(join(root, 'web/dist/index.html'));
-}
-
-/** The commit the web build was made from, recorded next to the build so `update` can tell a stale one. */
-const builtMarker = (root = repoRoot()) => join(root, 'web/dist/.built-commit');
-const headCommit = (root = repoRoot()) => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
-
-function markBuilt(root = repoRoot()) {
-  try {
-    writeFileSync(builtMarker(root), headCommit(root));
-  } catch {
-    // not a git checkout: `update` will just rebuild next time
-  }
-}
-
-function webBuiltAtHead(root = repoRoot()): boolean {
-  try {
-    return webBuilt(root) && readFileSync(builtMarker(root), 'utf8').trim() === headCommit(root);
-  } catch {
-    return false;
-  }
-}
-
 function buildWeb() {
   say('Building the web UI…');
   const r = crossSpawn.sync('npm', ['run', 'build', '--silent'], { cwd: repoRoot(), stdio: 'inherit', env: npmEnv() });
   if (r.status !== 0) throw new Error('web build failed (run `npm install` first?)');
-  markBuilt();
+  markBuilt(repoRoot());
 }
 
 // --- start / stop -------------------------------------------------------
@@ -95,7 +71,7 @@ function buildWeb() {
 /** Start Clauto in the background: through systemd if installed, else as a detached process. */
 export async function start(port: number): Promise<void> {
   if (await isRunning(port)) return say(`Clauto is already running on port ${port}.`);
-  if (!webBuilt()) buildWeb();
+  if (!webBuilt(repoRoot())) buildWeb();
   if (serviceInstalled()) {
     startService();
   } else {
@@ -384,7 +360,7 @@ export async function install(o: InstallOptions): Promise<void> {
   say('\nInstalling Clauto\n');
   if (!has('claude') && !has('codex')) warn('Install Claude Code or Codex CLI and log in before running prompts or autopilot');
 
-  if (!webBuilt()) buildWeb();
+  if (!webBuilt(repoRoot())) buildWeb();
   ok('web UI built');
 
   ok(linkBin());
@@ -482,7 +458,7 @@ function isLink(p: string) {
 
 // --- update --------------------------------------------------------------
 
-export async function update(port: number, opts: { root?: string; restart?: boolean; progress?: (message: string) => void; stopWidget?: () => void } = {}): Promise<void> {
+export async function update(port: number, opts: { root?: string; restart?: boolean; force?: boolean; progress?: (message: string) => void; stopWidget?: () => void } = {}): Promise<boolean> {
   const root = opts.root ?? repoRoot();
   const progress = (message: string) => { say(message); opts.progress?.(message); };
   const run = async (cmd: string, args: string[]) => {
@@ -493,7 +469,10 @@ export async function update(port: number, opts: { root?: string; restart?: bool
   progress('Downloading the update…');
   await run('git', ['pull', '--ff-only']);
   const after = await updateCommand(root, 'git', ['rev-parse', 'HEAD']);
-  if (before === after && webBuiltAtHead(root)) return say('Already up to date.');
+  if (!opts.force && before === after && webBuiltAtHead(root)) {
+    say('Already up to date.');
+    return false;
+  }
   progress('Installing dependencies…');
   await run('npm', ['install', '--no-audit', '--no-fund']);
   // The desktop widget's runtime is only installed once the widget is turned on. When an update changes it, the
@@ -519,6 +498,7 @@ export async function update(port: number, opts: { root?: string; restart?: bool
     else if (await isRunning(port)) await restart(port);
   }
   say('Updated.');
+  return true;
 }
 
 /** Add a folder to the Windows user PATH (registry), keeping %VARS% in existing entries unexpanded. */

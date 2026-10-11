@@ -21,7 +21,7 @@ function fixture(driver: UpdateDriver) {
   return inst;
 }
 afterEach(() => { for (const app of live.splice(0)) app.close(); });
-const check = async () => ({ currentCommit: 'old', latestCommit: 'new', commitsBehind: 1, problem: null });
+const check = async () => ({ currentCommit: 'old', latestCommit: 'new', commitsBehind: 1, needsBuild: false });
 const request = (app: App, path: string, body?: object, address = '127.0.0.1', headers = {}) => app.app.request(`/api${path}`, {
   method: body === undefined ? 'GET' : 'POST',
   headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
@@ -103,6 +103,30 @@ test('a pass preparing to run a card blocks updates before the CLI has started',
   assert.equal(installs, 0);
 });
 
+test('a current check still permits the terminal pipeline and its no-op result keeps the API available', async () => {
+  let installs = 0;
+  const app = fixture({
+    check: async () => ({ currentCommit: 'new', latestCommit: 'new', commitsBehind: 0, needsBuild: false }),
+    install: async () => { installs++; return false; },
+    restart: () => assert.fail('must stay running'),
+  });
+  await request(app, '/updates/check', {});
+  assert.equal(app.updates.status.canUpdate, false);
+  const instance = app.updates.status.instanceId;
+  assert.equal((await request(app, '/updates/install', {})).status, 202);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(installs, 1);
+  assert.equal(app.updates.status.state, 'current');
+  assert.equal(app.updates.status.instanceId, instance);
+  assert.equal(app.restartBlocked(), false);
+  assert.equal((await request(app, '/autopilot', { action: 'pause' })).status, 200);
+});
+
+test('the connected page can distinguish a restarted app from an unchanged current build', () => {
+  const driver: UpdateDriver = { check, install: async () => false, restart: () => {} };
+  assert.notEqual(fixture(driver).updates.status.instanceId, fixture(driver).updates.status.instanceId);
+});
+
 test('a failed install stays retryable after restarting the server on the newly pulled commit', async () => {
   const file = join(root, 'retry.db');
   const first = createApp({ db: new Db(file), updates: { check, install: async () => { throw new Error('build failed'); }, restart: () => {} } });
@@ -113,7 +137,7 @@ test('a failed install stays retryable after restarting the server on the newly 
   first.close();
   let installed = false;
   const second = createApp({ db: new Db(file), updates: {
-    check: async () => ({ currentCommit: 'new', latestCommit: 'new', commitsBehind: 0, problem: null }),
+    check: async () => ({ currentCommit: 'new', latestCommit: 'new', commitsBehind: 0, needsBuild: false }),
     install: async () => { installed = true; }, restart: () => {},
   } });
   live.push(second);

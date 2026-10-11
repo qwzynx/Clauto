@@ -17,9 +17,9 @@
   import Settings from './routes/Settings.svelte';
   import Privacy from './routes/Privacy.svelte';
   import Widget from './routes/Widget.svelte';
-  import { checkUpdates, observeUpdate } from './lib/updates.svelte.ts';
+  import { announceUpdate, checkUpdates, observeUpdate } from './lib/updates.svelte.ts';
 
-  onMount(connect);
+  onMount(() => { announceUpdate(); return connect(); });
 
   // The hidden primitives page exists only in dev: the dynamic import is dead code in production, so Vite drops the chunk.
   let Kit = $state<Component | null>(null);

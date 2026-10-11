@@ -399,6 +399,8 @@ export interface Forecast {
 }
 
 export interface UpdateStatus {
+  /** Changes when the backend restarts, so pages can reload only after an installed update comes back. */
+  instanceId: string;
   state: 'idle' | 'checking' | 'current' | 'available' | 'updating' | 'restarting' | 'error';
   checkedAt: number | null;
   currentCommit: string | null;

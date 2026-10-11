@@ -129,10 +129,12 @@ export function createApp(
   const idle = () => autopilot.idle && !shipper.running && runner.activeCount === 0;
   const updates = new Updates(opts.updates ?? {
     check: () => checkForUpdates(ROOT),
-    install: async (progress) => {
+    install: async (progress, retry) => {
       autopilot.drain();
       try {
-        await update(opts.port ?? 4711, { restart: false, progress, stopWidget: () => widget.stop() });
+        const updated = await update(opts.port ?? 4711, { restart: false, force: retry, progress, stopWidget: () => widget.stop() });
+        if (!updated) autopilot.drain(false);
+        return updated;
       } catch (e) {
         autopilot.drain(false);
         if (settings().desktopWidget) void widget.sync(true);

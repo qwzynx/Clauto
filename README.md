@@ -251,7 +251,7 @@ A checklist on the dashboard walks you through the same steps the first time.
 | `clauto update` | `git pull`, reinstall, rebuild and restart |
 | `clauto uninstall [--purge]` | Remove the service, command and launcher entry (`--purge` also deletes your data) |
 
-Clauto checks for updates in the background whenever the server starts or you open the app. Use **Check for updates** at the bottom of the sidebar to check again. When new code is available, the button becomes **Update app**: it downloads the update, installs dependencies, rebuilds and restarts Clauto, then reloads the page. Wait for running tasks, prompts and reviews to finish before updating. Local changes or commits in Clauto's own checkout must be resolved first.
+Clauto checks for updates in the background whenever the server starts or you open the app, including whether its web build is stale. Click **Check for updates** or **Update app** at the bottom of the sidebar to run the same update process as `clauto update`: pull the latest code, install dependencies, rebuild and restart Clauto, then reload the page. If the code and build are already current, it leaves the app running. Wait for running tasks, prompts and reviews to finish before updating. Git reports any local changes or divergent commits that prevent a fast-forward pull, without discarding your work.
 
 With Chrome, Edge, Brave or Chromium installed, `clauto open` opens Clauto as its own app window; otherwise it opens in your default browser. Closing that window doesn't stop anything, because the background service does the work.
 
