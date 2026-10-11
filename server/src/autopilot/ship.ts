@@ -1,4 +1,4 @@
-import type { BranchChange, CardFate, ChangesView, Choice, Project, RefineJob, ShipJob } from '../../../shared/types.ts';
+import type { BranchChange, CardFate, ChangesView, Choice, MergeConflict, Project, RefineJob, ShipJob } from '../../../shared/types.ts';
 import type { Autopilot } from './loop.ts';
 import type { Ctx, TaskRow } from './task.ts';
 import type { ExecuteResult } from '../runner.ts';
@@ -53,6 +53,17 @@ export class Shipper {
     return this.refines.get(projectId) ?? null;
   }
 
+  private conflicts(projectId: number): Record<string, MergeConflict> {
+    return this.c.db.getMeta(`ship-conflicts:${projectId}`, {});
+  }
+
+  private saveConflict(projectId: number, branch: string, conflict: MergeConflict | null) {
+    const saved = this.conflicts(projectId);
+    if (conflict) saved[branch] = conflict;
+    else delete saved[branch];
+    this.c.db.setMeta(`ship-conflicts:${projectId}`, saved);
+  }
+
   /** Count the finished branches that still have work visible in review, including merges made outside Clauto. */
   async readyCount(projectId: number): Promise<number> {
     const p = this.c.db.getProject(projectId);
@@ -84,6 +95,7 @@ export class Shipper {
       unpushed = await g.commits(p.dir, (await g.refExists(p.dir, tracking)) ? `${tracking}..${base}` : base);
     }
 
+    const conflicts = this.conflicts(p.id);
     const branches: (BranchChange & { order: number })[] = [];
     for (const { branch, on, commits, cards, wip, ready } of await this.reviewBranches(p, ref)) {
       // The latest card ran the tests on everything the branch holds.
@@ -96,6 +108,7 @@ export class Shipper {
         cards,
         lane: cards[0]?.lane ?? null,
         taskState: last?.state ?? null,
+        conflict: conflicts[branch]?.base === base && !(await g.isAncestor(p.dir, ref, branch)) ? conflicts[branch] : null,
         summary: on.length > 1 ? null : (last?.summary ?? null),
         testsPassed: last?.tests_passed === 1 ? true : last?.tests_passed === 0 ? false : null,
         commits,
@@ -153,6 +166,8 @@ export class Shipper {
     if (this.autopilot.busyIn(p.id)) return 'Autopilot is working in this project. Pause it or wait for the card to finish.';
     const prompt = this.c.db.sql.prepare("SELECT 1 FROM runs WHERE kind = 'prompt' AND project_id = ? AND status = 'running'").get(p.id);
     if (prompt && this.c.runner.activeCount > 0) return 'A prompt is running in this project.';
+    const operation = await g.gitOperation(p.dir);
+    if (operation) return `A Git ${operation} is in progress. Finish or abort it in the repo, then refresh this review.`;
     const file = this.boardFile(p);
     const dirty = await g.dirtyFiles(p.dir, await g.ownPaths(p.dir, [file]));
     if (dirty.length) {
@@ -201,6 +216,7 @@ export class Shipper {
     const branch = b.branch;
     if ((await g.currentBranch(p.dir).catch(() => null)) === branch) await g.checkout(p.dir, await g.resolveBase(p.dir, p.baseBranch));
     await g.discardBranch(p.dir, branch);
+    this.saveConflict(p.id, branch, null);
     this.c.db.sql.prepare("UPDATE tasks SET state = 'discarded', updated_at = ? WHERE project_id = ? AND branch = ?").run(Date.now(), p.id, branch);
     const file = this.boardFile(p);
     if (!file) return;
@@ -477,9 +493,15 @@ export class Shipper {
           // Replay the branch on top of the current base so the history stays linear.
           const r = await g.git(dir, ['rebase', '-q', base, b.branch]);
           if (r.code !== 0) {
-            await g.git(dir, ['rebase', '--abort']);
+            const files = await g.unmergedFiles(dir);
+            // A hook, permissions problem or other Git failure is not a merge conflict.
+            if (await g.gitOperation(dir)) await g.gitOk(dir, ['rebase', '--abort']);
             await g.checkout(dir, base);
-            job.conflicts.push({ branch: b.branch, reason: `conflicts with changes already on ${base}` });
+            if (!files.length) throw new Error(`Could not rebase ${b.title} onto ${base}: ${r.err || r.out}`);
+            const conflict: MergeConflict = { branch: b.branch, title: b.title, base, reason: `Conflicts with changes already on ${base}`, files };
+            this.saveConflict(p.id, b.branch, conflict);
+            job.conflicts.push(conflict);
+            this.emit(job);
             continue;
           }
           await g.checkout(dir, base);
@@ -518,7 +540,7 @@ export class Shipper {
 
       await this.finishCards(p, base, branches, job);
       step('finished');
-      job.state = job.error ? 'error' : 'done';
+      job.state = job.error || job.conflicts.length ? 'error' : 'done';
     } catch (e) {
       job.state = 'error';
       job.error = (e as Error).message;
@@ -527,7 +549,8 @@ export class Shipper {
     if (original !== base && (await g.branchExists(dir, original))) await g.checkout(dir, original).catch(() => {});
     this.emit(job);
     const what = `${job.merged.length} card${job.merged.length === 1 ? '' : 's'} merged${job.pushed ? ' and pushed' : ''}`;
-    if (job.state === 'done') this.c.notifier.send('info', `${p.name}: ${what}`, job.conflicts.length ? `${job.conflicts.length} skipped because of conflicts` : '');
+    if (job.conflicts.length) this.c.notifier.send('errors', `${p.name}: merge conflicts need attention`, `${what}. ${job.conflicts.map((c) => c.title).join(', ')} could not be merged. Open Review & push and choose Resolve conflicts.${job.error ? ` ${job.error}` : ''}`);
+    else if (job.state === 'done') this.c.notifier.send('info', `${p.name}: ${what}`, '');
     else this.c.notifier.send('errors', `${p.name}: merge and push failed`, job.error ?? '');
   }
 
@@ -539,6 +562,7 @@ export class Shipper {
       const b = branches.find((x) => x.branch === name)!;
       for (const task of tasks.get(name) ?? []) this.c.db.sql.prepare("UPDATE tasks SET state = 'merged', updated_at = ? WHERE id = ?").run(Date.now(), task.id);
       await g.deleteBranch(p.dir, name).catch(() => {});
+      this.saveConflict(p.id, name, null);
       if (!file) continue;
       const what = `merged into ${base}${job.pushed ? ' and pushed' : ''} · ${b.commits.length} commit${b.commits.length === 1 ? '' : 's'}`;
       const note = `${stamp()} · ${what}`;

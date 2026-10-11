@@ -80,6 +80,23 @@ export async function currentBranch(dir: string): Promise<string> {
   return ok(dir, ['rev-parse', '--abbrev-ref', 'HEAD']);
 }
 
+/** Read before aborting a failed rebase: Git keeps the actual conflicting paths in the index. */
+export async function unmergedFiles(dir: string): Promise<string[]> {
+  return (await ok(dir, ['diff', '--name-only', '--diff-filter=U', '-z'], { raw: true })).split('\0').filter(Boolean);
+}
+
+/** A user may be resolving a conflict even when the working tree is clean. */
+export async function gitOperation(dir: string): Promise<string | null> {
+  for (const [state, operation] of [
+    ['MERGE_HEAD', 'merge'], ['CHERRY_PICK_HEAD', 'cherry-pick'], ['REVERT_HEAD', 'revert'],
+    ['rebase-merge', 'rebase'], ['rebase-apply', 'rebase'], ['sequencer', 'sequencer'],
+  ]) {
+    const file = await ok(dir, ['rev-parse', '--git-path', state]);
+    if (existsSync(resolve(dir, file))) return operation;
+  }
+  return null;
+}
+
 export async function branchExists(dir: string, name: string): Promise<boolean> {
   return (await git(dir, ['rev-parse', '--verify', '--quiet', `refs/heads/${name}`])).code === 0;
 }
@@ -330,10 +347,7 @@ export async function dropCommit(dir: string, branch: string, sha: string): Prom
 /** Undo a commit without rewriting history. Abort our own revert if it conflicts. */
 export async function revertCommit(dir: string, sha: string): Promise<void> {
   // Never abort an operation the user had already started.
-  for (const state of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer']) {
-    const path = await ok(dir, ['rev-parse', '--git-path', state]);
-    if (existsSync(resolve(dir, path))) throw new Error('A Git operation is already in progress. Finish or abort it first.');
-  }
+  if (await gitOperation(dir)) throw new Error('A Git operation is already in progress. Finish or abort it first.');
   if ((await dirtyFiles(dir)).length) throw new Error('Commit or stash uncommitted changes before reverting.');
   const parents = (await ok(dir, ['rev-list', '--parents', '-n', '1', sha])).split(/\s+/);
   // A merge is undone relative to the branch it was merged into.

@@ -25,6 +25,7 @@ const { Db, DEFAULT_SETTINGS } = await import('../src/db.ts');
 const { relCost } = await import('../src/usage/lean.ts');
 const { autoRung } = await import('../src/usage/presets.ts');
 const { sizeCard } = await import('../src/usage/sizing.ts');
+const { git, gitOperation } = await import('../src/autopilot/git.ts');
 const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
 let n = 0;
@@ -1261,6 +1262,7 @@ test('review and push: a conflicting branch is skipped and kept; a dirty tree bl
   const p = f.db.listProjects()[0];
   const view = await apiGet(f, `/projects/${p.id}/changes`);
   const branches = view.branches.map((b: any) => b.branch);
+  const notifications = toasts(f);
 
   writeFileSync(join(f.repo, 'scratch.txt'), 'x');
   const refused = await apiPost(f, `/projects/${p.id}/ship`, { branches });
@@ -1274,6 +1276,9 @@ test('review and push: a conflicting branch is skipped and kept; a dirty tree bl
   // Both cards append to work.txt, so the second no longer applies on top of the first.
   assert.deepEqual(job.merged, [branches[0]]);
   assert.deepEqual(job.conflicts.map((c) => c.branch), [branches[1]]);
+  assert.equal(job.state, 'error', 'partial merges must not claim that all selected work succeeded');
+  assert.deepEqual(job.conflicts[0], { branch: branches[1], title: 'Add feature B', base: 'main', reason: 'Conflicts with changes already on main', files: ['work.txt'] });
+  assert.ok(notifications.some((n) => n.level === 'error' && /merge conflicts need attention/.test(n.title) && /Add feature B.*Resolve conflicts/.test(n.body)));
   assert.equal(job.pushed, true);
   assert.equal(sh(f.repo, 'status', '--porcelain'), '');
   assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
@@ -1282,6 +1287,88 @@ test('review and push: a conflicting branch is skipped and kept; a dirty tree bl
   assert.deepEqual(lanes(f.boardFile).Testing, ['Add feature B']);
   const report = await apiGet(f, `/projects/${p.id}/report`);
   assert.deepEqual(report[0].items.map((i: any) => i.title), ['Add feature A']);
+
+  const after = await apiGet(f, `/projects/${p.id}/changes`);
+  assert.deepEqual(after.branches[0].conflict, job.conflicts[0], 'reopening review retains the conflict and affected files');
+  f.inst.close();
+  f.db = new Db(join(f.base, 'c.db'));
+  f.inst = createApp({ db: f.db });
+  assert.deepEqual((await apiGet(f, `/projects/${p.id}/changes`)).branches[0].conflict, job.conflicts[0], 'conflicts survive a restart');
+
+  // Follow the repair steps the review presents, then retry the merge.
+  sh(f.repo, 'switch', '-q', branches[1]);
+  assert.notEqual((await git(f.repo, ['rebase', 'main'])).code, 0);
+  const blocked = await apiPost(f, `/projects/${p.id}/ship`, { branches: [branches[1]] });
+  assert.equal(blocked.status, 409);
+  assert.match((await blocked.json() as any).error, /Git rebase is in progress/);
+  assert.equal(await gitOperation(f.repo), 'rebase', 'review must leave the user\'s repair intact');
+  writeFileSync(join(f.repo, 'work.txt'), 'Add feature A\nAdd feature B\n');
+  sh(f.repo, 'add', '--', 'work.txt');
+  assert.equal((await git(f.repo, ['-c', 'core.editor=true', 'rebase', '--continue'])).code, 0);
+  sh(f.repo, 'switch', '-q', 'main');
+  assert.equal((await apiGet(f, `/projects/${p.id}/changes`)).branches[0].conflict, null, 'refresh clears a resolved conflict');
+  assert.equal((await apiPost(f, `/projects/${p.id}/ship`, { branches: [branches[1]] })).status, 200);
+  await until(() => !f.inst.shipper.running, 15000, 'repaired branch merged');
+  assert.equal(f.inst.shipper.job(p.id)?.state, 'done');
+  assert.deepEqual(f.inst.shipper.job(p.id)?.conflicts, []);
+  assert.deepEqual(lanes(f.boardFile).Done.sort(), ['Add feature A', 'Add feature B']);
+  assert.equal(sh(f.remote, 'rev-parse', 'main'), sh(f.repo, 'rev-parse', 'main'));
+});
+
+test('review and push: an entirely conflicting selection reports failure and keeps all work', async () => {
+  const f = fixture([], { remote: true });
+  const p = addProject(f);
+  sh(f.repo, 'checkout', '-qb', 'clauto/conflict');
+  writeFileSync(join(f.repo, 'README.md'), 'card changes\n');
+  sh(f.repo, 'commit', '-qam', 'Card changes');
+  const cardHead = sh(f.repo, 'rev-parse', 'HEAD');
+  sh(f.repo, 'checkout', '-q', 'main');
+  writeFileSync(join(f.repo, 'README.md'), 'base changes\n');
+  sh(f.repo, 'commit', '-qam', 'Base changes');
+  sh(f.repo, 'push', '-q', 'origin', 'main');
+  const baseHead = sh(f.repo, 'rev-parse', 'HEAD');
+  const notifications = toasts(f);
+  await f.inst.shipper.start(p, ['clauto/conflict']);
+  await until(() => !f.inst.shipper.running, 15000, 'conflict reported');
+  const job = f.inst.shipper.job(p.id)!;
+  assert.equal(job.state, 'error');
+  assert.deepEqual(job.merged, []);
+  assert.equal(job.pushed, false);
+  assert.deepEqual(job.conflicts[0].files, ['README.md']);
+  assert.ok(notifications.some((n) => n.level === 'error' && /Resolve conflicts/.test(n.body)));
+  assert.equal(sh(f.repo, 'rev-parse', 'main'), baseHead);
+  assert.equal(sh(f.repo, 'rev-parse', 'clauto/conflict'), cardHead);
+  assert.equal(sh(f.repo, 'status', '--porcelain'), '');
+  assert.equal(await gitOperation(f.repo), null);
+  // Discarding the affected branch is also a supported way out.
+  await f.inst.shipper.discard(p, 'clauto/conflict');
+  assert.deepEqual((await f.inst.shipper.changes(p)).branches, []);
+  assert.deepEqual(f.db.getMeta(`ship-conflicts:${p.id}`, {}), {});
+});
+
+test('review and push: a Git failure without unmerged files is surfaced as an error', async () => {
+  const f = fixture([]);
+  const p = addProject(f);
+  sh(f.repo, 'checkout', '-qb', 'clauto/hook');
+  writeFileSync(join(f.repo, 'README.md'), 'card changes\n');
+  sh(f.repo, 'commit', '-qam', 'Card changes');
+  sh(f.repo, 'checkout', '-q', 'main');
+  writeFileSync(join(f.repo, 'base.txt'), 'base changes\n');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'Base changes');
+  const hooks = join(f.base, 'hooks');
+  mkdirSync(hooks);
+  writeFileSync(join(hooks, 'pre-rebase'), '#!/bin/sh\necho "rebase blocked by test hook" >&2\nexit 1\n', { mode: 0o755 });
+  sh(f.repo, 'config', 'core.hooksPath', hooks);
+  const notifications = toasts(f);
+  await f.inst.shipper.start(p, ['clauto/hook']);
+  await until(() => !f.inst.shipper.running, 15000, 'Git failure reported');
+  const job = f.inst.shipper.job(p.id)!;
+  assert.equal(job.state, 'error');
+  assert.match(job.error!, /rebase blocked by test hook/);
+  assert.deepEqual(job.conflicts, [], 'Git failures must not be mislabeled as conflicts');
+  assert.ok(notifications.some((n) => n.level === 'error' && /rebase blocked by test hook/.test(n.body)));
+  assert.equal((await f.inst.shipper.changes(p)).branches[0].conflict, null);
 });
 
 test('project report: failed pushes retain summaries across restart, successful retries append once', async () => {

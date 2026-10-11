@@ -480,6 +480,8 @@ export interface BranchChange {
   /** Board lane of the card, null when the card is gone. */
   lane: string | null;
   taskState: string | null;
+  /** A failed merge that still needs to be resolved on this branch. */
+  conflict: MergeConflict | null;
   summary: string | null;
   testsPassed: boolean | null;
   commits: CommitInfo[];
@@ -512,13 +514,21 @@ export interface ChangesView {
 /** Where the cards of a discarded branch go: back to This week for another round, to the Backlog, or off the board. */
 export type CardFate = 'requeue' | 'backlog' | 'delete';
 
+export interface MergeConflict {
+  branch: string;
+  title: string;
+  base: string;
+  reason: string;
+  files: string[];
+}
+
 export interface ShipJob {
   projectId: number;
   state: 'running' | 'done' | 'error';
   step: string;
   startedAt: number;
   merged: string[];
-  conflicts: { branch: string; reason: string }[];
+  conflicts: MergeConflict[];
   pushed: boolean;
   error: string | null;
 }

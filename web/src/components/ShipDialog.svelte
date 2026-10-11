@@ -19,6 +19,7 @@
   import TryButton from './TryButton.svelte';
   import { reviewSummary } from '../../../shared/review.ts';
   import ReviewSummary from './projects/ReviewSummary.svelte';
+  import MergeConflictHelp from './MergeConflictHelp.svelte';
 
   // Review & push: pick the finished cards, merge them into the base branch and push. Frozen props.
   let { project, onclose }: { project: Project; onclose: () => void } = $props();
@@ -28,7 +29,6 @@
   let loadError = $state<string | null>(null);
   let retrying = $state(false);
   let selected = $state<Set<string>>(new Set());
-  let startedAt = $state<number | null>(null);
   let sending = $state(false);
   let copied = $state<string | null>(null);
   // Throwing work away instead of merging it: a whole branch (with what happens to its cards), or one commit on it.
@@ -50,7 +50,6 @@
     try {
       view = await api.get<ChangesView>(`/projects/${project.id}/changes`);
       selected = new Set(view.branches.filter((b) => b.ready).map((b) => b.branch));
-      if (view.job?.state === 'running') startedAt = view.job.startedAt;
       if (view.refine?.state === 'running') refining = view.refine.branch;
       loadError = null;
     } catch (e) {
@@ -63,8 +62,14 @@
     retrying = false;
   }
 
-  // The job this dialog started (or found running), kept live by the event stream.
-  const job = $derived<ShipJob | null>(startedAt !== null && app.ship[project.id]?.startedAt === startedAt ? app.ship[project.id] : null);
+  // Keep finished results visible on reopen. A GET may also recover an event missed while disconnected.
+  const job = $derived.by<ShipJob | null>(() => {
+    const live = app.ship[project.id];
+    const loaded = view?.job;
+    if (loaded && (!live || loaded.startedAt > live.startedAt || (loaded.startedAt === live.startedAt && live.state === 'running' && loaded.state !== 'running'))) return loaded;
+    return live ?? loaded ?? null;
+  });
+  const conflicts = $derived(view?.branches.filter((b) => b.conflict) ?? []);
   const running = $derived(sending || job?.state === 'running');
   // The latest follow-up in this project: live from the event stream, else as the view last saw it.
   const refineJob = $derived<RefineJob | null>(app.refine[project.id] ?? view?.refine ?? null);
@@ -138,8 +143,8 @@
     sending = true;
     try {
       const j = await api.post<ShipJob>(`/projects/${project.id}/ship`, { branches });
-      app.ship[project.id] = j;
-      startedAt = j.startedAt;
+      const current = app.ship[project.id];
+      if (!current || current.startedAt < j.startedAt || (current.startedAt === j.startedAt && current.state === 'running')) app.ship[project.id] = j;
     } catch (e) {
       toast('error', branches.length ? 'Could not merge and push' : 'Could not push', (e as Error).message);
       load();
@@ -292,6 +297,10 @@
       <div class="callout warn"><Icon name="alert" size={16} /><span>{view.blocker}</span></div>
     {/if}
 
+    {#if conflicts.length}
+      <div class="callout warn" role="alert"><Icon name="alert" size={16} /><span><strong>Merge conflicts need attention.</strong> {plural(conflicts.length, 'branch')} could not be merged. Choose <strong>Resolve conflicts</strong> on the affected cards below, then refresh and retry.</span></div>
+    {/if}
+
     {#if job}
       <div class="well job" class:ok={job.state === 'done'} class:bad={job.state === 'error'} aria-live="polite">
         {#if job.state === 'running'}
@@ -301,15 +310,16 @@
             {#if job.state === 'done'}<span class="ji good"><Icon name="circle-check" size={18} /></span>
             {:else}<span class="ji bad"><Icon name="circle-x" size={18} /></span>{/if}
             <span>
-              {#if job.merged.length}{plural(job.merged.length, 'card')} merged into <code>{base}</code>{job.pushed ? ' and pushed' : ''}.
+              {#if job.conflicts.length}Merge conflicts need attention.
+              {:else if job.merged.length}{plural(job.merged.length, 'card')} merged into <code>{base}</code>{job.pushed ? ' and pushed' : ''}.
               {:else if job.pushed}Pushed <code>{base}</code>.
               {:else}Nothing was merged.{/if}
             </span>
           </div>
           {#if job.error}<p class="jsub err">{job.error}</p>{/if}
-          {#each job.conflicts as c (c.branch)}
-            <p class="jsub"><code>{c.branch}</code> was skipped: {c.reason}. Its card stays where it is.</p>
-          {/each}
+          {#if job.conflicts.length}
+            <p class="jsub">{plural(job.conflicts.length, 'branch')} could not be merged in this attempt. {#if job.merged.length}{plural(job.merged.length, 'card')} merged into <code>{base}</code>{job.pushed ? ' and pushed' : ''}.{:else}No cards were merged.{/if}</p>
+          {/if}
         {/if}
       </div>
     {/if}
@@ -380,6 +390,7 @@
                   <span class="bmeta">
                     <LaneChip lane={b.lane} />
                     <code class="tag bname" title="Branch">{b.branch}</code>
+                    {#if b.conflict}<span class="tag tag-critical"><Icon name="alert" size={12} />merge conflict</span>{/if}
                     {#if b.testsPassed === true}<span class="tag tag-good"><Icon name="check" size={12} />tests pass</span>
                     {:else if b.testsPassed === false}<span class="tag tag-critical"><Icon name="alert" size={12} />tests failed</span>{/if}
                   </span>
@@ -405,6 +416,9 @@
                 title="Discard this work"><Icon name="trash" size={15} /></button
               >
             </div>
+            {#if b.conflict}
+              <MergeConflictHelp conflict={b.conflict} refreshing={retrying || running || editing || refineRunning} onrefresh={retry} />
+            {/if}
             {#if asking && discarding}
               <div class="discard" role="group" aria-label="Discard {b.title}">
                 <p>
