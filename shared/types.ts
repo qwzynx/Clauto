@@ -539,6 +539,10 @@ export interface ChangesView {
   branches: BranchChange[];
   /** Why merging and pushing isn't possible right now, if it isn't. */
   blocker: string | null;
+  /** Why a follow-up prompt can't be sent right now, if it can't. */
+  refineBlocker: string | null;
+  /** What a follow-up sent now waits for before it runs (autopilot's card in this project, or a prompt), if anything. */
+  refineWait: string | null;
   job: ShipJob | null;
   /** The latest follow-up prompt on a card branch in this project (see RefineJob). */
   refine: RefineJob | null;
@@ -571,12 +575,14 @@ export interface ShipJob {
 /**
  * A follow-up prompt from Review & push, run on a finished card's branch: the AI continues the card's
  * own session, the result is committed on the branch and the tests run again. The card stays in review.
+ * Sent while autopilot or a prompt has the project's checkout, it is queued and starts once that is done.
  */
 export interface RefineJob {
   projectId: number;
   branch: string;
+  /** 0 while queued. */
   runId: number;
-  state: 'running' | 'done' | 'error';
+  state: 'queued' | 'running' | 'done' | 'error';
   step: string;
   startedAt: number;
   /** What the AI said it changed. */

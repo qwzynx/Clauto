@@ -398,8 +398,17 @@ export class Autopilot {
     // continues once that provider has room again, and meanwhile other cards may run on another provider.
     let earliest = Date.now() + IDLE_POLL_MS;
     const reasons: string[] = [];
+    // A task in a project held for review (a merge, or a follow-up that may take a while) waits for it alone;
+    // release() wakes autopilot when the review is done.
+    const heldBack = (task: TaskRow) => {
+      reasons.push(`"${task.title}" waits for review work in its project to finish`);
+      earliest = Math.min(earliest, Date.now() + 5000);
+    };
     for (const pending of this.tasks.waiting()) {
-      if (this.held.has(pending.project_id)) return this.sleepUntil(Date.now() + 5000, 'waiting for a merge to finish');
+      if (this.held.has(pending.project_id)) {
+        heldBack(pending);
+        continue;
+      }
       const provider = taskProvider(pending);
       let gate = this.gate(0, provider);
       if (!gate) {
@@ -425,7 +434,10 @@ export class Autopilot {
       // The user's own edits in the checkout must never be swept into the card's commit.
       const clash = await this.tasks.resumeBlocker(pending);
       if (!this.status.enabled) return this.rest();
-      if (this.held.has(pending.project_id)) return this.sleepUntil(Date.now() + 5000, 'waiting for a merge to finish');
+      if (this.held.has(pending.project_id)) {
+        heldBack(pending);
+        continue;
+      }
       const key = `resume:${pending.id}`;
       if (clash) {
         if (!this.warned.has(key)) {

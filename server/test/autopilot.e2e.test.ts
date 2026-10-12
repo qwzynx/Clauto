@@ -2509,6 +2509,64 @@ test('review: a follow-up starts a new session from the card when the old one is
   assert.equal((await apiGet(f, `/projects/${p.id}/changes`)).branches[0].testsPassed, false);
 });
 
+test('review: a follow-up sent while autopilot works in the project waits for its card, then runs before the next one', async () => {
+  const f = fixture(['Polish the list', '[slow] Second', 'Third']);
+  start(f);
+  await until(() => f.inst.autopilot.working && f.inst.autopilot.status.current?.title === '[slow] Second', 15000, 'working on the slow card');
+  const p = f.db.listProjects()[0];
+  const view = await apiGet(f, `/projects/${p.id}/changes`);
+  const b = view.branches.find((x: any) => x.title === 'Polish the list');
+  assert.match(view.blocker, /Autopilot is working/);
+  assert.equal(view.refineBlocker, null);
+  assert.match(view.refineWait, /autopilot to finish "\[slow\] Second"/);
+
+  // Queued, then called off: nothing runs.
+  const queued = await apiPost(f, `/projects/${p.id}/refine`, { branch: b.branch, prompt: 'Never mind' });
+  assert.equal(queued.status, 200);
+  assert.equal(((await queued.json()) as any).state, 'queued');
+  assert.equal((await apiPost(f, `/projects/${p.id}/discard`, { branch: b.branch })).status, 409);
+  assert.equal((await apiPost(f, `/projects/${p.id}/refine`, { branch: b.branch, prompt: 'Twice' })).status, 409);
+  assert.equal(((await (await apiPost(f, `/projects/${p.id}/refine/stop`, {})).json()) as any).ok, true);
+  assert.deepEqual([f.inst.shipper.refineJob(p.id)!.state, f.inst.shipper.refineJob(p.id)!.error], ['error', 'Cancelled before it started.']);
+
+  assert.equal((await apiPost(f, `/projects/${p.id}/refine`, { branch: b.branch, prompt: 'Sort it by date too' })).status, 200);
+  await until(() => !['queued', 'running'].includes(f.inst.shipper.refineJob(p.id)!.state), 20000, 'follow-up finished');
+  assert.equal(f.inst.shipper.refineJob(p.id)!.state, 'done');
+  await until(() => lanes(f.boardFile).Testing.length === 3, 20000, 'all cards in Testing');
+  stop(f);
+  const prompts = fakeCalls(f.log).map((c) => c.prompt);
+  const at = (re: RegExp) => prompts.findIndex((x) => re.test(x));
+  assert.ok(!prompts.some((x) => /Never mind/.test(x)), 'the cancelled follow-up never ran');
+  assert.ok(at(/^\[slow\] Second$/) < at(/Sort it by date too/), 'after the card autopilot was working on');
+  assert.ok(at(/Sort it by date too/) < at(/^Third$/), 'before autopilot takes the next card');
+  assert.equal(sh(f.repo, 'rev-list', '--count', `main..${b.branch}`), '2');
+});
+
+test('review: a task set aside at its usage limit does not hold up a follow-up in its project', async () => {
+  const f = fixture(['Polish the list', '[ratelimit] Big job']);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1 && f.inst.autopilot.status.mode === 'waiting' && !f.inst.autopilot.working, 15000, 'big job set aside');
+  assert.equal(f.inst.autopilot.tasks.waiting().length, 1);
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  const p = f.db.listProjects()[0];
+  const view = await apiGet(f, `/projects/${p.id}/changes`);
+  const b = view.branches.find((x: any) => x.title === 'Polish the list');
+  assert.deepEqual([view.refineBlocker, view.refineWait], [null, null]);
+  // The set-aside card's own branch can't be refined while autopilot still owes it work.
+  const aside = view.branches.find((x: any) => x.title === '[ratelimit] Big job');
+  if (aside) assert.equal((await apiPost(f, `/projects/${p.id}/refine`, { branch: aside.branch, prompt: 'x' })).status, 409);
+
+  const res = await apiPost(f, `/projects/${p.id}/refine`, { branch: b.branch, prompt: 'Sort it by date too' });
+  assert.equal(res.status, 200);
+  assert.equal(((await res.json()) as any).state, 'running');
+  await until(() => f.inst.shipper.refineJob(p.id)!.state !== 'running', 15000, 'follow-up finished');
+  assert.equal(f.inst.shipper.refineJob(p.id)!.state, 'done');
+  stop(f);
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.deepEqual(lanes(f.boardFile).Doing, ['[ratelimit] Big job']);
+  assert.equal(f.inst.autopilot.tasks.waiting().length, 1, 'the set-aside task still waits for its limit');
+});
+
 for (const provider of ['claude', 'codex'] as const) {
   test(`review: ${provider} follow-ups use the selected model and effort in the card's session`, async () => {
     const f = fixture(['Adjust the card']);

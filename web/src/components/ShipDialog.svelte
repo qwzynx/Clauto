@@ -72,7 +72,7 @@
         if (b.refineChoice && !refineChoices[b.branch]) refineChoices[b.branch] = { model: b.refineChoice.model, effort: b.refineChoice.effort };
       }
       selected = new Set(view.branches.filter((b) => b.ready).map((b) => b.branch));
-      if (view.refine?.state === 'running') refining = view.refine.branch;
+      if (view.refine?.state === 'running' || view.refine?.state === 'queued') refining = view.refine.branch;
       loadError = null;
     } catch (e) {
       loadError = (e as Error).message;
@@ -95,16 +95,19 @@
   const running = $derived(sending || job?.state === 'running');
   // The latest follow-up in this project: live from the event stream, else as the view last saw it.
   const refineJob = $derived<RefineJob | null>(app.refine[project.id] ?? view?.refine ?? null);
-  const refineRunning = $derived(refineJob?.state === 'running');
+  // Waiting for its turn or running: nothing else may change the repo meanwhile.
+  const refineRunning = $derived(refineJob?.state === 'running' || refineJob?.state === 'queued');
   // Discarding and dropping change the repo too, so only while nothing else does.
   const canEdit = $derived(!!view && !view.blocker && !running && !editing && !refineRunning);
+  // A follow-up only waits its turn behind autopilot's card or a prompt, so it can be sent while they work.
+  const canRefine = $derived(!!view && !view.refineBlocker && !running && !editing && !refineRunning);
 
   // A follow-up that ended changed the branch: show its new commits and test result.
   let refreshedFor = 0;
   $effect(() => {
-    if (refineJob && refineJob.state !== 'running' && refreshedFor !== refineJob.runId) {
-      const first = refreshedFor === 0 && view?.refine?.runId === refineJob.runId && view.refine.state !== 'running';
-      refreshedFor = refineJob.runId;
+    if (refineJob && refineJob.state !== 'running' && refineJob.state !== 'queued' && refreshedFor !== refineJob.startedAt) {
+      const first = refreshedFor === 0 && view?.refine?.startedAt === refineJob.startedAt && view.refine.state === refineJob.state;
+      refreshedFor = refineJob.startedAt;
       if (!first) load();
     }
   });
@@ -124,7 +127,7 @@
   }
 
   async function stopRefine() {
-    if (refineJob) await api.post(`/runs/${refineJob.runId}/stop`).catch(() => {});
+    if (refineJob) await api.post(`/projects/${project.id}/refine/stop`).catch(() => {});
   }
 
   let reloadedFor = 0;
@@ -465,7 +468,10 @@
               <div class="refine" role="group" aria-label="Refine {b.title}">
                 {#if mine}
                   <div class="rstat" aria-live="polite">
-                    {#if mine.state === 'running'}
+                    {#if mine.state === 'queued'}
+                      <span class="ji"><Icon name="clock" size={16} /></span><span>Queued: {mine.step}, then it runs.</span>
+                      <button type="button" class="btn btn-ghost btn-xs" onclick={stopRefine}><Icon name="close" size={12} />Cancel</button>
+                    {:else if mine.state === 'running'}
                       <Spinner size={14} label="Working" /><span>{mine.step}…</span>
                       <button type="button" class="btn btn-ghost btn-xs" onclick={stopRefine}><Icon name="stop" size={12} />Stop</button>
                     {:else if mine.state === 'done'}
@@ -474,12 +480,12 @@
                     {:else}
                       <span class="ji bad"><Icon name="circle-x" size={16} /></span><span>{mine.error}</span>
                     {/if}
-                    <a class="btn btn-ghost btn-xs rlink" href="#/runs/{mine.runId}">Details</a>
+                    {#if mine.runId}<a class="btn btn-ghost btn-xs rlink" href="#/runs/{mine.runId}">Details</a>{/if}
                   </div>
                 {:else}
                   <p class="rhint">Say what to change. The result is committed on <code>{b.branch}</code> and tested again.</p>
                 {/if}
-                {#if !mine || mine.state !== 'running'}
+                {#if !mine || (mine.state !== 'running' && mine.state !== 'queued')}
                   {#if b.refineChoice && refineChoices[b.branch]}
                     <RungPicker
                       bind:rung={refineChoices[b.branch]}
@@ -503,10 +509,11 @@
                     onkeydown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); refine(b); } }}
                   ></textarea>
                   <div class="drow">
-                    {#if view.blocker && !refineRunning}<span class="rwarn">{view.blocker}</span>{/if}
+                    {#if view.refineBlocker && !refineRunning}<span class="rwarn">{view.refineBlocker}</span>
+                    {:else if view.refineWait && !refineRunning}<span class="rwait">Waits for {view.refineWait}, then runs.</span>{/if}
                     <span class="dbtns">
                       <button type="button" class="btn btn-ghost btn-sm" onclick={() => (refining = null)} disabled={refineSending}>Close</button>
-                      <button type="button" class="btn btn-primary btn-sm" onclick={() => refine(b)} disabled={!followUp.trim() || !canEdit || refineSending} aria-busy={refineSending || undefined}>
+                      <button type="button" class="btn btn-primary btn-sm" onclick={() => refine(b)} disabled={!followUp.trim() || !canRefine || refineSending} aria-busy={refineSending || undefined}>
                         {#if refineSending}<Spinner size={14} />{:else}<Icon name="send" size={14} />{/if}{mine ? 'Prompt again' : 'Send follow-up'}
                       </button>
                     </span>
@@ -720,7 +727,8 @@
   .refine textarea {
     min-height: 72px;
   }
-  .rhint {
+  .rhint,
+  .rwait {
     color: var(--ink-2);
     overflow-wrap: anywhere;
   }

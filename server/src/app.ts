@@ -551,7 +551,7 @@ export function createApp(
     if (project && shipper.job(project.id)?.state === 'running') {
       return c.json({ error: `${project.name} is being merged and pushed right now. Try again in a moment.` }, 409);
     }
-    if (project && shipper.refineJob(project.id)?.state === 'running') {
+    if (project && ['queued', 'running'].includes(shipper.refineJob(project.id)?.state ?? '')) {
       return c.json({ error: `A follow-up prompt is running on a card in ${project.name}. Wait for it, or follow up there.` }, 409);
     }
     const resume = b.resumeRunId
@@ -798,6 +798,8 @@ export function createApp(
       return c.json({ error: (e as Error).message }, 409);
     }
   });
+  // Calls off a queued follow-up, or stops a running one.
+  app.post('/api/projects/:id/refine/stop', (c) => c.json({ ok: shipper.stopRefine(Number(c.req.param('id'))) }));
   app.post('/api/projects/:id/drop-commit', async (c) => {
     const p = db.getProject(Number(c.req.param('id')));
     if (!p) return c.json({ error: 'not found' }, 404);

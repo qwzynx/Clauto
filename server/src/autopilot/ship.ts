@@ -4,7 +4,7 @@ import { providerEfforts, type BranchChange, type CardFate, type ChangesView, ty
 import type { Autopilot } from './loop.ts';
 import type { Ctx, TaskRow } from './task.ts';
 import type { ExecuteResult } from '../runner.ts';
-import { allowedToolsFor, completionProblem, GIT_WRITE_TOOLS, parsePlan, RESULT_SCHEMA, runTests, SESSION_GONE, stamp, taskInstructions, taskPrompt, tryJson } from './task.ts';
+import { ACTIVE_STATES, allowedToolsFor, completionProblem, GIT_WRITE_TOOLS, parsePlan, RESULT_SCHEMA, runTests, SESSION_GONE, stamp, taskInstructions, taskPrompt, tryJson } from './task.ts';
 import { isDir } from '../paths.ts';
 import { presetOf } from '../usage/presets.ts';
 import { added, providerSettings } from '../providers.ts';
@@ -15,6 +15,12 @@ import { baseOnly, CONFLICT_SCHEMA, conflictInstructions, conflictPrompt, confli
 
 /** A branch whose commits keep conflicting one after another this many times is left to the user. */
 const MAX_CONFLICT_STOPS = 20;
+/** How often a queued follow-up looks whether the project's checkout is free yet. */
+const QUEUE_POLL_MS = 1000;
+const AUTOPILOT_BUSY = 'Autopilot is working in this project. Pause it or wait for the card to finish.';
+
+/** A follow-up that is waiting to run or running: nothing else may change the project's repo meanwhile. */
+const live = (j: RefineJob | null): j is RefineJob => j?.state === 'queued' || j?.state === 'running';
 
 /**
  * The review-and-push flow for a project, which works like a pull request: list the
@@ -28,9 +34,11 @@ export class Shipper {
   private editing = new Set<number>();
   /** The latest follow-up prompt per project (see refine). */
   private refines = new Map<number, RefineJob>();
+  /** Ends the wait of a queued follow-up before its next look at the checkout (see startWhenFree). */
+  private wakeQueued = new Map<number, () => void>();
 
   private hold(projectId: number) {
-    if (this.refineJob(projectId)?.state === 'running') throw new Error('A follow-up prompt is running on a card. Wait for it or stop it first.');
+    if (live(this.refineJob(projectId))) throw new Error('A follow-up prompt is running on a card. Wait for it or stop it first.');
     if (this.editing.has(projectId) || this.job(projectId)?.state === 'running') throw new Error('A review operation is already running.');
     this.editing.add(projectId);
     this.autopilot.hold(projectId);
@@ -48,7 +56,7 @@ export class Shipper {
 
   /** A merge and push, or a follow-up prompt, is in progress in some project. */
   get running(): boolean {
-    return this.editing.size > 0 || [...this.jobs.values(), ...this.refines.values()].some((j) => j.state === 'running');
+    return this.editing.size > 0 || [...this.jobs.values()].some((j) => j.state === 'running') || [...this.refines.values()].some(live);
   }
 
   job(projectId: number): ShipJob | null {
@@ -87,10 +95,11 @@ export class Shipper {
     }
   }
 
-  async changes(p: Project): Promise<ChangesView> {
+  /** `own`: the follow-up asking, which doesn't stand in its own way. */
+  async changes(p: Project, own?: RefineJob): Promise<ChangesView> {
     const job = this.job(p.id);
     const refine = this.refineJob(p.id);
-    const empty = (blocker: string): ChangesView => ({ base: p.pushBranch || p.baseBranch, startsFrom: null, remote: null, unpushed: [], branches: [], blocker, job, refine });
+    const empty = (blocker: string): ChangesView => ({ base: p.pushBranch || p.baseBranch, startsFrom: null, remote: null, unpushed: [], branches: [], blocker, refineBlocker: blocker, refineWait: null, job, refine });
     if (!isDir(p.dir)) return empty('Project folder does not exist.');
     if (!(await g.isRepo(p.dir))) return empty('Project folder is not a git repository.');
 
@@ -128,7 +137,7 @@ export class Shipper {
       });
     }
     branches.sort((a, b) => a.order - b.order);
-    return { base, startsFrom, remote, unpushed, branches: branches.map(({ order: _o, ...b }) => b), blocker: await this.blocker(p), job, refine };
+    return { base, startsFrom, remote, unpushed, branches: branches.map(({ order: _o, ...b }) => b), ...(await this.blockers(p, own)), job, refine };
   }
 
   /** The same comparison target for both the review list and its badge. */
@@ -165,14 +174,35 @@ export class Shipper {
     return g.resolveBase(p.dir, p.baseBranch);
   }
 
-  /** Why the project can't be merged right now, or null. */
-  private async blocker(p: Project): Promise<string | null> {
-    if (this.job(p.id)?.state === 'running') return 'A merge is already running.';
+  /**
+   * Why the project can't be merged right now (`blocker`), why no follow-up can be sent (`refineBlocker`), and
+   * what a follow-up sent now would wait for (`refineWait`). Autopilot's card or a prompt only make a follow-up
+   * wait its turn, and a task set aside at its provider's limit (its edits parked on its own branch) doesn't hold
+   * one up at all: refining a finished card never has to wait for autopilot to run out of work or usage.
+   */
+  private async blockers(p: Project, own?: RefineJob): Promise<Pick<ChangesView, 'blocker' | 'refineBlocker' | 'refineWait'>> {
     const refine = this.refineJob(p.id);
-    if (refine?.state === 'running') return `A follow-up prompt is running on ${refine.branch}.`;
-    if (this.autopilot.busyIn(p.id)) return 'Autopilot is working in this project. Pause it or wait for the card to finish.';
-    const prompt = this.c.db.sql.prepare("SELECT 1 FROM runs WHERE kind = 'prompt' AND project_id = ? AND status = 'running'").get(p.id);
-    if (prompt && this.c.runner.activeCount > 0) return 'A prompt is running in this project.';
+    const busy = this.job(p.id)?.state === 'running'
+      ? 'A merge is already running.'
+      : live(refine) && refine !== own ?`A follow-up prompt is ${refine.state === 'queued' ? 'waiting to run' : 'running'} on ${refine.branch}.` : null;
+    if (busy) return { blocker: busy, refineBlocker: busy, refineWait: null };
+    const user = this.checkoutUser(p.id);
+    if (user) return { blocker: user.blocker, refineBlocker: null, refineWait: user.wait };
+    const repo = await this.repoBlocker(p);
+    return { blocker: this.autopilot.busyIn(p.id) ? AUTOPILOT_BUSY : repo, refineBlocker: repo, refineWait: null };
+  }
+
+  /** Who is working in the project's checkout right now: autopilot on a card, or a prompt. Null when no one is. */
+  private checkoutUser(projectId: number): { blocker: string; wait: string } | null {
+    const current = this.autopilot.status.current;
+    if (this.autopilot.working && current?.projectId === projectId) return { blocker: AUTOPILOT_BUSY, wait: `autopilot to finish "${current.title}"` };
+    const prompt = this.c.db.sql.prepare("SELECT 1 FROM runs WHERE kind = 'prompt' AND project_id = ? AND status = 'running'").get(projectId);
+    if (prompt && this.c.runner.activeCount > 0) return { blocker: 'A prompt is running in this project.', wait: 'the prompt running in this project' };
+    return null;
+  }
+
+  /** Why the repo itself can't be changed right now: a Git operation in progress or the user's own uncommitted changes. */
+  private async repoBlocker(p: Project): Promise<string | null> {
     const operation = await g.gitOperation(p.dir);
     if (operation) return `A Git ${operation} is in progress. Finish or abort it in the repo, then refresh this review.`;
     const file = this.boardFile(p);
@@ -252,51 +282,129 @@ export class Shipper {
   async refine(p: Project, branch: string, prompt: string, manual: ManualOverride = {}): Promise<RefineJob> {
     const ask = prompt.trim();
     if (!ask) throw new Error('Say what to change.');
+    // Held from here on, also while queued: autopilot starts no other card in the project, so the follow-up is next.
     this.hold(p.id);
     try {
       const view = await this.changes(p);
-      if (view.blocker) throw new Error(view.blocker);
-      const b = view.branches.find((x) => x.branch === branch);
-      if (!b) throw new Error(`The branch ${branch} is no longer waiting for review.`);
-      const task = this.tasksByBranch(p.id).get(branch)?.at(-1);
-      if (!task?.model) throw new Error('No card is on this branch to continue.');
-      if (!added(this.c.settings(), task.provider)) throw new Error(`The card ran on ${task.provider}, which is no longer added. Add it again, or discard the work instead.`);
-      const effort = manual.effort ?? (task.effort as Choice['effort']) ?? 'medium';
-      if (!providerEfforts(task.provider).includes(effort)) throw new Error(`Effort ${effort} is not supported by ${task.provider}.`);
-      const file = this.boardFile(p);
-      const original = await g.currentBranch(p.dir);
-      await g.checkout(p.dir, branch);
-      const choice: Choice = {
-        provider: task.provider,
-        model: manual.model ?? task.model,
-        effort,
-        appendNote: '',
-        complexity: task.size ?? 0.5,
-        preset: presetOf(p.dial),
-      };
-      const card = file ? this.cardText(file, task) : task.title;
-      const followUp = (fresh: boolean) =>
-        [
-          fresh ? `Earlier you worked on this card, and that work is committed on the branch you are on (see \`git log ${task.base ?? 'HEAD'}..HEAD\`).\n\nCard:\n${card}` : '',
-          `The user reviewed your work on this card and asks for more changes:\n\n${ask}`,
-          "Make these changes on top of what is already on the branch, and keep everything else the card asked for working. Then return status \"done\" with a one-sentence summary of what you changed this time, and propose commits for this round's changes only.",
-        ].filter(Boolean).join('\n\n');
-      const run = (fresh: boolean) =>
-        this.c.runner.start({
-          kind: 'task', projectId: p.id, taskId: task.id, choice, prompt: followUp(fresh), append: taskInstructions(p, choice), cwd: p.dir,
-          allowedTools: allowedToolsFor(p), disallowedTools: GIT_WRITE_TOOLS, autoPermissions: p.autoPermissions, jsonSchema: RESULT_SCHEMA,
-          resumeId: fresh ? null : task.session_id, estimate: null, features: null,
-        });
-      const first = run(!task.session_id);
-      const job: RefineJob = { projectId: p.id, branch, runId: first.runId, state: 'running', step: 'AI is working', startedAt: Date.now(), summary: null, testsPassed: null, commits: 0, error: null };
+      if (view.refineBlocker) throw new Error(view.refineBlocker);
+      // A mistake in the request is told now, not once the wait is over.
+      this.followUpOn(p, view, branch, manual);
+      const job: RefineJob = { projectId: p.id, branch, runId: 0, state: 'queued', step: '', startedAt: Date.now(), summary: null, testsPassed: null, commits: 0, error: null };
+      const started = view.refineWait ? null : await this.launch(p, branch, ask, manual, job);
+      if (started) {
+        void started.finished.finally(() => this.release(p.id));
+        return { ...job };
+      }
+      job.step = `waiting for ${view.refineWait ?? 'the project to be free'}`;
       this.refines.set(p.id, job);
       this.emit(job);
-      void this.finishRefine(p, file, task, original, job, first.done, () => run(true)).finally(() => this.release(p.id));
-      return job;
+      void this.startWhenFree(p, branch, ask, manual, job).finally(() => this.release(p.id));
+      return { ...job };
     } catch (e) {
       this.release(p.id);
       throw e;
     }
+  }
+
+  /** Stop a follow-up: a queued one is called off, a running one's run is stopped (what it changed is kept as work in progress). */
+  stopRefine(projectId: number): boolean {
+    const job = this.refineJob(projectId);
+    if (job?.state === 'queued') {
+      Object.assign(job, { state: 'error', step: 'finished', error: 'Cancelled before it started.' });
+      this.emit(job);
+      this.wakeQueued.get(projectId)?.();
+      return true;
+    }
+    return job?.state === 'running' ? this.c.runner.stop(job.runId) : false;
+  }
+
+  /** The card a follow-up on `branch` continues and what it runs on, or why there is none. */
+  private followUpOn(p: Project, view: ChangesView, branch: string, manual: ManualOverride): { task: TaskRow; choice: Choice } {
+    const b = view.branches.find((x) => x.branch === branch);
+    if (!b) throw new Error(`The branch ${branch} is no longer waiting for review.`);
+    const on = this.tasksByBranch(p.id).get(branch) ?? [];
+    if (on.some((t) => ACTIVE_STATES.includes(t.state))) throw new Error('Autopilot has not finished this card yet. Refine it once its work is done.');
+    const task = on.at(-1);
+    if (!task?.model) throw new Error('No card is on this branch to continue.');
+    if (!added(this.c.settings(), task.provider)) throw new Error(`The card ran on ${task.provider}, which is no longer added. Add it again, or discard the work instead.`);
+    const effort = manual.effort ?? (task.effort as Choice['effort']) ?? 'medium';
+    if (!providerEfforts(task.provider).includes(effort)) throw new Error(`Effort ${effort} is not supported by ${task.provider}.`);
+    const choice: Choice = {
+      provider: task.provider,
+      model: manual.model ?? task.model,
+      effort,
+      appendNote: '',
+      complexity: task.size ?? 0.5,
+      preset: presetOf(p.dial),
+    };
+    return { task, choice };
+  }
+
+  /** A queued follow-up starts once autopilot's card (or the prompt) in the project is done, unless it was called off first. */
+  private async startWhenFree(p: Project, branch: string, ask: string, manual: ManualOverride, job: RefineJob): Promise<void> {
+    try {
+      while (job.state === 'queued') {
+        const user = this.checkoutUser(p.id);
+        if (!user) {
+          // The project as it is now: its settings may have changed while the follow-up waited.
+          const now = this.c.db.getProject(p.id);
+          if (!now) throw new Error('The project was removed.');
+          const started = await this.launch(now, branch, ask, manual, job);
+          if (started) return await started.finished;
+        } else if (job.step !== `waiting for ${user.wait}`) {
+          job.step = `waiting for ${user.wait}`;
+          this.emit(job);
+        }
+        // Calling it off ends the wait at once, so the project is free again right away.
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, QUEUE_POLL_MS);
+          this.wakeQueued.set(p.id, () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+        this.wakeQueued.delete(p.id);
+      }
+    } catch (e) {
+      if (job.state !== 'queued') return;
+      Object.assign(job, { state: 'error', step: 'finished', error: (e as Error).message });
+      this.emit(job);
+      this.c.notifier.send('errors', `Follow-up on ${branch} didn't start`, `${p.name} · ${job.error}`);
+    }
+  }
+
+  /**
+   * Check the branch out and start the follow-up run in the project folder. Resolves once it has started, with the
+   * promise of it finishing; null when the checkout is taken again, so the follow-up has to wait.
+   */
+  private async launch(p: Project, branch: string, ask: string, manual: ManualOverride, job: RefineJob): Promise<{ finished: Promise<void> } | null> {
+    const view = await this.changes(p, job);
+    if (view.refineWait) return null;
+    if (view.refineBlocker) throw new Error(view.refineBlocker);
+    const { task, choice } = this.followUpOn(p, view, branch, manual);
+    // Called off while the repo was being looked at.
+    if (job.state !== 'queued') return { finished: Promise.resolve() };
+    const file = this.boardFile(p);
+    const original = await g.currentBranch(p.dir);
+    await g.checkout(p.dir, branch);
+    const card = file ? this.cardText(file, task) : task.title;
+    const followUp = (fresh: boolean) =>
+      [
+        fresh ? `Earlier you worked on this card, and that work is committed on the branch you are on (see \`git log ${task.base ?? 'HEAD'}..HEAD\`).\n\nCard:\n${card}` : '',
+        `The user reviewed your work on this card and asks for more changes:\n\n${ask}`,
+        "Make these changes on top of what is already on the branch, and keep everything else the card asked for working. Then return status \"done\" with a one-sentence summary of what you changed this time, and propose commits for this round's changes only.",
+      ].filter(Boolean).join('\n\n');
+    const run = (fresh: boolean) =>
+      this.c.runner.start({
+        kind: 'task', projectId: p.id, taskId: task.id, choice, prompt: followUp(fresh), append: taskInstructions(p, choice), cwd: p.dir,
+        allowedTools: allowedToolsFor(p), disallowedTools: GIT_WRITE_TOOLS, autoPermissions: p.autoPermissions, jsonSchema: RESULT_SCHEMA,
+        resumeId: fresh ? null : task.session_id, estimate: null, features: null,
+      });
+    const first = run(!task.session_id);
+    Object.assign(job, { runId: first.runId, state: 'running', step: 'AI is working', startedAt: Date.now() });
+    this.refines.set(p.id, job);
+    this.emit(job);
+    return { finished: this.finishRefine(p, file, task, original, job, first.done, () => run(true)) };
   }
 
   /** The card as the AI was first given it, read from the board again; its title when the board can't be read. */
