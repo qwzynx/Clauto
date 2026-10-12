@@ -2,6 +2,7 @@ import type { UpdateStatus } from '../../../shared/types.ts';
 import { api } from './api.ts';
 import { app, toast } from './store.svelte.ts';
 import { UpdateReload } from './update-reload.ts';
+import { reloadFresh } from './reload.ts';
 
 export const updateRequest = $state({ pending: false });
 const reloadedKey = 'clauto.update-reloaded';
@@ -51,7 +52,7 @@ const updateReload = new UpdateReload(() => {
   // Navigation is network-first. Refresh the worker too, but do not let a stuck worker check hold up the new UI.
   if ('serviceWorker' in navigator) void navigator.serviceWorker.getRegistration().then((r) => r?.update()).catch(() => {});
   try { sessionStorage.setItem(reloadedKey, String(Date.now())); } catch { /* optional completion message */ }
-  location.reload();
+  reloadFresh();
 });
 
 export const observeUpdate = (status: UpdateStatus) => updateReload.observe(status);

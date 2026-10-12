@@ -30,6 +30,7 @@
   import { app, providers } from '../lib/store.svelte.ts';
   import { setDesktopWidget } from '../lib/actions.ts';
   import { api } from '../lib/api.ts';
+  import { reloadFresh } from '../lib/reload.ts';
   import { countdownShort, pct } from '../lib/format.ts';
   import { dur } from '../lib/motion.svelte.ts';
   import { averageGauges, gauges, type GaugeView } from '../shell/status.svelte.ts';
@@ -141,7 +142,7 @@
     const id = app.state?.update.instanceId;
     if (!id) return;
     if (instance === null) instance = id;
-    else if (id !== instance) location.reload();
+    else if (id !== instance) reloadFresh();
   });
 
   // ---- the panel: which way it opens from the circle, and how much of it fits ----

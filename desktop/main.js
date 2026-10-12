@@ -201,10 +201,16 @@ handle('widget:dock', (x, y) => {
 });
 handle('widget:open', () => shell.openExternal(`${origin}/`));
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   app.dock?.hide();
   // The page needs nothing: no camera, notifications or the like.
   session.defaultSession.setPermissionRequestHandler((_wc, _perm, done) => done(false));
+  // Every start loads the build the server serves now: nothing kept from before an update, in the browser's
+  // cache or an offline copy, can stand in for it.
+  await Promise.all([
+    session.defaultSession.clearCache(),
+    session.defaultSession.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] }),
+  ]).catch(() => {});
   create();
   for (const ev of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(ev, apply);
   setInterval(onTop, KEEP_ON_TOP_MS);
