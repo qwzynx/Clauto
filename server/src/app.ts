@@ -23,6 +23,8 @@ import { ADAPTERS, added, installed, isProvider, metaKey, notAdded, providerChoi
 import { Runner, toSummary } from './runner.ts';
 import { Hub } from './hub.ts';
 import { Notifier } from './notify.ts';
+import { WebPush, parseSubscription } from './webpush.ts';
+import { LiveNotifier } from './live.ts';
 import { Autopilot } from './autopilot/loop.ts';
 import { Shipper } from './autopilot/ship.ts';
 import { projectReport } from './autopilot/report.ts';
@@ -47,6 +49,7 @@ import type {
   Effort,
   Forecast,
   Limits,
+  LiveStatus,
   ManualOverride,
   ModelOptions,
   ModelShare,
@@ -74,9 +77,10 @@ const FORECAST_TTL_MS = 20_000;
  * `port`: where `serve` listens, for the desktop widget to load the UI from. `widget`: stands in for Electron in the tests.
  * `openWindow`: opens Clauto's app window at a URL on this computer (the tests stand in for it).
  * `updates`: stands in for fetching and installing updates in tests. `restart`: replaces this server after an update.
+ * `pushFetch`: stands in for the push services in tests.
  */
 export function createApp(
-  opts: { db?: Db; installed?: (p: Provider) => boolean; port?: number; widget?: WidgetLauncher; openWindow?: (url: string) => void; updates?: UpdateDriver; restart?: () => void | Promise<void> } = {},
+  opts: { db?: Db; installed?: (p: Provider) => boolean; port?: number; widget?: WidgetLauncher; openWindow?: (url: string) => void; updates?: UpdateDriver; restart?: () => void | Promise<void>; pushFetch?: typeof fetch } = {},
 ) {
   const db = opts.db ?? new Db();
   if (opts.installed) db.settleProviders(opts.installed);
@@ -100,6 +104,8 @@ export function createApp(
   estimator.attach('codex', runner.usageFor('codex'));
   const calibrator = new Calibrator(db, settings);
   const notifier = new Notifier(hub, settings);
+  const webPush = new WebPush(db, opts.pushFetch);
+  const live = new LiveNotifier(webPush, () => liveStatus());
 
   const watcher = new BoardWatcher(db, store, guard, (m) => {
     autopilot.tasks.logEvent({
@@ -161,6 +167,7 @@ export function createApp(
   let closed = false;
   function pushState() {
     if (closed) return;
+    live.poke();
     pushVersion++;
     if (pushTimer) return;
     pushTimer = setTimeout(() => {
@@ -178,7 +185,7 @@ export function createApp(
     if (e.type === 'run-done' || e.type === 'board' || (e.type === 'ship' && e.job.state !== 'running')) pushState();
   });
 
-  /** The pages and widgets connected right now: while there are any, usage is read every minute. */
+  /** The pages and widgets connected right now: while there are any, or a phone shows the live status, usage is read every minute. */
   let viewers = 0;
   /**
    * When each provider's usage was last read, and whether that worked. A read is due a minute after the last
@@ -186,11 +193,12 @@ export function createApp(
    * too often) waits the 5 minutes either way.
    */
   const lastRead = new Map<Provider, { at: number; ok: boolean }>();
-  async function pollUsage() {
+  async function pollUsage(force = false) {
     const now = Date.now();
+    const watched = viewers > 0 || webPush.count > 0;
     const due = settings().providers.filter((p) => {
       const last = lastRead.get(p);
-      return !last || now - last.at >= (last.ok && viewers > 0 ? USAGE_WATCHED_MS : USAGE_POLL_MS);
+      return force || !last || now - last.at >= (last.ok && watched ? USAGE_WATCHED_MS : USAGE_POLL_MS);
     });
     if (!due.length) return;
     // Taken now, so a read still running isn't started again by the next tick.
@@ -252,6 +260,42 @@ export function createApp(
       forecastCache = { at: now, data: { claude: forecast(db, 'claude', usage.state(), s, now), codex: forecast(db, 'codex', runner.usageFor('codex').state(), s, now) } };
     }
     return forecastCache.data;
+  }
+
+  /** What the phone's live status notification shows (see live.ts). Read from memory and the board files, no Git. */
+  function liveStatus(): LiveStatus {
+    const s = settings();
+    const projects = db.listProjects();
+    const providers = s.providers.map((p) => {
+      const u = p === 'claude' ? usage.state() : runner.usageFor(p).state();
+      return { provider: p, name: PROVIDER_SHORT[p], window: u.window, week: u.week, limitedUntil: u.rateLimitedUntil, error: runner.providerErrors[p] };
+    });
+    const known = providers.map((p) => p.window.usedPct).filter((v): v is number => v !== null);
+    const ap = autopilot.status;
+    const queued = projects.filter((p) => p.enabled).reduce((n, p) => {
+      try {
+        const file = resolveBoardFile(p.kanbanPath, guard);
+        const week = file && existsSync(file) ? store.view(file).lanes.find((l) => l.name.toLowerCase() === 'this week') : undefined;
+        return n + (week?.cards.length ?? 0);
+      } catch {
+        return n;
+      }
+    }, 0);
+    const cut = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+    return {
+      at: Date.now(),
+      avg: known.length ? known.reduce((a, b) => a + b, 0) / known.length : null,
+      providers: providers.map((p) => ({ ...p, error: p.error && cut(p.error, 120) })),
+      autopilot: {
+        mode: ap.mode,
+        reason: cut(ap.reason, 200),
+        nextWakeAt: ap.nextWakeAt,
+        task: ap.current && ap.current.taskId
+          ? { title: cut(ap.current.title, 120), project: projects.find((p) => p.id === ap.current!.projectId)?.name ?? null, step: cut(ap.current.step, 120), startedAt: ap.current.startedAt, pick: ap.current.pick ?? null }
+          : null,
+        queued,
+      },
+    };
   }
 
   async function appState(): Promise<AppState> {
@@ -878,6 +922,35 @@ export function createApp(
     return c.json(autopilot.status);
   });
 
+  // The live status notification on a phone: Web Push to each device that turned it on (see live.ts).
+  app.get('/api/push/key', (c) => c.json({ publicKey: webPush.publicKey() }));
+  app.post('/api/push/subscribe', async (c) => {
+    const { subscription } = await c.req.json<{ subscription: unknown }>();
+    const sub = parseSubscription(subscription);
+    if (typeof sub === 'string') return c.json({ error: sub }, 400);
+    webPush.add(sub);
+    // The status at once, so the notification shows up as it is turned on; reading usage every minute starts now too.
+    void live.welcome([sub]);
+    return c.json({ ok: true, devices: webPush.count });
+  });
+  app.post('/api/push/unsubscribe', async (c) => {
+    const { endpoint } = await c.req.json<{ endpoint: unknown }>();
+    if (typeof endpoint !== 'string') return c.json({ error: 'endpoint must be text' }, 400);
+    return c.json({ ok: webPush.remove(endpoint), devices: webPush.count });
+  });
+  // Whether this device's subscription is known here, for the switch in Settings.
+  app.post('/api/push/check', async (c) => {
+    const { endpoint } = await c.req.json<{ endpoint: unknown }>();
+    return c.json({ subscribed: typeof endpoint === 'string' && webPush.has(endpoint), devices: webPush.count });
+  });
+  // The notification's buttons: the phone redraws it from this as soon as the button's action is done.
+  app.get('/api/push/status', (c) => c.json(liveStatus()));
+  // Its Refresh button: read every account's usage now (the free usage reports, never a prompt).
+  app.post('/api/push/refresh', async (c) => {
+    await pollUsage(true);
+    return c.json(liveStatus());
+  });
+
   // Clauto as its own app window on this computer, the way `clauto open` and the launcher open it (the desktop
   // widget's "Open Clauto"). Only for a page on this computer: it opens a window here, not where the request came from.
   const openWindow = opts.openWindow ?? openAppWindow;
@@ -1028,6 +1101,7 @@ export function createApp(
     void pollUsage();
     usageTimer = setInterval(() => void pollUsage(), USAGE_TICK_MS);
     usageTimer.unref();
+    live.start();
     // Once shortly after start (a server that restarts often would never reach a daily timer), then daily.
     const safePrune = () => {
       try {
@@ -1049,6 +1123,7 @@ export function createApp(
     watcher.close();
     previews.stopAll();
     widget.stop();
+    live.stop();
     if (usageTimer) clearInterval(usageTimer);
     if (pruneTimer) clearInterval(pruneTimer);
     if (pruneSoon) clearTimeout(pruneSoon);
@@ -1058,7 +1133,7 @@ export function createApp(
   const drain = () => autopilot.drain();
   const restartBlocked = () => updates.busy;
 
-  return { app, boot, close, drain, idle, restartBlocked, updates, prune, db, autopilot, shipper, hub, usage, runner, store, estimator, calibrator, auth };
+  return { app, boot, close, drain, idle, restartBlocked, updates, prune, db, autopilot, shipper, hub, usage, runner, store, estimator, calibrator, auth, webPush, live };
 }
 
 /** A request the client got wrong: the message is shown to them as is. */

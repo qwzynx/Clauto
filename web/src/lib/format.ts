@@ -96,6 +96,34 @@ export function countdownShort(to: number | null, now = Date.now()): string {
   return `${Math.floor(h / 24)}d ${h % 24}h`;
 }
 
+/** A wall-clock time in the fewest characters, for the tightest places: "17:50", or "5:50p" where the locale uses AM/PM. */
+export function clockTight(ts: number): string {
+  return new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' })
+    .formatToParts(new Date(ts))
+    .map((p) => (p.type === 'dayPeriod' ? p.value.trim()[0]?.toLowerCase() ?? '' : p.type === 'literal' && p.value.trim() === '' ? '' : p.value))
+    .join('');
+}
+
+/** When something ahead happens: "14:30", with the weekday when it is more than 20 hours out ("Thu 09:00"). */
+export function aheadTime(ts: number, now = Date.now()): string {
+  return ts - now < 20 * 3600_000 ? clock(ts) : `${new Date(ts).toLocaleDateString([], { weekday: 'short' })} ${clock(ts)}`;
+}
+
+/**
+ * A reset as Clauto shows it everywhere: when it happens and how long until then, "14:30 · in 2h 10m"
+ * ("Thu 09:00 · in 2d 3h" further out). `left` sets the countdown's precision; "–" without a time.
+ */
+export function resetAt(ts: number | null, now = Date.now(), left: (to: number, now: number) => string = countdownShort): string {
+  if (!ts) return '–';
+  return ts <= now ? 'now' : `${aheadTime(ts, now)} · in ${left(ts, now)}`;
+}
+
+/** The same for tight places: "14:30 · 2h 10m". */
+export function resetTight(ts: number | null, now = Date.now(), left: (to: number, now: number) => string = countdownShort): string {
+  if (!ts) return '–';
+  return ts <= now ? 'now' : `${aheadTime(ts, now)} · ${left(ts, now)}`;
+}
+
 /** "1 run", "3 runs"; pass the plural for irregular words. */
 export function plural(n: number, word: string, many = `${word}s`): string {
   return `${n} ${n === 1 ? word : many}`;

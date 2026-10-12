@@ -10,7 +10,7 @@
   import { refreshUsage, pending } from '../../lib/actions.ts';
   import { media } from '../../lib/media.svelte.ts';
   import { tooltip } from '../../lib/tooltip.ts';
-  import { ago, countdown, clockTime } from '../../lib/format.ts';
+  import { ago, countdown, clockTime, resetAt } from '../../lib/format.ts';
   import { composerState } from '../composer/state.svelte.ts';
 
   let { s, provider = 'claude', compact = false }: { s: AppState; provider?: Provider; compact?: boolean } = $props();
@@ -27,8 +27,8 @@
   const usd = (n: number, of: number) => `$${n.toFixed(2)} of $${of}`;
   const weekday = (t: number) => `${new Date(t).toLocaleDateString([], { weekday: 'short' })} ${clockTime(t)}`;
   // The countdown is the report; the clock time is on hover.
-  const windowReset = $derived(usage.window.resetsAt ? `resets in ${countdown(usage.window.resetsAt, app.now)}` : '–');
-  const weekReset = $derived(usage.week.resetsAt ? `resets in ${countdown(usage.week.resetsAt, app.now)}` : '–');
+  const windowReset = $derived(usage.window.resetsAt ? `resets ${resetAt(usage.window.resetsAt, app.now, countdown)}` : '–');
+  const weekReset = $derived(usage.week.resetsAt ? `resets ${resetAt(usage.week.resetsAt, app.now, countdown)}` : '–');
 
   // Where use is heading, from the readings Clauto keeps (see usage/forecast.ts): the window budget running out comes first, else the week.
   const fc = $derived(s.forecast?.[provider]);
@@ -90,7 +90,7 @@
       </div>
       <div class="uz-name">{provider === 'codex' ? 'Usage window' : '5-hour window'}</div>
       {#if usage.spentUsd}<div class="uz-usd tabular">{usd(usage.spentUsd.window, settings.apiWindowUsd)}</div>{/if}
-      <div class="uz-sub tabular" use:tooltip={usage.window.resetsAt ? clockTime(usage.window.resetsAt) : 'No active window'}>{windowReset}</div>
+      <div class="uz-sub tabular" use:tooltip={usage.window.resetsAt ? null : 'No active window'}>{windowReset}</div>
     </div>
     <div class="uz-g">
       <div use:tooltip={weekLimitLabel}>
@@ -98,7 +98,7 @@
       </div>
       <div class="uz-name">This week</div>
       {#if usage.spentUsd}<div class="uz-usd tabular">{usd(usage.spentUsd.week, settings.apiWeekUsd)}</div>{/if}
-      <div class="uz-sub tabular" use:tooltip={usage.week.resetsAt ? weekday(usage.week.resetsAt) : 'No reset yet'}>{weekReset}</div>
+      <div class="uz-sub tabular" use:tooltip={usage.week.resetsAt ? null : 'No reset yet'}>{weekReset}</div>
     </div>
   </div>
   {#if windowLine || weekLine || step}

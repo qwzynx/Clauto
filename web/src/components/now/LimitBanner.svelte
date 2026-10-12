@@ -2,7 +2,7 @@
   import type { Settings, UsageState } from '../../../../shared/types.ts';
   import Icon from '../Icon.svelte';
   import { app } from '../../lib/store.svelte.ts';
-  import { countdown } from '../../lib/format.ts';
+  import { countdown, resetAt } from '../../lib/format.ts';
 
   // Rate limited (critical) or weekly cap reached (warning), across the top of the Now panel.
   let { usage, settings, provider = 'Claude' }: { usage: UsageState; settings: Settings; provider?: string } = $props();
@@ -16,9 +16,9 @@
     <p class="lb-text">
       {provider} ·
       {#if limited}
-        Limit reached · resets in <span class="tabular strong">{countdown(usage.rateLimitedUntil, app.now)}</span>
+        Limit reached · resets <span class="tabular strong">{resetAt(usage.rateLimitedUntil, app.now, countdown)}</span>
       {:else if settings.resumeOnWeeklyReset && usage.week.resetsAt}
-        Weekly cap reached · autopilot resumes in <span class="tabular strong">{countdown(usage.week.resetsAt, app.now)}</span>
+        Weekly cap reached · autopilot resumes <span class="tabular strong">{resetAt(usage.week.resetsAt, app.now, countdown)}</span>
       {:else}
         Weekly cap reached. Work using this account waits until you <a href="#/settings/limits" class="link">change the limits</a>.
       {/if}

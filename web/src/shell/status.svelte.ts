@@ -1,6 +1,6 @@
 /** Derived "global status" shared by the top bar, the phone pill, the status panel, the tab bar and the window title. */
 import { app, providers, ui } from '../lib/store.svelte.ts';
-import { countdown, countdownShort, elapsed, pct } from '../lib/format.ts';
+import { countdown, elapsed, pct, resetAt, resetTight } from '../lib/format.ts';
 import { limitsFor, weekCapToday } from '../../../shared/limits.ts';
 import type { Tone } from '../ui/StatusDot.svelte';
 import { PROVIDER_INFO, PROVIDER_SHORT, type AutopilotMode, type Provider } from '../../../shared/types.ts';
@@ -12,8 +12,10 @@ export interface AutopilotView {
   headline: string;
   /** Phone pill word: "Off", "Idle", … */
   short: string;
-  /** "next 4m 08s" / "46m 58s" / "4m 34s" or null */
+  /** "next 14:30 · 4m 08s" / "14:30 · 46m 58s" (when it looks again, and how long until then) / "4m 34s" (working), or null */
   time: string | null;
+  /** The same without the clock time, for the phone's pill: "next 4m 08s" / "46m 58s" / "4m 34s". */
+  timeShort: string | null;
   working: boolean;
   /** A task is running, or paused and waiting: Stop now can block it. */
   stoppable: boolean;
@@ -36,11 +38,15 @@ export function autopilotView(): AutopilotView | null {
   const look = LOOK[a.mode];
   const working = a.mode === 'working' || a.mode === 'pausing';
   let time: string | null = null;
-  if (working && a.current) time = elapsed(a.current.startedAt, app.now);
-  else if (a.mode === 'idle' && a.nextWakeAt) time = `next ${countdown(a.nextWakeAt, app.now)}`;
-  else if (a.mode === 'waiting' && a.nextWakeAt) time = countdown(a.nextWakeAt, app.now);
+  let timeShort: string | null = null;
+  if (working && a.current) time = timeShort = elapsed(a.current.startedAt, app.now);
+  else if ((a.mode === 'idle' || a.mode === 'waiting') && a.nextWakeAt) {
+    const next = a.mode === 'idle' ? 'next ' : '';
+    time = next + resetTight(a.nextWakeAt, app.now, countdown);
+    timeShort = next + countdown(a.nextWakeAt, app.now);
+  }
   const stoppable = working || (a.mode === 'paused' && !!a.current);
-  return { mode: a.mode, ...look, time, working, stoppable, reason: a.reason };
+  return { mode: a.mode, ...look, time, timeShort, working, stoppable, reason: a.reason };
 }
 
 export interface GaugeView {
@@ -49,7 +55,7 @@ export interface GaugeView {
   resetsAt: number | null;
   label: string;
   short: string;
-  /** e.g. "5-hour window 42% of 60% budget · resets in 2h 12m" */
+  /** e.g. "5-hour window 42% of 60% budget · resets 14:30 · in 2h 12m" */
   summary: string;
 }
 
@@ -65,7 +71,7 @@ export function gauges(provider: Provider = 'claude'): { window: GaugeView; week
     const limit = kind === 'window' ? limits.windowBudgetPct : weekCapToday(limits, new Date(app.now), usage.week.resetsAt);
     const label = kind === 'window' ? PROVIDER_INFO[provider].windowName : 'This week';
     const what = kind === 'window' ? 'budget' : 'cap today';
-    const reset = w.resetsAt ? ` · resets in ${countdownShort(w.resetsAt, app.now)}` : '';
+    const reset = w.resetsAt ? ` · resets ${resetAt(w.resetsAt, app.now)}` : '';
     const extra = api && usage.spentUsd ? ` ($${usage.spentUsd[kind].toFixed(2)})` : '';
     return {
       value: w.usedPct,

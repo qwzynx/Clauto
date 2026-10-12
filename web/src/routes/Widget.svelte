@@ -31,7 +31,7 @@
   import { setDesktopWidget } from '../lib/actions.ts';
   import { api } from '../lib/api.ts';
   import { reloadFresh } from '../lib/reload.ts';
-  import { countdownShort, pct } from '../lib/format.ts';
+  import { clockTight, pct, resetAt } from '../lib/format.ts';
   import { dur } from '../lib/motion.svelte.ts';
   import { averageGauges, gauges, type GaugeView } from '../shell/status.svelte.ts';
   import { blob, easeInOut, easeOut, easeOutBack, fillPath, morph, panel, rimPath } from '../components/widget/shape.ts';
@@ -81,14 +81,14 @@
   );
   // The time left until each provider's 5-hour limit resets: around the usage ring, a ring shared out between
   // the providers (all of it for one, a half each for two, …), each part in its own colour emptying like a timer;
-  // on hover the countdowns in the middle.
+  // on hover the middle shows the countdowns and the reset times by turns.
   const resets = $derived(
     rows.flatMap((r) => {
       const at = r.g.window.resetsAt;
       if (!at || at <= app.now) return [];
       const ms = at - app.now;
       const m = Math.ceil(ms / 60_000);
-      return [{ p: r.p, left: countdownShort(at, app.now), clock: `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`, share: Math.min(1, ms / WINDOW_MS) }];
+      return [{ p: r.p, at, clock: `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`, share: Math.min(1, ms / WINDOW_MS) }];
     }),
   );
   /** Each provider's part, clockwise from the top in the order the countdowns read; empty until its window starts.
@@ -355,7 +355,7 @@
       : used === null
         ? '5-hour limit: no usage reading yet'
         : `5-hour limit: ${pct(used)} used${counted > 1 ? ` on average over ${counted} accounts` : ''}` +
-          resets.map((x) => `; ${PROVIDER_SHORT[x.p]} resets in ${x.left}`).join(''),
+          resets.map((x) => `; ${PROVIDER_SHORT[x.p]} resets ${resetAt(x.at, app.now)}`).join(''),
   );
   /** Where a reading comes from, when it isn't the provider's own report. */
   function note(r: { p: Provider; source: string; error: string | null }): string {
@@ -372,6 +372,8 @@
   const idle = $derived(!open && t === 0 && !hovering && !press);
   // Pointed at while folded, the middle of the circle swaps the percentage for the countdowns.
   const showTimes = $derived(resets.length > 0 && hovering && !open && t === 0 && !press);
+  // Every 3 seconds the countdowns give way to the times they reach, and back.
+  const showClocks = $derived(showTimes && Math.floor(app.now / 3000) % 2 === 1);
   // Clauto's own app window, as the launcher opens it; a browser tab only if that can't be done.
   async function openApp() {
     try {
@@ -435,7 +437,11 @@
     {#if resets.length}
       <span class="wg-times tabular" class:wg-away={!showTimes} aria-hidden="true">
         {#each resets as x (x.p)}
-          <span class="wg-time-line"><span class="wg-mark" class:wg-codex={x.p === 'codex'}>{x.p === 'claude' ? '✳' : '⌘'}</span>{x.clock}</span>
+          {#if showClocks}
+            <span class="wg-time-line wg-clock" class:wg-codex={x.p === 'codex'}>{clockTight(x.at)}</span>
+          {:else}
+            <span class="wg-time-line"><span class="wg-mark" class:wg-codex={x.p === 'codex'}>{x.p === 'claude' ? '✳' : '⌘'}</span>{x.clock}</span>
+          {/if}
         {/each}
       </span>
     {/if}
@@ -462,7 +468,7 @@
         <span class="wg-bar-mark" style="left: {Math.max(0, Math.min(100, g.limit))}%"></span>
       </span>
       <strong class="wg-limit-pct tabular" style:color={heatInk(g.value)}>{pct(g.value)}</strong>
-      <span class="wg-limit-reset tabular">{g.resetsAt ? `↻ ${countdownShort(g.resetsAt, app.now)}` : ''}</span>
+      {#if g.resetsAt}<span class="wg-limit-reset tabular">resets {resetAt(g.resetsAt, app.now)}</span>{/if}
     </div>
   {/snippet}
 
@@ -627,6 +633,13 @@
   .wg-time-line .wg-mark {
     font-size: 7px;
   }
+  /* The reset times, each in its provider's colour in place of the mark. */
+  .wg-clock {
+    color: var(--limit);
+  }
+  .wg-clock.wg-codex {
+    color: var(--series-aqua);
+  }
   .wg-value {
     position: relative;
     display: flex;
@@ -722,7 +735,7 @@
   }
   .wg-limit {
     display: grid;
-    grid-template-columns: 44px minmax(0, 1fr) 38px 52px;
+    grid-template-columns: 44px minmax(0, 1fr) 38px;
     align-items: center;
     gap: 8px;
     margin-top: 5px;
@@ -732,9 +745,14 @@
     color: var(--ink-3);
     font-size: calc(11px * var(--fs, 1));
   }
+  /* Under the bar: when the limit resets and how long until then. */
   .wg-limit-reset {
-    text-align: right;
+    grid-column: 2 / -1;
+    margin-top: -4px;
+    font-size: calc(10px * var(--fs, 1));
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .wg-limit-pct {
     text-align: right;

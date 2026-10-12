@@ -6,7 +6,7 @@
   import Icon from '../Icon.svelte';
   import { app, providers } from '../../lib/store.svelte.ts';
   import { tooltip } from '../../lib/tooltip.ts';
-  import { ago, clockTime, countdownShort, pct } from '../../lib/format.ts';
+  import { ago, clockTime, pct, resetTight } from '../../lib/format.ts';
   import { averageGauges, gauges, isOver, type GaugeView } from '../../shell/status.svelte.ts';
   import { composerState } from '../composer/state.svelte.ts';
 
@@ -43,7 +43,7 @@
   <div class="provider-bar" class:over={isOver(g)} use:tooltip={[g.summary, outlook(p, kind)].filter(Boolean).join('. ')}>
     <div class="bar-meta tabular">
       <strong>{pct(g.value)}</strong>
-      <span class="reset">{g.resetsAt ? '↻ ' + countdownShort(g.resetsAt, app.now) : 'No reset'}</span>
+      <span class="reset">{g.resetsAt ? '↻ ' + resetTight(g.resetsAt, app.now) : 'No reset'}</span>
     </div>
     <Meter size="sm" label={PROVIDER_SHORT[p] + ' ' + g.label.toLowerCase()} value={g.value} limit={g.limit}
       valueText={g.summary}

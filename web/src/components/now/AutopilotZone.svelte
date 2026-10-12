@@ -13,7 +13,7 @@
   import { app } from '../../lib/store.svelte.ts';
   import { autopilot, pending } from '../../lib/actions.ts';
   import { media } from '../../lib/media.svelte.ts';
-  import { countdown, elapsed } from '../../lib/format.ts';
+  import { countdown, elapsed, resetAt } from '../../lib/format.ts';
 
   let { s }: { s: AppState } = $props();
   const ap = $derived(s.autopilot);
@@ -27,7 +27,7 @@
   const TONE: Record<AutopilotMode, Tone> = { off: 'off', idle: 'idle', waiting: 'waiting', working: 'working', pausing: 'pausing', paused: 'warning' };
   const headline = $derived(HEAD[ap.mode]);
   const nextCheck = $derived(
-    ap.nextWakeAt && (ap.mode === 'waiting' || ap.mode === 'idle') ? (ap.nextWakeAt <= app.now ? 'checking…' : `next in ${countdown(ap.nextWakeAt, app.now)}`) : '',
+    ap.nextWakeAt && (ap.mode === 'waiting' || ap.mode === 'idle') ? (ap.nextWakeAt <= app.now ? 'checking…' : `next ${resetAt(ap.nextWakeAt, app.now, countdown)}`) : '',
   );
 
   // Stop now: inline two-step confirm, reverts after 6s, Esc cancels, focus on Cancel.

@@ -55,7 +55,7 @@
     <span class="pill">
       <StatusDot tone={ap.tone} />
       <span class="pl">{compact ? ap.short : ap.headline}</span>
-      {#if ap.time}<span class="pt tabular">{ap.time}</span>{/if}
+      {#if ap.time}<span class="pt tabular">{compact ? ap.timeShort : ap.time}</span>{/if}
     </span>
     {#if compact}
       <span class="cg">

@@ -57,10 +57,11 @@ Clauto also writes to places you point it at: it moves cards and adds notes in y
 | --- | --- | --- |
 | **Anthropic**, through the Claude Code CLI | Your prompts, the card and its linked notes, and whatever files and command output the AI reads while it works | Every prompt and autopilot run that uses Claude |
 | **OpenAI**, through the Codex CLI | The same, for runs that use Codex | Every run that uses Codex |
-| **Anthropic's usage endpoint** (`api.anthropic.com`) | Claude Code's login token. No prompts or content. | Every minute while Clauto is open in a browser or the desktop widget is on, otherwise every 5 minutes, and before autopilot starts a card, to read your 5-hour and weekly usage |
+| **Anthropic's usage endpoint** (`api.anthropic.com`) | Claude Code's login token. No prompts or content. | Every minute while Clauto is open in a browser, the desktop widget is on or a phone shows the live status, otherwise every 5 minutes, and before autopilot starts a card, to read your 5-hour and weekly usage |
 | **Your git remotes** | Commits on your branches | Only when you press **Merge & push**, or when you turn on *Allow pushing* for a project |
 | **Your operating system's notifications** | Card titles and short status messages | When a card is finished or blocked, a limit is hit, or an error happens. Your OS may sync notifications to other devices, depending on its own settings. |
 | **The app address you configure** | A request to check that your app has started | While a **Try it** preview starts |
+| **Your browser's push service** (Google's on Android) | The live status: each account's usage and reset times, autopilot's state, and the current card's title, project and step. It is encrypted end to end, so the push service can't read it. | Only after you turn on **Live status on this device** in Settings → Notifications: whenever it changes, and every minute. Turning it off stops it. |
 
 The installer and `clauto update` download Clauto from GitHub, Node.js from nodejs.org, Claude Code from claude.ai and packages from the npm registry. They ask before installing anything other than Clauto and its packages. The first time you turn on the desktop widget, Clauto downloads Electron, its desktop runtime, from the npm registry and GitHub.
 

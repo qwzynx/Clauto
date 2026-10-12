@@ -417,6 +417,16 @@ The API answers only to known host names, and accepts changes only as JSON from 
 
 <br clear="right" />
 
+#### Live status notification
+
+One notification on your phone that stays up to date. Collapsed, it shows the average usage and autopilot's state. Expanded, it shows each account's 5-hour and weekly usage with when it resets (`resets 14:30 · in 2h 10m`), and what autopilot is doing. Its buttons pause or start autopilot, stop it after the current task, or read the usage again.
+
+1. On the PC, run `tailscale serve --bg 4711` once. Clauto is then at `https://<your-pc>.<tailnet>.ts.net`, and stays there across restarts.
+2. On the phone, open that address in Chrome and choose **Add to Home screen**.
+3. In the installed app, open **Settings → Notifications → Live status on this device** and allow notifications.
+
+The status is sent with Web Push through your browser's push service (Google's on Android) and is encrypted end to end, so the push service can't read it. Updates are sent as soon as something on the notification changes, and every minute for the countdowns. The buttons reach Clauto directly, so they need your phone on the tailnet.
+
 > [!WARNING]
 > **Before you open it up, know this:**
 > - On a LAN the connection is plain HTTP.

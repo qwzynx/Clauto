@@ -595,6 +595,35 @@ export interface RefineJob {
   error: string | null;
 }
 
+/**
+ * The live status notification on a phone (Web Push, see server/src/live.ts). Sent as data: the phone's service
+ * worker (web/public/sw.js) writes the text, so times are in the phone's own time zone and countdowns are from
+ * when it is shown.
+ */
+export interface LiveStatus {
+  /** When the server built it. */
+  at: number;
+  /** The usage windows averaged over the accounts with a reading, as the widget shows it. */
+  avg: number | null;
+  providers: {
+    provider: Provider;
+    name: string;
+    window: WindowState;
+    week: WindowState;
+    /** Hit the provider's own limit: when it lifts. */
+    limitedUntil: number | null;
+    error: string | null;
+  }[];
+  autopilot: {
+    mode: AutopilotMode;
+    reason: string;
+    nextWakeAt: number | null;
+    task: { title: string; project: string | null; step: string; startedAt: number; pick: string | null } | null;
+    /** Cards waiting in This week over the enabled projects. */
+    queued: number;
+  };
+}
+
 /** Server → client push events over SSE. */
 export type PushEvent =
   | { type: 'state'; data: Partial<AppState> }

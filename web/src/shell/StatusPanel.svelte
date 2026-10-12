@@ -9,7 +9,7 @@
   import StopMenu from '../components/StopMenu.svelte';
   import { app, providers } from '../lib/store.svelte.ts';
   import { autopilot, pending, refreshUsage } from '../lib/actions.ts';
-  import { ago, clockTime, countdownShort } from '../lib/format.ts';
+  import { ago, resetAt } from '../lib/format.ts';
   import { tooltip } from '../lib/tooltip.ts';
   import { shell } from '../lib/commands.svelte.ts';
   import { autopilotView, gauges, isOver } from './status.svelte.ts';
@@ -100,7 +100,7 @@
     <div class="gb-text">
       <div class="gb-l">{v.label}</div>
       <div class="gb-s" class:over={isOver(v)}>{isOver(v) ? 'Over' : 'of'} {Math.round(v.limit)}% {v.short === '5h' ? 'budget' : 'cap today'}</div>
-      <div class="gb-s">{v.resetsAt ? `resets in ${countdownShort(v.resetsAt, app.now)} (${clockTime(v.resetsAt)})` : 'no active window'}</div>
+      <div class="gb-s">{v.resetsAt ? `resets ${resetAt(v.resetsAt, app.now)}` : 'no active window'}</div>
     </div>
   </div>
 {/snippet}

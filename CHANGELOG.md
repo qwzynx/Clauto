@@ -48,13 +48,15 @@ Clauto has no tagged release yet. The installer and `clauto update` follow the `
 
 ### Usage
 - **Usage panel.** A row per account and their average, each with window and week gauges, its limit, its reset and where its use is heading.
-- **Readings.** Usage is read every minute while Clauto is open in a browser or the desktop widget is on, and every 5 minutes otherwise, from the same endpoint Claude Code's `/usage` screen uses. Reading it costs no usage.
+- **Resets.** Every reset shows when it happens and how long until then, such as `resets 14:30 · in 2h 10m`: in the usage panel, the status bar and panel, the limit banners, autopilot's next check and the desktop widget.
+- **Readings.** Usage is read every minute while Clauto is open in a browser, the desktop widget is on or a phone shows the live status, and every 5 minutes otherwise, from the same endpoint Claude Code's `/usage` screen uses. Reading it costs no usage.
 
 ### Desktop widget
-- **Usage on your desktop.** An optional always-on-top circle on the side of the screen shows how much of the 5-hour limit is used on a blue ring, its number warming to red as it nears the limit, with an outer ring split between the providers, each part in the provider's colour emptying like a timer until its 5-hour limit resets; point at it to see the countdowns. Click it to open a panel with every provider's 5-hour and weekly use and when each resets. It never takes the focus and stays above full-screen apps and borderless games. Off by default; the first time it is turned on, Clauto downloads Electron (about 100 MB) to run it.
+- **Usage on your desktop.** An optional always-on-top circle on the side of the screen shows how much of the 5-hour limit is used on a blue ring, its number warming to red as it nears the limit, with an outer ring split between the providers, each part in the provider's colour emptying like a timer until its 5-hour limit resets; point at it to see the countdowns, taking turns with the times they reach. Click it to open a panel with every provider's 5-hour and weekly use and when each resets. It never takes the focus and stays above full-screen apps and borderless games. Off by default; the first time it is turned on, Clauto downloads Electron (about 100 MB) to run it.
 
 ### Interface
 - **Web app and PWA.** Svelte 5 interface with a command palette, keyboard shortcuts, charts and a light and dark theme. Installable on a phone over your LAN with a PIN, or over Tailscale.
+- **Live status on your phone.** One notification, kept up to date by Web Push: the average usage and autopilot's state, and, expanded, every account's usage with when it resets and what autopilot is doing. Its buttons pause or start autopilot, stop it after the current task, or read the usage again. Turned on per device in Settings → Notifications; it needs HTTPS, such as `tailscale serve`.
 - **Getting started.** A checklist on the dashboard helps first-time setup.
 
 ### Accessibility

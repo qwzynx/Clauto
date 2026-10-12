@@ -7,6 +7,7 @@
   import { ago, plural } from '../lib/format.ts';
   import { app, pending, toast } from '../lib/store.svelte.ts';
   import { refreshUsage } from '../lib/actions.ts';
+  import { liveOff, liveOn, liveState, type LiveState } from '../lib/push.ts';
   import { route, go, guardNavigation } from '../lib/router.svelte.ts';
   import { dur, motion } from '../lib/motion.svelte.ts';
   import { clearUiPrefs, setTheme, theme, type Theme } from '../lib/prefs.svelte.ts';
@@ -153,6 +154,7 @@
     }
   }
   onMount(() => {
+    void liveState().then((v) => (live = v)).catch(() => (live = 'off'));
     void loadSystem();
     for (const p of s.providers) void loadModels(p);
   });
@@ -326,6 +328,21 @@
   async function askNotify() {
     if (typeof Notification === 'undefined') return;
     notifPerm = await Notification.requestPermission();
+  }
+  // The live status notification on this device (see lib/push.ts).
+  let live = $state<LiveState | null>(null);
+  let liveBusy = $state(false);
+  async function setLive(on: boolean) {
+    liveBusy = true;
+    try {
+      live = await (on ? liveOn() : liveOff());
+      if (typeof Notification !== 'undefined') notifPerm = Notification.permission;
+      if (on && live === 'denied') toast('error', 'Notifications are blocked', "Allow them for this site in the browser's settings, then turn this on again.");
+    } catch (e) {
+      toast('error', on ? 'Could not turn on the live status' : 'Could not turn off the live status', (e as Error).message);
+    } finally {
+      liveBusy = false;
+    }
   }
   function clearPrefs() {
     prefsOpen = false;
@@ -825,6 +842,28 @@
             <span class="tag tag-good"><Icon name="check" size={12} />On</span>
           {:else if notifPerm === 'default'}
             <button class="btn btn-secondary btn-sm" onclick={askNotify}>Also notify on this device</button>
+          {/if}
+        </div>
+        <div class="zone browser">
+          <div class="b-text">
+            <p class="b-title">Live status on this device</p>
+            <p class="note">
+              {#if live === 'needs-https'}Needs HTTPS. Run <code>tailscale serve --bg {system?.port ?? 4711}</code> on the PC, open Clauto at its <code>https://…ts.net</code> address and add it to your home screen.
+              {:else if live === 'unsupported'}This browser can't show it. On Android, open Clauto in Chrome and add it to your home screen.
+              {:else if live === 'dev'}Not under the dev server: the service worker that draws it only runs in a build.
+              {:else if live === 'denied'}Notifications are blocked. Allow them for this site in your browser's settings.
+              {:else}One notification that stays up to date: average usage and autopilot's state, and every account's usage with when it resets when you expand it. Pause or start autopilot from its buttons.{/if}
+            </p>
+          </div>
+          {#if live === 'on'}
+            <div class="live-on">
+              <span class="tag tag-good"><Icon name="check" size={12} />On</span>
+              <button class="btn btn-ghost btn-sm" disabled={liveBusy} aria-busy={liveBusy || undefined} onclick={() => setLive(false)}>Turn off</button>
+            </div>
+          {:else if live === 'off'}
+            <button class="btn btn-secondary btn-sm" disabled={liveBusy} aria-busy={liveBusy || undefined} onclick={() => setLive(true)}>
+              {#if liveBusy}<Spinner size={14} />{/if}Show live status here
+            </button>
           {/if}
         </div>
       </Section>
@@ -1381,6 +1420,11 @@
   .b-text {
     flex: 1 1 260px;
     min-width: 0;
+  }
+  .live-on {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
   .b-title {
     font-size: calc(14px * var(--fs, 1));
