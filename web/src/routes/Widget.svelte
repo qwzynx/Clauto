@@ -47,13 +47,14 @@
   // it to the other side. Opened in a browser it draws the same at the right of the page.
   const bridge = typeof window !== 'undefined' ? window.clautoWidget : undefined;
 
-  /** The circle: its radius, the ring's, and how far its centre is from the edge. */
-  const R = 28;
+  /** The circle: its radius, the usage ring's, the time ring's around it, and how far its centre is from the edge. */
+  const R = 26;
   const RING = 17;
-  const DIST = 34;
-  /** Every ring's thickness, and the gap between one and the next. */
-  const STROKE = 3;
-  const GAP = 1;
+  const OUTER = 21.5;
+  const DIST = 32;
+  /** Between one provider's part of the time ring and the next, in degrees (the round ends take some of it). */
+  const SEG_GAP = 20;
+  const OUTER_LEN = 2 * Math.PI * OUTER;
   /** The 5-hour window, for how much of it is left. */
   const WINDOW_MS = 5 * 3600_000;
   /** How far along the edge the circle's fillets reach beyond it. */
@@ -78,8 +79,9 @@
       ? providers().map((p) => ({ p, g: gauges(p)!, source: app.state!.providerUsage[p].source, error: app.state!.providerErrors[p] }))
       : [],
   );
-  // The time left until each provider's 5-hour limit resets: a ring of its own, in its own colour, around the
-  // usage ring, emptying like a timer; on hover the countdowns in the middle.
+  // The time left until each provider's 5-hour limit resets: around the usage ring, a ring shared out between
+  // the providers (all of it for one, a half each for two, …), each part in its own colour emptying like a timer;
+  // on hover the countdowns in the middle.
   const resets = $derived(
     rows.flatMap((r) => {
       const at = r.g.window.resetsAt;
@@ -89,9 +91,17 @@
       return [{ p: r.p, left: countdownShort(at, app.now), clock: `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`, share: Math.min(1, ms / WINDOW_MS) }];
     }),
   );
-  /** A ring per provider, empty while its window hasn't started, so each keeps its place; inner first, as the countdowns read. */
-  const timers = $derived(rows.map((r) => ({ p: r.p, share: resets.find((x) => x.p === r.p)?.share ?? 0 })));
-  const timeRadius = (i: number) => RING + (i + 1) * (STROKE + GAP);
+  /** Each provider's part, clockwise from the top in the order the countdowns read; empty until its window starts. */
+  const timers = $derived.by(() => {
+    const n = rows.length;
+    const span = 360 / Math.max(1, n);
+    const len = n > 1 ? span - SEG_GAP : 360;
+    const px = (deg: number) => (deg / 360) * OUTER_LEN;
+    return rows.map((r, i) => {
+      const share = resets.find((x) => x.p === r.p)?.share ?? 0;
+      return { p: r.p, from: -90 + i * span + (n > 1 ? SEG_GAP / 2 : 0), track: px(len), fill: px(len * share) };
+    });
+  });
 
   let W = $state(340);
   let H = $state(typeof window !== 'undefined' ? window.innerHeight : 800);
@@ -409,11 +419,10 @@
     <svg class="wg-dial" width={2 * R} height={2 * R} viewBox="0 0 {2 * R} {2 * R}" aria-hidden="true">
       <circle class="wg-track" cx={R} cy={R} r={RING} />
       <circle class="wg-arc" cx={R} cy={R} r={RING} stroke-dasharray="{share * RING_LEN} {RING_LEN}" transform="rotate(-90 {R} {R})" />
-      {#each timers as x, i (x.p)}
-        {@const tr = timeRadius(i)}
-        <circle class="wg-time-track" class:wg-codex={x.p === 'codex'} cx={R} cy={R} r={tr} />
-        {#if x.share > 0}
-          <circle class="wg-time" class:wg-codex={x.p === 'codex'} cx={R} cy={R} r={tr} stroke-dasharray="{x.share * 2 * Math.PI * tr} {2 * Math.PI * tr}" transform="rotate(-90 {R} {R})" />
+      {#each timers as x (x.p)}
+        <circle class="wg-time-track" class:wg-codex={x.p === 'codex'} cx={R} cy={R} r={OUTER} stroke-dasharray="{x.track} {OUTER_LEN}" transform="rotate({x.from} {R} {R})" />
+        {#if x.fill > 0}
+          <circle class="wg-time" class:wg-codex={x.p === 'codex'} cx={R} cy={R} r={OUTER} stroke-dasharray="{x.fill} {OUTER_LEN}" transform="rotate({x.from} {R} {R})" />
         {/if}
       {/each}
     </svg>
@@ -533,8 +542,8 @@
     position: absolute;
     display: grid;
     place-items: center;
-    width: 56px;
-    height: 56px;
+    width: 52px;
+    height: 52px;
     padding: 0;
     border: 0;
     border-radius: 50%;
@@ -554,8 +563,8 @@
     position: absolute;
     inset: 0;
   }
-  /* Three rings, one weight: the average use in Clauto's usage blue (past 50% the number in the middle warms to amber and red),
-     then a ring per provider in its own colour for how much of its 5-hour window is left, shrinking back to the top. */
+  /* Two rings, one weight: the average use in Clauto's usage blue (past 50% the number in the middle warms to amber and red),
+     and around it each provider's part of the time ring in its own colour, for how much of its 5-hour window is left. */
   .wg-track,
   .wg-time-track {
     fill: none;
@@ -572,6 +581,7 @@
   }
   .wg-time-track {
     stroke: color-mix(in oklab, var(--limit) 22%, transparent);
+    stroke-linecap: round;
   }
   .wg-time {
     stroke: var(--limit);
