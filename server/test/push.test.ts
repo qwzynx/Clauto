@@ -17,6 +17,7 @@ mkdirSync(process.env.CLAUTO_DATA_DIR, { recursive: true });
 
 const { encrypt, endpointProblem, parseSubscription, vapidAuth, WebPush } = await import('../src/webpush.ts');
 const { LiveNotifier } = await import('../src/live.ts');
+type LiveBase = import('../src/live.ts').LiveBase;
 const { createApp } = await import('../src/app.ts');
 const { Db } = await import('../src/db.ts');
 
@@ -160,13 +161,14 @@ test('the status the notification buttons redraw from', async () => {
   const s = (await (await call(inst, '/api/push/status')).json()) as LiveStatus;
   assert.equal(typeof s.at, 'number');
   assert.equal(s.avg, null);
-  assert.deepEqual(Object.keys(s.autopilot).sort(), ['mode', 'nextWakeAt', 'queued', 'reason', 'task']);
+  assert.deepEqual(Object.keys(s.autopilot).sort(), ['mode', 'next', 'nextWakeAt', 'queued', 'reason', 'task']);
+  assert.equal(s.alert, null);
 });
 
 test('the live status goes out when what it shows changes, and on the minute otherwise', async () => {
   const sends: LiveStatus[] = [];
   const fake = { count: 1, send: async (s: unknown) => void sends.push(s as LiveStatus) } as unknown as InstanceType<typeof WebPush>;
-  let state: LiveStatus = { at: 0, avg: 40, providers: [], autopilot: { mode: 'idle', reason: '', nextWakeAt: null, task: null, queued: 2 } };
+  let state: LiveBase = { at: 0, avg: 40, providers: [], autopilot: { mode: 'idle', reason: '', nextWakeAt: null, task: null, queued: 2, next: 'A card' } };
   let now = 1_000_000;
   const notifier = new LiveNotifier(fake, () => ({ ...state, at: now }), () => now, { refreshMs: 60_000, minGapMs: 50, settleMs: 1 });
   const wait = () => new Promise((r) => setTimeout(r, 20));
@@ -202,10 +204,51 @@ test('the live status goes out when what it shows changes, and on the minute oth
   notifier.stop();
 });
 
+test('an event switched on in Settings goes out at once as an alert, and drops off after 10 minutes', async () => {
+  const sends: LiveStatus[] = [];
+  const fake = { count: 1, send: async (s: unknown) => void sends.push(s as LiveStatus) } as unknown as InstanceType<typeof WebPush>;
+  let now = 5_000_000;
+  const base: LiveBase = { at: 0, avg: 10, providers: [], autopilot: { mode: 'working', reason: '', nextWakeAt: null, task: null, queued: 1, next: null } };
+  const notifier = new LiveNotifier(fake, () => ({ ...base, at: now }), () => now, { refreshMs: 60_000, minGapMs: 5_000, settleMs: 1 });
+  notifier.check(false);
+  await notifier.flush();
+  now += 1_000;
+  notifier.alert('testing', 'Ready in Testing: Fix login', 'Shop · tests passed');
+  await notifier.flush();
+  assert.equal(sends.length, 2, 'not held back by the gap between updates');
+  assert.deepEqual(sends[1].alert, { kind: 'testing', title: 'Ready in Testing: Fix login', body: 'Shop · tests passed', at: now });
+
+  now += 10 * 60_000;
+  notifier.check(false);
+  await notifier.flush();
+  assert.equal(sends.at(-1)!.alert, null);
+  notifier.stop();
+});
+
+test('only events switched on in Settings become alerts', async () => {
+  const { inst } = fixture();
+  const seen: string[] = [];
+  (inst.live as unknown as { alert(k: string): void }).alert = (k) => void seen.push(k);
+  inst.db.saveSettings({ ...inst.db.getSettings(), notifications: { ...inst.db.getSettings().notifications, done: false, blocked: true, desktop: false } });
+  inst.notifier.send('done', 'Ready in Done', '');
+  inst.notifier.send('blocked', 'Blocked: x', '');
+  inst.notifier.send('info', 'Resuming task', '');
+  assert.deepEqual(seen, ['blocked'], 'desktop notifications off makes no difference');
+});
+
+test('shutting down tells the phone the status is no longer live', async () => {
+  const sends: { s: LiveStatus; ttl: number }[] = [];
+  const fake = { count: 1, send: async (s: unknown, o: { ttl: number }) => void sends.push({ s: s as LiveStatus, ttl: o.ttl }) } as unknown as InstanceType<typeof WebPush>;
+  const notifier = new LiveNotifier(fake, () => ({ at: 1, avg: 10, providers: [], autopilot: { mode: 'idle', reason: '', nextWakeAt: null, task: null, queued: 0, next: null } }));
+  await notifier.goodbye();
+  assert.equal(sends[0].s.offline, true);
+  assert.ok(sends[0].ttl >= 3600, 'kept for a phone that is off for a while');
+});
+
 test('with no device subscribed nothing is built', () => {
   let built = 0;
   const fake = { count: 0, send: async () => {} } as unknown as InstanceType<typeof WebPush>;
-  const notifier = new LiveNotifier(fake, () => (built++, {} as LiveStatus));
+  const notifier = new LiveNotifier(fake, () => (built++, {} as LiveBase));
   notifier.check(true);
   notifier.poke();
   assert.equal(built, 0);

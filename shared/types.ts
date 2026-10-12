@@ -621,7 +621,16 @@ export interface LiveStatus {
     task: { title: string; project: string | null; step: string; startedAt: number; pick: string | null } | null;
     /** Cards waiting in This week over the enabled projects. */
     queued: number;
+    /** The card autopilot takes next: the top of This week in the first enabled project that has one. */
+    next: string | null;
   };
+  /**
+   * Something that just happened and is switched on in Settings → Notifications (a card ready or blocked, a limit,
+   * an error): shown on top for 10 minutes. The phone buzzes once for each new one (a new `at`).
+   */
+  alert: { kind: string; title: string; body: string; at: number } | null;
+  /** Sent as Clauto shuts down: the numbers are from then and won't change until it is back. */
+  offline?: boolean;
 }
 
 /** Server → client push events over SSE. */

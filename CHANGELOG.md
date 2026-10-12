@@ -56,7 +56,7 @@ Clauto has no tagged release yet. The installer and `clauto update` follow the `
 
 ### Interface
 - **Web app and PWA.** Svelte 5 interface with a command palette, keyboard shortcuts, charts and a light and dark theme. Installable on a phone over your LAN with a PIN, or over Tailscale.
-- **Live status on your phone.** One notification, kept up to date by Web Push: the average usage and autopilot's state, and, expanded, every account's usage with when it resets and what autopilot is doing. Its buttons pause or start autopilot, stop it after the current task, or read the usage again. Turned on per device in Settings → Notifications; it needs HTTPS, such as `tailscale serve`.
+- **Live status on your phone.** One notification, kept up to date by Web Push: the average usage and autopilot's state, and, expanded, every account's usage with when it resets and what autopilot is doing. Its buttons pause or start autopilot, stop it after the current task, or read the usage again. Events switched on in Settings (a card ready or blocked, a limit, an error) show on top of it and buzz once, it names the card autopilot takes next, and it says when Clauto has stopped. Turned on per device in Settings → Notifications; it needs HTTPS, such as `tailscale serve`.
 - **Getting started.** A checklist on the dashboard helps first-time setup.
 
 ### Accessibility

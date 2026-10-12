@@ -85,7 +85,7 @@ function usageLines(p, now) {
   const lines = [
     limited(p, now)
       ? `${p.name} limit hit, back ${at(p.limitedUntil, now)}`
-      : p.window.resetsAt && p.window.resetsAt > now ? `${p.name} resets ${at(p.window.resetsAt, now)}` : `${p.name}: no active window`,
+      : `${p.name} ${pct(p.window.usedPct)} · ${p.window.resetsAt && p.window.resetsAt > now ? `resets ${at(p.window.resetsAt, now)}` : 'no active window'}`,
     `   week ${pct(p.week.usedPct)}${p.week.resetsAt && p.week.resetsAt > now ? ` · ${at(p.week.resetsAt, now)}` : ''}`,
   ];
   if (p.error) lines.push(`   ${p.error}`);
@@ -105,6 +105,8 @@ function autopilotLines(a, now) {
   } else {
     lines.push(a.mode === 'paused' && a.task ? `${name}: ${a.task.title}` : name);
   }
+  // What it takes on next, unless it is busy with (or holding) a card of its own.
+  if (a.next && !a.task) lines.push(`Next: ${a.next}`);
   lines.push(`${cards(a.queued)} in This week`);
   return lines;
 }
@@ -117,20 +119,29 @@ function actions(a) {
   return [first, second];
 }
 
-function show(s, note) {
+/**
+ * Draws the status. An alert goes on top (collapsed, its title is the line that shows) and the phone buzzes once
+ * for each new one; every other update is silent. `prev` is the status shown before, to tell a new alert from one
+ * already announced.
+ */
+function show(s, note, prev) {
   const now = Date.now();
   const a = s.autopilot;
-  const body = [headline(s, now), ...(note ? [note] : []), '', ...s.providers.flatMap((p) => usageLines(p, now)), '', ...autopilotLines(a, now)].join('\n');
+  const top = s.offline ? [`Since ${when(s.at, now)} · last status below`] : s.alert ? [s.alert.title, ...(s.alert.body ? [s.alert.body] : [])] : [headline(s, now)];
+  const body = [...top, ...(note ? [note] : []), '', ...s.providers.flatMap((p) => usageLines(p, now)), '', ...autopilotLines(a, now)].join('\n');
+  const fresh = !!s.alert && s.alert.at !== prev?.alert?.at;
   // No large icon: on Android it takes the right of the notification, and the text needs the width.
-  return self.registration.showNotification(`${pct(s.avg)} used · Autopilot ${MODE[a.mode]}`, {
+  return self.registration.showNotification(s.offline ? 'Clauto is offline' : `${pct(s.avg)} used · Autopilot ${MODE[a.mode]}`, {
     tag: TAG,
     body,
     badge: '/badge-96.png',
     timestamp: s.at,
-    silent: true,
-    renotify: false,
+    silent: !fresh,
+    renotify: fresh,
+    ...(fresh ? { vibrate: [80, 60, 80] } : {}),
     data: s,
-    actions: actions(a),
+    // Offline, autopilot can't be reached; Refresh says so, and works again once Clauto is back.
+    actions: s.offline ? [{ action: 'refresh', title: 'Refresh' }] : actions(a),
   });
 }
 
@@ -150,7 +161,7 @@ self.addEventListener('push', (e) => {
   e.waitUntil(current().then((shown) => {
     const latest = shown && (!s || shown.at > s.at) ? shown : s;
     // A push must show something; one that can't be read leaves the last status up.
-    return latest ? show(latest) : self.registration.showNotification('Clauto', { tag: TAG, body: 'Live status', badge: '/badge-96.png', silent: true });
+    return latest ? show(latest, undefined, shown) : self.registration.showNotification('Clauto', { tag: TAG, body: 'Live status', badge: '/badge-96.png', silent: true });
   }));
 });
 
@@ -161,15 +172,17 @@ const post = (path, body) =>
   });
 
 async function act(action, shown) {
+  // The status the server answers with has no alert: the one on top stays for its 10 minutes, without buzzing again.
+  const redraw = (s) => show({ ...s, alert: shown?.alert && Date.now() - shown.alert.at < 10 * 60_000 ? shown.alert : null }, undefined, shown);
   try {
-    if (action === 'refresh') return await show(await post('/api/push/refresh', {}));
+    if (action === 'refresh') return await redraw(await post('/api/push/refresh', {}));
     if (!['start', 'pause', 'pause-after'].includes(action)) return;
     await post('/api/autopilot', { action });
     const r = await fetch('/api/push/status', { credentials: 'same-origin' });
-    return await show(r.ok ? await r.json() : shown);
+    return await (r.ok ? redraw(await r.json()) : show(shown, undefined, shown));
   } catch (err) {
     // Off the tailnet, or Clauto isn't running: say so and leave the last status up.
-    if (shown) return show(shown, `Couldn't reach Clauto (${err?.message || 'offline'})`);
+    if (shown) return show(shown, `Couldn't reach Clauto (${err?.message || 'offline'})`, shown);
   }
 }
 

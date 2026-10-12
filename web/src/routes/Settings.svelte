@@ -852,7 +852,7 @@
               {:else if live === 'unsupported'}This browser can't show it. On Android, open Clauto in Chrome and add it to your home screen.
               {:else if live === 'dev'}Not under the dev server: the service worker that draws it only runs in a build.
               {:else if live === 'denied'}Notifications are blocked. Allow them for this site in your browser's settings.
-              {:else}One notification that stays up to date: average usage and autopilot's state, and every account's usage with when it resets when you expand it. Pause or start autopilot from its buttons.{/if}
+              {:else}One notification that stays up to date: average usage and autopilot's state, and every account's usage with when it resets when you expand it. Pause or start autopilot from its buttons. The events switched on above show on it and buzz once.{/if}
             </p>
           </div>
           {#if live === 'on'}

@@ -5,6 +5,13 @@ import type { WebPush } from './webpush.ts';
 const TOPIC = 'clauto-status';
 /** A phone that is off this long gets the next update instead of a stale one. */
 const TTL_S = 300;
+/** Clauto stopping is news for as long as it stays stopped. */
+const OFFLINE_TTL_S = 24 * 3600;
+/** How long an alert stays on top of the status. */
+const ALERT_MS = 10 * 60_000;
+
+/** What the server builds; the notifier adds the alert. */
+export type LiveBase = Omit<LiveStatus, 'alert'>;
 
 export interface LiveOptions {
   /** With nothing changed, still send this often, so the countdowns stay right to the minute. */
@@ -23,7 +30,8 @@ function shown(s: LiveStatus): string {
   return JSON.stringify([
     s.avg === null ? null : Math.round(s.avg),
     s.providers.map((p) => [p.provider, round(p.window.usedPct), p.window.resetsAt, round(p.week.usedPct), p.week.resetsAt, p.limitedUntil, p.error]),
-    ap.mode, ap.reason, ap.nextWakeAt, ap.queued, ap.task && [ap.task.title, ap.task.project, ap.task.step, ap.task.pick],
+    ap.mode, ap.reason, ap.nextWakeAt, ap.queued, ap.next, ap.task && [ap.task.title, ap.task.project, ap.task.step, ap.task.pick],
+    s.alert?.at ?? null,
   ]);
 }
 const round = (v: number | null) => (v === null ? null : Math.round(v));
@@ -35,8 +43,9 @@ const round = (v: number | null) => (v === null ? null : Math.round(v));
  */
 export class LiveNotifier {
   private push: WebPush;
-  private build: () => LiveStatus;
+  private build: () => LiveBase;
   private now: () => number;
+  private latest: LiveStatus['alert'] = null;
   private o: LiveOptions;
   private lastAt = 0;
   private lastShown = '';
@@ -44,7 +53,7 @@ export class LiveNotifier {
   private timer: NodeJS.Timeout | null = null;
   private sending: Promise<void> = Promise.resolve();
 
-  constructor(push: WebPush, build: () => LiveStatus, now: () => number = Date.now, o: Partial<LiveOptions> = {}) {
+  constructor(push: WebPush, build: () => LiveBase, now: () => number = Date.now, o: Partial<LiveOptions> = {}) {
     this.push = push;
     this.build = build;
     this.now = now;
@@ -59,6 +68,22 @@ export class LiveNotifier {
       this.check(false);
     }, this.o.settleMs);
     this.settle.unref?.();
+  }
+
+  /**
+   * Something happened that is switched on in Settings → Notifications: shown on top of the status at once, and the
+   * phone buzzes for it (see sw.js). It drops off by itself after 10 minutes.
+   */
+  alert(kind: string, title: string, body: string) {
+    const cut = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+    this.latest = { kind, title: cut(title, 120), body: cut(body, 200), at: this.now() };
+    this.check(true);
+  }
+
+  /** The status with the alert, while it is recent. */
+  private status(): LiveStatus {
+    const alert = this.latest && this.now() - this.latest.at < ALERT_MS ? this.latest : null;
+    return { ...this.build(), alert };
   }
 
   /** Looks every few seconds whether the minute's update is due. */
@@ -77,7 +102,7 @@ export class LiveNotifier {
   /** Sends now when what shows changed or the refresh is due (or `force`), keeping changes `minGapMs` apart. */
   check(force: boolean) {
     if (!this.push.count) return;
-    const status = this.build();
+    const status = this.status();
     const key = shown(status);
     const since = this.now() - this.lastAt;
     const changed = key !== this.lastShown;
@@ -100,7 +125,15 @@ export class LiveNotifier {
 
   /** The status right now, to one new device at once (the others are up to date). */
   welcome(sub: Parameters<WebPush['send']>[2]) {
-    this.sending = this.sending.then(() => this.push.send(this.build(), { ttl: TTL_S, topic: TOPIC, urgency: 'normal' }, sub));
+    this.sending = this.sending.then(() => this.push.send(this.status(), { ttl: TTL_S, topic: TOPIC, urgency: 'normal' }, sub));
+    return this.sending;
+  }
+
+  /** As Clauto shuts down: the last status, marked offline, so the phone doesn't show it as current. */
+  goodbye(): Promise<void> {
+    if (!this.push.count) return Promise.resolve();
+    this.stop();
+    this.sending = this.sending.then(() => this.push.send({ ...this.status(), alert: null, offline: true }, { ttl: OFFLINE_TTL_S, topic: TOPIC, urgency: 'normal' }));
     return this.sending;
   }
 

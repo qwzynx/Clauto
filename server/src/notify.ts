@@ -8,6 +8,8 @@ export type NotifyKind = 'blocked' | 'testing' | 'done' | 'limits' | 'errors' | 
 export class Notifier {
   private hub: Hub;
   private settings: () => Settings;
+  /** Each event that is switched on, whether or not desktop notifications are: the phone's live status shows it. */
+  onAlert: ((kind: NotifyKind, title: string, body: string) => void) | null = null;
 
   constructor(hub: Hub, settings: () => Settings) {
     this.hub = hub;
@@ -19,6 +21,7 @@ export class Notifier {
     const level = kind === 'blocked' || kind === 'errors' ? 'error' : kind === 'limits' ? 'warn' : 'info';
     this.hub.send({ type: 'toast', level, title, body });
     const enabled = kind === 'info' ? false : s[kind];
+    if (enabled) this.onAlert?.(kind, title, body);
     if (!s.desktop || !enabled || process.env.CLAUTO_NO_DESKTOP) return;
     desktopNotify(title, body, kind === 'blocked' || kind === 'errors');
   }

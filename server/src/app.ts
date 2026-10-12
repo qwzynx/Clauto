@@ -24,7 +24,7 @@ import { Runner, toSummary } from './runner.ts';
 import { Hub } from './hub.ts';
 import { Notifier } from './notify.ts';
 import { WebPush, parseSubscription } from './webpush.ts';
-import { LiveNotifier } from './live.ts';
+import { LiveNotifier, type LiveBase } from './live.ts';
 import { Autopilot } from './autopilot/loop.ts';
 import { Shipper } from './autopilot/ship.ts';
 import { projectReport } from './autopilot/report.ts';
@@ -106,6 +106,7 @@ export function createApp(
   const notifier = new Notifier(hub, settings);
   const webPush = new WebPush(db, opts.pushFetch);
   const live = new LiveNotifier(webPush, () => liveStatus());
+  notifier.onAlert = (kind, title, body) => live.alert(kind, title, body);
 
   const watcher = new BoardWatcher(db, store, guard, (m) => {
     autopilot.tasks.logEvent({
@@ -263,7 +264,7 @@ export function createApp(
   }
 
   /** What the phone's live status notification shows (see live.ts). Read from memory and the board files, no Git. */
-  function liveStatus(): LiveStatus {
+  function liveStatus(): LiveBase {
     const s = settings();
     const projects = db.listProjects();
     const providers = s.providers.map((p) => {
@@ -272,15 +273,17 @@ export function createApp(
     });
     const known = providers.map((p) => p.window.usedPct).filter((v): v is number => v !== null);
     const ap = autopilot.status;
-    const queued = projects.filter((p) => p.enabled).reduce((n, p) => {
+    // This week over the enabled projects, in their order: how many cards wait, and the one autopilot takes next.
+    const weeks = projects.filter((p) => p.enabled).map((p) => {
       try {
         const file = resolveBoardFile(p.kanbanPath, guard);
-        const week = file && existsSync(file) ? store.view(file).lanes.find((l) => l.name.toLowerCase() === 'this week') : undefined;
-        return n + (week?.cards.length ?? 0);
+        return (file && existsSync(file) ? store.view(file).lanes.find((l) => l.name.toLowerCase() === 'this week')?.cards : undefined) ?? [];
       } catch {
-        return n;
+        return [];
       }
-    }, 0);
+    });
+    const queued = weeks.reduce((n, w) => n + w.length, 0);
+    const next = weeks.find((w) => w.length)?.[0]?.title ?? null;
     const cut = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
     return {
       at: Date.now(),
@@ -294,6 +297,7 @@ export function createApp(
           ? { title: cut(ap.current.title, 120), project: projects.find((p) => p.id === ap.current!.projectId)?.name ?? null, step: cut(ap.current.step, 120), startedAt: ap.current.startedAt, pick: ap.current.pick ?? null }
           : null,
         queued,
+        next: next && cut(next, 120),
       },
     };
   }
@@ -944,11 +948,11 @@ export function createApp(
     return c.json({ subscribed: typeof endpoint === 'string' && webPush.has(endpoint), devices: webPush.count });
   });
   // The notification's buttons: the phone redraws it from this as soon as the button's action is done.
-  app.get('/api/push/status', (c) => c.json(liveStatus()));
+  app.get('/api/push/status', (c) => c.json({ ...liveStatus(), alert: null } satisfies LiveStatus));
   // Its Refresh button: read every account's usage now (the free usage reports, never a prompt).
   app.post('/api/push/refresh', async (c) => {
     await pollUsage(true);
-    return c.json(liveStatus());
+    return c.json({ ...liveStatus(), alert: null } satisfies LiveStatus);
   });
 
   // Clauto as its own app window on this computer, the way `clauto open` and the launcher open it (the desktop
@@ -1133,7 +1137,7 @@ export function createApp(
   const drain = () => autopilot.drain();
   const restartBlocked = () => updates.busy;
 
-  return { app, boot, close, drain, idle, restartBlocked, updates, prune, db, autopilot, shipper, hub, usage, runner, store, estimator, calibrator, auth, webPush, live };
+  return { app, boot, close, drain, idle, restartBlocked, updates, prune, db, autopilot, shipper, hub, usage, runner, store, estimator, calibrator, auth, webPush, live, notifier };
 }
 
 /** A request the client got wrong: the message is shown to them as is. */

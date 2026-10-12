@@ -419,7 +419,7 @@ The API answers only to known host names, and accepts changes only as JSON from 
 
 #### Live status notification
 
-One notification on your phone that stays up to date. Collapsed, it shows the average usage and autopilot's state. Expanded, it shows each account's 5-hour and weekly usage with when it resets (`resets 14:30 · in 2h 10m`), and what autopilot is doing. Its buttons pause or start autopilot, stop it after the current task, or read the usage again.
+One notification on your phone that stays up to date. Collapsed, it shows the average usage and autopilot's state. Expanded, it shows each account's 5-hour and weekly usage with when it resets (`resets 14:30 · in 2h 10m`), and what autopilot is doing. Its buttons pause or start autopilot, stop it after the current task, or read the usage again. The events switched on in **Settings → Notifications** (a card ready or blocked, a limit hit, an error) show on top of it for 10 minutes and buzz once; everything else updates silently. When Clauto shuts down, it says so instead of leaving old numbers up.
 
 1. On the PC, run `tailscale serve --bg 4711` once. Clauto is then at `https://<your-pc>.<tailnet>.ts.net`, and stays there across restarts.
 2. On the phone, open that address in Chrome and choose **Add to Home screen**.
