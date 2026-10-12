@@ -48,9 +48,12 @@
   const bridge = typeof window !== 'undefined' ? window.clautoWidget : undefined;
 
   /** The circle: its radius, the ring's, and how far its centre is from the edge. */
-  const R = 26;
-  const RING = 18;
-  const DIST = 32;
+  const R = 28;
+  const RING = 17;
+  const DIST = 34;
+  /** Every ring's thickness, and the gap between one and the next. */
+  const STROKE = 3;
+  const GAP = 1;
   /** The 5-hour window, for how much of it is left. */
   const WINDOW_MS = 5 * 3600_000;
   /** How far along the edge the circle's fillets reach beyond it. */
@@ -75,8 +78,8 @@
       ? providers().map((p) => ({ p, g: gauges(p)!, source: app.state!.providerUsage[p].source, error: app.state!.providerErrors[p] }))
       : [],
   );
-  // The time left until each provider's 5-hour limit resets: a thin ring of its own around the usage ring,
-  // emptying like a timer, and on hover the countdowns in the middle.
+  // The time left until each provider's 5-hour limit resets: a ring of its own, in its own colour, around the
+  // usage ring, emptying like a timer; on hover the countdowns in the middle.
   const resets = $derived(
     rows.flatMap((r) => {
       const at = r.g.window.resetsAt;
@@ -86,8 +89,9 @@
       return [{ p: r.p, left: countdownShort(at, app.now), clock: `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`, share: Math.min(1, ms / WINDOW_MS) }];
     }),
   );
-  /** One time ring hugs the usage ring's outside; two share that space, in the order the countdowns read. */
-  const timeRadius = (i: number) => (resets.length === 1 ? 22.4 : 21.6 + i * 2.4);
+  /** A ring per provider, empty while its window hasn't started, so each keeps its place; inner first, as the countdowns read. */
+  const timers = $derived(rows.map((r) => ({ p: r.p, share: resets.find((x) => x.p === r.p)?.share ?? 0 })));
+  const timeRadius = (i: number) => RING + (i + 1) * (STROKE + GAP);
 
   let W = $state(340);
   let H = $state(typeof window !== 'undefined' ? window.innerHeight : 800);
@@ -374,7 +378,6 @@
   class:wg-browser={!bridge}
   class:wg-idle={idle}
   class:wg-hidden={hidden || !placed}
-  style:--heat={heat(live ? used : null)}
   bind:clientWidth={W}
   bind:clientHeight={H}
 >
@@ -406,13 +409,16 @@
     <svg class="wg-dial" width={2 * R} height={2 * R} viewBox="0 0 {2 * R} {2 * R}" aria-hidden="true">
       <circle class="wg-track" cx={R} cy={R} r={RING} />
       <circle class="wg-arc" cx={R} cy={R} r={RING} stroke-dasharray="{share * RING_LEN} {RING_LEN}" transform="rotate(-90 {R} {R})" />
-      {#each resets as x, i (x.p)}
+      {#each timers as x, i (x.p)}
         {@const tr = timeRadius(i)}
-        <circle class="wg-time" cx={R} cy={R} r={tr} stroke-dasharray="{x.share * 2 * Math.PI * tr} {2 * Math.PI * tr}" transform="rotate(-90 {R} {R})" />
+        <circle class="wg-time-track" class:wg-codex={x.p === 'codex'} cx={R} cy={R} r={tr} />
+        {#if x.share > 0}
+          <circle class="wg-time" class:wg-codex={x.p === 'codex'} cx={R} cy={R} r={tr} stroke-dasharray="{x.share * 2 * Math.PI * tr} {2 * Math.PI * tr}" transform="rotate(-90 {R} {R})" />
+        {/if}
       {/each}
     </svg>
     <span class="wg-value tabular" class:wg-away={showTimes}>
-      <span class="wg-num">{num(used)}{#if used !== null}<small>%</small>{/if}</span>
+      <span class="wg-num" style:color={live && used !== null && used > 50 ? heatInk(used) : undefined}>{num(used)}{#if used !== null}<small>%</small>{/if}</span>
       <span class="wg-unit">5h</span>
     </span>
     {#if resets.length}
@@ -476,7 +482,6 @@
 
 <style>
   .wg-strip {
-    --heat: var(--neutral);
     position: fixed;
     inset: 0;
     overflow: hidden;
@@ -528,8 +533,8 @@
     position: absolute;
     display: grid;
     place-items: center;
-    width: 52px;
-    height: 52px;
+    width: 56px;
+    height: 56px;
     padding: 0;
     border: 0;
     border-radius: 50%;
@@ -549,27 +554,33 @@
     position: absolute;
     inset: 0;
   }
-  .wg-track {
+  /* Three rings, one weight: the average use in Clauto's usage blue (past 50% the number in the middle warms to amber and red),
+     then a ring per provider in its own colour for how much of its 5-hour window is left, shrinking back to the top. */
+  .wg-track,
+  .wg-time-track {
     fill: none;
     stroke: var(--usage-track);
-    stroke-width: 3.5;
+    stroke-width: 3;
   }
-  .wg-arc {
-    fill: none;
-    stroke: var(--heat);
-    stroke-width: 3.5;
-    stroke-linecap: round;
-    transition:
-      stroke-dasharray var(--dur-4, 320ms) var(--ease-out, ease-out),
-      stroke var(--dur-4, 320ms) var(--ease-out, ease-out);
-  }
-  /* Around the usage ring, a hairline per provider: how much of its 5-hour window is left, shrinking back to the top. */
+  .wg-arc,
   .wg-time {
     fill: none;
-    stroke: var(--ink-3);
-    stroke-width: 1.4;
+    stroke: var(--usage);
+    stroke-width: 3;
     stroke-linecap: round;
     transition: stroke-dasharray var(--dur-4, 320ms) var(--ease-out, ease-out);
+  }
+  .wg-time-track {
+    stroke: color-mix(in oklab, var(--limit) 22%, transparent);
+  }
+  .wg-time {
+    stroke: var(--limit);
+  }
+  .wg-time-track.wg-codex {
+    stroke: color-mix(in oklab, var(--series-aqua) 22%, transparent);
+  }
+  .wg-time.wg-codex {
+    stroke: var(--series-aqua);
   }
   /* The percentage and the countdowns share the middle, one fading out as the other comes in. */
   .wg-value,
