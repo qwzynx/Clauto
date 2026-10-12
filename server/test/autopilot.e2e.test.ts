@@ -1174,6 +1174,37 @@ test('review: revert rejects invalid, pushed and dirty requests and aborts confl
   assert.equal((await apiPost(f, route, { sha: sh(f.repo, 'rev-parse', '--short', 'HEAD') })).status, 200);
 });
 
+test('review: merging without pushing keeps each card’s commits on main, then a push sends them', async () => {
+  const f = fixture(['[own-file] One', '[own-file] Two'], { remote: true });
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 2, 20000, 'both cards in Testing');
+  f.inst.autopilot.pause();
+  const p = f.db.listProjects()[0];
+  const remoteBefore = sh(f.remote, 'rev-parse', 'main');
+  const view = await apiGet(f, `/projects/${p.id}/changes`);
+  const branches = view.branches.map((b: any) => b.branch);
+
+  assert.equal((await apiPost(f, `/projects/${p.id}/ship`, { branches: [], push: false })).status, 409);
+  assert.equal((await apiPost(f, `/projects/${p.id}/ship`, { branches, push: false })).status, 200);
+  await until(() => f.inst.shipper.job(p.id)?.state !== 'running', 15000, 'merge finished');
+  const merged = f.inst.shipper.job(p.id)!;
+  assert.deepEqual([merged.state, merged.error, merged.push, merged.pushed, merged.merged.length], ['done', null, false, false, 2]);
+  assert.equal(sh(f.remote, 'rev-parse', 'main'), remoteBefore);
+  assert.equal(sh(f.repo, 'log', '--merges', '--oneline', 'main'), '');
+  assert.match(readFileSync(f.boardFile, 'utf8'), /merged into main · 1 commit/);
+  const after = await apiGet(f, `/projects/${p.id}/changes`);
+  assert.deepEqual(after.branches, []);
+  // Both cards' own commits wait on main, to try before pushing.
+  assert.equal(after.unpushed.length, 2);
+
+  assert.equal((await apiPost(f, `/projects/${p.id}/ship`, { branches: [] })).status, 200);
+  await until(() => f.inst.shipper.job(p.id)?.state !== 'running', 15000, 'push finished');
+  const pushed = f.inst.shipper.job(p.id)!;
+  assert.deepEqual([pushed.state, pushed.error, pushed.pushed], ['done', null, true]);
+  assert.equal(sh(f.remote, 'rev-parse', 'main'), sh(f.repo, 'rev-parse', 'main'));
+  assert.deepEqual((await apiGet(f, `/projects/${p.id}/changes`)).unpushed, []);
+});
+
 test('review and push: ready branches merge into main as linear history, get pushed, and their cards go to Done', async () => {
   const f = fixture(['[own-file] One', '[own-file] Two'], { remote: true });
   start(f);

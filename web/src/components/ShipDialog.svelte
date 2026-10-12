@@ -149,11 +149,11 @@
   });
   const base = $derived(view?.base ?? project.baseBranch);
   const canShip = $derived(!!view && !view.blocker && !running && !editing && !refineRunning && (chosen.length > 0 || (!!view.remote && view.unpushed.length > 0)));
+  // Merging comes first and pushes nothing, so the merged result can be tried; pushing it is its own step.
   const actionLabel = $derived.by(() => {
-    if (!view) return 'Merge & push';
+    if (!view) return 'Merge';
     if (!chosen.length) return `Push ${plural(view.unpushed.length, 'commit')}`;
-    const cards = plural(totals.cards, 'card');
-    return view.remote ? `Merge ${cards} & push` : `Merge ${cards} into ${base}`;
+    return `Merge ${plural(totals.cards, 'card')} into ${base}`;
   });
 
   function toggle(branch: string) {
@@ -164,14 +164,15 @@
     selected = next;
   }
 
+  /** Merge the picked cards without pushing, or with nothing picked, push what is on the base branch. */
   async function ship(branches = [...selected]) {
     sending = true;
     try {
-      const j = await api.post<ShipJob>(`/projects/${project.id}/ship`, { branches });
+      const j = await api.post<ShipJob>(`/projects/${project.id}/ship`, { branches, push: !branches.length });
       const current = app.ship[project.id];
       if (!current || current.startedAt < j.startedAt || (current.startedAt === j.startedAt && current.state === 'running')) app.ship[project.id] = j;
     } catch (e) {
-      toast('error', branches.length ? 'Could not merge and push' : 'Could not push', (e as Error).message);
+      toast('error', branches.length ? 'Could not merge' : 'Could not push', (e as Error).message);
       load();
     } finally {
       sending = false;
@@ -301,8 +302,9 @@
     </div>
   {:else}
     <p class="intro">
-      {#if view.remote}Merges the cards you pick into <code>{base}</code> (no merge commits), runs the tests and pushes to <code>{view.remote}</code>.
-      {:else}This repo has no remote, so the cards you pick are merged into <code>{base}</code> only.{/if}
+      Merges the cards you pick into <code>{base}</code>, keeping each card's own commits (no merge commits), and runs the tests.
+      {#if view.remote}Nothing is pushed yet: try the merged result, then push it to <code>{view.remote}</code>.
+      {:else}This repo has no remote, so nothing is pushed.{/if}
       {#if view.startsFrom}<code>{base}</code> doesn't exist here yet, so it's created from <code>{view.startsFrom}</code>.{/if}
     </p>
 
@@ -335,12 +337,15 @@
             {:else}<span class="ji bad"><Icon name="circle-x" size={18} /></span>{/if}
             <span>
               {#if job.conflicts.length}Merge conflicts need attention.
-              {:else if job.merged.length}{plural(job.merged.length, 'card')} merged into <code>{base}</code>{job.pushed ? ' and pushed' : ''}.
+              {:else if job.merged.length}{plural(job.merged.length, 'card')} merged into <code>{base}</code>{job.pushed ? ' and pushed' : ''}.{#if !job.push && !job.pushed && view.remote}
+                  Try the merged result, then push it.{/if}
               {:else if job.pushed}Pushed <code>{base}</code>.
               {:else}Nothing was merged.{/if}
             </span>
           </div>
           {#if job.error}<p class="jsub err">{job.error}</p>{/if}
+          <!-- With a remote, the merged result is tried from the unpushed commits below, next to Push. -->
+          {#if job.merged.length && !view.remote}<p class="jsub"><TryButton {project} branch={base} title="merged result on {base}" /></p>{/if}
           {#if job.resolved?.length}<p class="jsub">Clauto resolved merge conflicts in {plural(job.resolved.length, 'branch')} with AI before merging; the tests ran on the result.</p>{/if}
           {#if job.conflicts.length}
             <p class="jsub">{plural(job.conflicts.length, 'branch')} could not be merged in this attempt. {#if job.merged.length}{plural(job.merged.length, 'card')} merged into <code>{base}</code>{job.pushed ? ' and pushed' : ''}.{:else}No cards were merged.{/if}</p>
@@ -352,7 +357,12 @@
     {#if view.unpushed.length}
       <SectionHeading title="On {base}, not pushed yet" count={view.unpushed.length} level={3}>
         {#snippet right()}
-          <button type="button" class="btn btn-primary btn-sm" onclick={() => ship([])} disabled={!canEdit || !view?.remote} aria-busy={running || undefined}>Push commits</button>
+          <span class="pushbar">
+            <TryButton {project} branch={base} title="merged result on {base}" />
+            <button type="button" class="btn btn-primary btn-sm" onclick={() => ship([])} disabled={!canEdit || !view?.remote} aria-busy={running || undefined}>
+              <Icon name="arrow-up" size={14} />Push to {view?.remote}
+            </button>
+          </span>
         {/snippet}
       </SectionHeading>
       <ul class="commits">{#each view.unpushed as c (c.sha)}{@render commitRow(c)}{/each}</ul>
@@ -556,7 +566,7 @@
   {#snippet footer()}
     <p class="totals" aria-live="polite">
       {#if chosen.length}<span class="tabular">{plural(totals.cards, 'card')} · {plural(totals.commits, 'commit')} · {plural(totals.files, 'file')} · <span class="add">+{totals.added}</span> <span class="del">−{totals.removed}</span></span>
-      {:else}Not ready yet? The work stays on its branches until you push.{/if}
+      {:else}Not ready yet? The work stays on its branches until you merge it.{/if}
     </p>
     <button type="button" class="btn btn-ghost" onclick={() => (open = false)} disabled={running || editing}>Not yet</button>
     <button type="button" class="btn btn-primary" onclick={() => ship()} disabled={!canShip} aria-busy={running || undefined}>
@@ -640,6 +650,11 @@
   }
   .jsub.err {
     color: var(--critical-ink);
+  }
+  .pushbar {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
   .commits {
     display: flex;

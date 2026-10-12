@@ -31,7 +31,7 @@ Clauto has no tagged release yet. The installer and `clauto update` follow the `
 - **Git safety.** No pushing unless you allow it, never with force. The AI can't commit, switch branches or rewrite history on its own, and commits carry no AI attribution. A dirty tree or a board missing a lane puts the project on hold with an explanation.
 
 ### Review & push
-- **Review & push.** One dialog per project lists finished branches with their tests, commits and files. *Merge & push* replays them onto the base branch, runs the tests on the result and pushes; *Discard* sends a card back.
+- **Review & push.** One dialog per project lists finished branches with their tests, commits and files. *Merge* replays them onto the base branch, keeping each card's own commits, and runs the tests on the result. Nothing is pushed yet: *Try it* runs the merged result, then *Push* sends it. *Discard* sends a card back.
 - **Automatic conflict resolution.** When a branch conflicts with the base branch, Clauto has the AI resolve it on a cheap but capable model (Sonnet at medium effort on the default ladder, one rung stronger for big conflicts or a retry, within autopilot's range), then continues the rebase and runs the tests on the merged result. Only conflicts it can't settle are left for you, with the reason.
 - **Try it.** Runs a card's branch in a separate worktree and opens the app, without touching your checkout.
 - **Run any branch.** *Run* on a project, in the Projects list or on its page, starts the app from a branch picked from a menu: the base branch, your other local and remote branches, or a card's. A project can have several run commands, such as a backend and a frontend, which start side by side.

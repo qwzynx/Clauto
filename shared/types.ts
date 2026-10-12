@@ -564,6 +564,8 @@ export interface ShipJob {
   state: 'running' | 'done' | 'error';
   step: string;
   startedAt: number;
+  /** The base branch is pushed after merging. Off when merging only, to try the merged result before pushing it. */
+  push: boolean;
   merged: string[];
   /** Merged branches whose conflicts with the base branch Clauto resolved itself (with the AI) on the way. */
   resolved: string[];

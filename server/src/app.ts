@@ -747,9 +747,10 @@ export function createApp(
   app.post('/api/projects/:id/ship', async (c) => {
     const p = db.getProject(Number(c.req.param('id')));
     if (!p) return c.json({ error: 'not found' }, 404);
-    const { branches } = await c.req.json<{ branches: string[] }>();
+    // `push: false` merges only, so the merged result can be tried before it is pushed.
+    const { branches, push } = await c.req.json<{ branches: string[]; push?: boolean }>();
     try {
-      return c.json(await shipper.start(p, Array.isArray(branches) ? branches.map(String) : []));
+      return c.json(await shipper.start(p, Array.isArray(branches) ? branches.map(String) : [], push !== false));
     } catch (e) {
       return c.json({ error: (e as Error).message }, 409);
     }

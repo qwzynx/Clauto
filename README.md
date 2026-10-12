@@ -451,7 +451,7 @@ stateDiagram-v2
   Doing --> Done: auto-Done on
   Doing --> Blocked: question · 2× error · 2× test fail · permission
   Blocked --> Week: you answer and drag it back
-  Testing --> Done: Merge & push
+  Testing --> Done: Merge
   Testing --> Week: Redo it
   Testing --> Backlog: Discard
 ```
@@ -676,7 +676,7 @@ At this pace the budget runs out at 16:40
 
 | | Guarantee |
 | :-: | :-- |
-| 🚫 | **Autopilot never pushes** unless you turn on *Allow pushing* for the project. Even then it only pushes `clauto/*` branches, never with force. The base branch (or the push branch, if set) is pushed only when you press **Merge & push** in *Review & push*. |
+| 🚫 | **Autopilot never pushes** unless you turn on *Allow pushing* for the project. Even then it only pushes `clauto/*` branches, never with force. The base branch (or the push branch, if set) is pushed only when you press **Push** in *Review & push*. |
 | ✍️ | **Commits are yours.** Clauto removes any `Co-Authored-By` or "Generated with" lines, and Claude runs have attribution turned off. |
 | ⏸️ | **A dirty working tree**, or a repo where git has no `user.name`/`user.email` to commit as, puts the project **on hold** with one notification, instead of blocking cards. It resumes by itself once that's fixed. |
 | 🗂️ | **A board file inside the repo**, or in a subfolder of it, is never committed as the AI's work. |
@@ -698,21 +698,22 @@ flowchart LR
   L["📋 Finished clauto/* branches<br/>+ unpushed base commits"] --> P{"Your call"}
   P -- "Not yet" --> K["Everything stays<br/>on its branch"]
   P -- "Discard" --> X["Branch deleted · card to Backlog<br/>(or Redo it / Delete card)"]
-  P -- "Merge & push" --> M["Replay ticked branches<br/>onto base, no merge commits"]
+  P -- "Merge" --> M["Replay ticked branches<br/>onto base, no merge commits"]
   M --> T{"🧪 Tests on<br/>the result"}
-  T -- fail --> RB["↩️ Base reset,<br/>nothing pushed"]
-  T -- pass --> PU["⬆️ Push base<br/>(never force)"]
-  PU --> DN["✅ Cards to Done,<br/>branches deleted"]
+  T -- fail --> RB["↩️ Base reset"]
+  T -- pass --> DN["✅ Cards to Done,<br/>branches deleted"]
+  DN -- "Try it" --> TR["▶️ Run the<br/>merged result"]
+  DN -- "Push" --> PU["⬆️ Push base<br/>(never force)"]
 ```
 
 - The dialog lists each finished `clauto/*` branch with its card, lane, test result, commits and changed files. It also lists commits on the base branch that aren't pushed yet.
 - Cards in Testing or Done are ticked. Cards with partial work from a blocked round aren't ticked by default.
 - **Not yet** closes it. Everything stays on its branch, so you can keep working and come back later.
 - **Discard** deletes the task branch locally and any pushed copies, and moves the card **To Backlog** by default. Choose **Redo it** to send it back to This week or **Delete card** to remove it from the board. If the card runs again, it gets a new branch from the project's current base branch (main by default), with none of the discarded work.
-- **Merge & push** replays the ticked branches onto the base branch one by one, without merge commits, then runs the test command on the result and pushes the base branch (never with force). Merged cards move to Done with a note, and their branches are deleted.
+- **Merge** replays the ticked branches onto the base branch one by one, without merge commits, so every card's own commits stay in the history. Then it runs the test command on the result. Merged cards move to Done with a note, and their branches are deleted. Nothing is pushed yet.
   - A branch that conflicts with what's already on the base branch is skipped and kept, and its card stays where it is.
-  - If the tests fail, the base branch is reset to where it was and nothing is pushed.
-  - If the push fails (e.g. the remote moved on), the merge stays local and the dialog offers to push again.
+  - If the tests fail, the base branch is reset to where it was.
+- The merged commits then show under *On the base branch, not pushed yet*. **Try it** there runs the merged result (see [Running a branch](#running-a-branch-or-trying-a-card)), and **Push** pushes the base branch (never with force). If the push fails (e.g. the remote moved on), the merge stays local and you can push again.
 - Merging is refused while autopilot or a prompt is working in the project, or while the repo has uncommitted changes. Autopilot leaves the project alone while a merge runs.
 
 ### Refining a card
@@ -723,7 +724,7 @@ Close but not quite right? Press **Refine** on a card in *Review & push*, say wh
 - What the AI changes is committed on the branch, the test command runs again, and the card gets a `refined in review` note. The card stays where it is.
 - Its output streams into the dialog. **Stop** ends it, and anything it changed by then is kept as a work-in-progress commit, which you can drop.
 - A follow-up that breaks the tests is still committed, but the branch shows *tests failed*. Prompt again to fix it, or drop the commit.
-- While it runs, autopilot, prompts and merges leave the project alone. It uses the same checks as **Merge & push**: autopilot can't be working in the project and the repo can't have uncommitted changes.
+- While it runs, autopilot, prompts and merges leave the project alone. It uses the same checks as **Merge**: autopilot can't be working in the project and the repo can't have uncommitted changes.
 
 ### Running a branch or trying a card
 

@@ -25,7 +25,9 @@ const live = (j: RefineJob | null): j is RefineJob => j?.state === 'queued' || j
 /**
  * The review-and-push flow for a project, which works like a pull request: list the
  * finished clauto/* branches, then merge the chosen ones into the base branch (as a
- * linear history, without merge commits), run the tests and push the base branch.
+ * linear history, without merge commits, so every card's own commits stay visible) and
+ * run the tests. Pushing the base branch can be a step of its own, so the merged result
+ * can be tried first.
  */
 export class Shipper {
   private c: Ctx;
@@ -214,16 +216,19 @@ export class Shipper {
     return null;
   }
 
-  /** Validate, then merge and push in the background. Progress arrives as 'ship' events. */
-  async start(p: Project, selected: string[]): Promise<ShipJob> {
+  /**
+   * Validate, then merge in the background and, when `push` is set, push the base branch afterwards (with nothing
+   * selected, only push). Progress arrives as 'ship' events.
+   */
+  async start(p: Project, selected: string[], push = true): Promise<ShipJob> {
     // Hold first, then check: autopilot can't pick up a card in between.
     this.hold(p.id);
     try {
       const view = await this.changes(p);
       if (view.blocker) throw new Error(view.blocker);
       const branches = view.branches.filter((b) => selected.includes(b.branch));
-      if (!branches.length && !(view.remote && view.unpushed.length)) throw new Error('Nothing to merge or push.');
-      const job: ShipJob = { projectId: p.id, state: 'running', step: 'starting', startedAt: Date.now(), merged: [], resolved: [], conflicts: [], pushed: false, error: null };
+      if (!branches.length && !(push && view.remote && view.unpushed.length)) throw new Error(push ? 'Nothing to merge or push.' : 'Pick the cards to merge.');
+      const job: ShipJob = { projectId: p.id, state: 'running', step: 'starting', startedAt: Date.now(), push: push && !!view.remote, merged: [], resolved: [], conflicts: [], pushed: false, error: null };
       this.jobs.set(p.id, job);
       this.emit(job);
       void this.run(p, view, branches, job).finally(() => this.release(p.id));
@@ -649,13 +654,13 @@ export class Shipper {
           const last = test.output.trim().split('\n').slice(-3).join(' | ');
           job.merged = [];
           job.resolved = [];
-          throw new Error(`Tests failed after merging, so nothing was pushed and ${base} is back where it was. ${last}`);
+          throw new Error(`Tests failed after merging, so ${job.push ? 'nothing was pushed and ' : ''}${base} is back where it was. ${last}`);
         }
       }
 
       rememberReviewWork(this.c.db, p.id, work);
 
-      if (remote && (job.merged.length || view.unpushed.length)) {
+      if (remote && job.push && (job.merged.length || view.unpushed.length)) {
         const tracking = `refs/remotes/${remote}/${base}`;
         const commits = await g.commits(dir, (await g.refExists(dir, tracking)) ? `${tracking}..${base}` : base);
         const head = await g.revParse(dir, base);
@@ -681,7 +686,7 @@ export class Shipper {
     const what = `${job.merged.length} card${job.merged.length === 1 ? '' : 's'} merged${job.pushed ? ' and pushed' : ''}`;
     if (job.conflicts.length) this.c.notifier.send('errors', `${p.name}: merge conflicts need attention`, `${what}. ${job.conflicts.map((c) => c.title).join(', ')} could not be merged. Open Review & push and choose Resolve conflicts.${job.error ? ` ${job.error}` : ''}`);
     else if (job.state === 'done') this.c.notifier.send('info', `${p.name}: ${what}`, '');
-    else this.c.notifier.send('errors', `${p.name}: merge and push failed`, job.error ?? '');
+    else this.c.notifier.send('errors', `${p.name}: ${job.push ? 'merge and push' : 'merge'} failed`, job.error ?? '');
   }
 
   /**

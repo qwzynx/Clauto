@@ -136,7 +136,7 @@
               <tr>
                 <th scope="row"><strong>Your git remotes</strong></th>
                 <td>Commits on your branches</td>
-                <td>Only when you press <strong>Merge &amp; push</strong>, or when you turn on <em>Allow pushing</em> for a project</td>
+                <td>Only when you press <strong>Push</strong> in Review &amp; push, or when you turn on <em>Allow pushing</em> for a project</td>
               </tr>
               <tr>
                 <th scope="row"><strong>Your operating system’s notifications</strong></th>
