@@ -25,7 +25,7 @@
 </script>
 
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount } from 'svelte';
   import { PROVIDER_NAMES, PROVIDER_SHORT, type Provider } from '../../../shared/types.ts';
   import { app, providers } from '../lib/store.svelte.ts';
   import { setDesktopWidget } from '../lib/actions.ts';
@@ -47,9 +47,11 @@
   const bridge = typeof window !== 'undefined' ? window.clautoWidget : undefined;
 
   /** The circle: its radius, the ring's, and how far its centre is from the edge. */
-  const R = 24;
+  const R = 26;
   const RING = 18;
-  const DIST = 30;
+  const DIST = 32;
+  /** The 5-hour window, for how much of it is left. */
+  const WINDOW_MS = 5 * 3600_000;
   /** How far along the edge the circle's fillets reach beyond it. */
   const SPREAD = 30;
   /** The open panel: its width, half its header's height (the circle sits in the middle of it), its fillets. */
@@ -72,10 +74,19 @@
       ? providers().map((p) => ({ p, g: gauges(p)!, source: app.state!.providerUsage[p].source, error: app.state!.providerErrors[p] }))
       : [],
   );
-  // Inside the folded circle, under its ring, the time left until each provider's 5-hour limit resets.
+  // The time left until each provider's 5-hour limit resets: a thin ring of its own around the usage ring,
+  // emptying like a timer, and on hover the countdowns in the middle.
   const resets = $derived(
-    rows.flatMap((r) => (r.g.window.resetsAt && r.g.window.resetsAt > app.now ? [{ p: r.p, left: countdownShort(r.g.window.resetsAt, app.now) }] : [])),
+    rows.flatMap((r) => {
+      const at = r.g.window.resetsAt;
+      if (!at || at <= app.now) return [];
+      const ms = at - app.now;
+      const m = Math.ceil(ms / 60_000);
+      return [{ p: r.p, left: countdownShort(at, app.now), clock: `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`, share: Math.min(1, ms / WINDOW_MS) }];
+    }),
   );
+  /** One time ring hugs the usage ring's outside; two share that space, in the order the countdowns read. */
+  const timeRadius = (i: number) => (resets.length === 1 ? 22.4 : 21.6 + i * 2.4);
 
   let W = $state(340);
   let H = $state(typeof window !== 'undefined' ? window.innerHeight : 800);
@@ -99,17 +110,8 @@
   let hidden = $state(false);
   let bodyNatural = $state(0);
 
-  /** Each reset countdown's line; the circle draws longer, as a capsule, to hold them under its ring. */
-  const LINE = 12;
-  const ext = $derived(resets.length ? 14 + LINE * resets.length : 0);
-
   const minCy = R + SPREAD + 6;
-  const clampCy = (y: number) => Math.min(Math.max(y, minCy), Math.max(minCy, H - minCy - ext));
-  // Kept on the screen when the capsule grows or the screen shrinks.
-  $effect(() => {
-    const c = clampCy(untrack(() => cy));
-    if (placed && c !== untrack(() => cy)) cy = c;
-  });
+  const clampCy = (y: number) => Math.min(Math.max(y, minCy), Math.max(minCy, H - minCy));
 
   onMount(() => {
     document.documentElement.classList.add('widget-mode');
@@ -140,13 +142,9 @@
   const panelBottom = $derived(dir === 'down' ? cy + HEAD + bodyShown + 10 : cy + HEAD);
   const bodyTop = $derived(dir === 'down' ? cy + HEAD - 2 : cy - HEAD - bodyShown + 2);
 
-  // Carried off the edge, it draws back into a circle.
-  const folded = $derived(blob({ w: W, cy, dist, r: R, attach, spread: SPREAD, ext: ext * attach }));
+  const folded = $derived(blob({ w: W, cy, dist, r: R, attach, spread: SPREAD }));
   const opened = $derived(panel({ w: W, top: panelTop, bottom: panelBottom, width: PW, fillet: FILLET }));
   const shape = $derived(t === 0 ? folded : morph(folded, opened, t));
-  // The countdowns give way to the panel as it opens, and to the circle when it is carried off the edge.
-  const resetsShown = $derived(Math.max(0, 1 - Math.min(1, t) * 2.5) * attach);
-
   // ---- motion: one tween per thing that moves, a new one replacing the last ----
   function channel() {
     let id = 0;
@@ -345,6 +343,8 @@
     `opacity: ${content}; transform: translateX(${(1 - content) * 14 * (edge === 'right' ? 1 : -1)}px); visibility: ${content > 0.01 ? 'visible' : 'hidden'};`,
   );
   const idle = $derived(!open && t === 0 && !hovering && !press);
+  // Pointed at while folded, the middle of the circle swaps the percentage for the countdowns.
+  const showTimes = $derived(resets.length > 0 && hovering && !open && t === 0 && !press);
   // Clauto's own app window, as the launcher opens it; a browser tab only if that can't be done.
   async function openApp() {
     try {
@@ -382,7 +382,7 @@
   <button
     type="button"
     class="wg-dot wg-hit"
-    style="{edge}: {dist - R}px; top: {cy - R}px; height: {2 * R + (resetsShown > 0.01 ? ext * attach : 0)}px"
+    style="{edge}: {dist - R}px; top: {cy - R}px"
     aria-label={open ? 'Hide details' : `${summary}. Show details`}
     aria-expanded={open}
     title={open ? undefined : summary}
@@ -392,20 +392,22 @@
     onpointercancel={up}
     onclick={click}
   >
-    <span class="wg-face">
-      <svg class="wg-dial" width={2 * R} height={2 * R} viewBox="0 0 48 48" aria-hidden="true">
-        <circle class="wg-track" cx="24" cy="24" r={RING} />
-        <circle class="wg-arc" cx="24" cy="24" r={RING} stroke-dasharray="{share * RING_LEN} {RING_LEN}" transform="rotate(-90 24 24)" />
-      </svg>
-      <span class="wg-value tabular">
-        <span class="wg-num">{num(used)}{#if used !== null}<small>%</small>{/if}</span>
-        <span class="wg-unit">5h</span>
-      </span>
+    <svg class="wg-dial" width={2 * R} height={2 * R} viewBox="0 0 {2 * R} {2 * R}" aria-hidden="true">
+      <circle class="wg-track" cx={R} cy={R} r={RING} />
+      <circle class="wg-arc" cx={R} cy={R} r={RING} stroke-dasharray="{share * RING_LEN} {RING_LEN}" transform="rotate(-90 {R} {R})" />
+      {#each resets as x, i (x.p)}
+        {@const tr = timeRadius(i)}
+        <circle class="wg-time" cx={R} cy={R} r={tr} stroke-dasharray="{x.share * 2 * Math.PI * tr} {2 * Math.PI * tr}" transform="rotate(-90 {R} {R})" />
+      {/each}
+    </svg>
+    <span class="wg-value tabular" class:wg-away={showTimes}>
+      <span class="wg-num">{num(used)}{#if used !== null}<small>%</small>{/if}</span>
+      <span class="wg-unit">5h</span>
     </span>
     {#if resets.length}
-      <span class="wg-resets tabular" style="opacity: {resetsShown}; visibility: {resetsShown > 0.01 ? 'visible' : 'hidden'}" aria-hidden="true">
+      <span class="wg-times tabular" class:wg-away={!showTimes} aria-hidden="true">
         {#each resets as x (x.p)}
-          <span class="wg-reset"><span class="wg-mark" class:wg-codex={x.p === 'codex'}>{x.p === 'claude' ? '✳' : '⌘'}</span>{x.left}</span>
+          <span class="wg-time-line"><span class="wg-mark" class:wg-codex={x.p === 'codex'}>{x.p === 'claude' ? '✳' : '⌘'}</span>{x.clock}</span>
         {/each}
       </span>
     {/if}
@@ -513,14 +515,13 @@
 
   .wg-dot {
     position: absolute;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    width: 48px;
-    height: 48px;
+    display: grid;
+    place-items: center;
+    width: 52px;
+    height: 52px;
     padding: 0;
     border: 0;
-    border-radius: 24px;
+    border-radius: 50%;
     background: none;
     color: var(--ink-1);
     cursor: grab;
@@ -533,52 +534,9 @@
   .wg-dot[aria-expanded='true'] {
     cursor: pointer;
   }
-  .wg-face {
-    position: relative;
-    display: grid;
-    flex: none;
-    place-items: center;
-    width: 48px;
-    height: 48px;
-  }
   .wg-dial {
     position: absolute;
     inset: 0;
-  }
-  /* Under the ring, past a short hairline: when each provider's 5-hour limit resets. */
-  .wg-resets {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    margin-top: -3px;
-    color: var(--ink-3);
-    font-size: 9px;
-    font-weight: 600;
-    line-height: 12px;
-    letter-spacing: -0.01em;
-    white-space: nowrap;
-  }
-  .wg-resets::before {
-    content: '';
-    width: 16px;
-    height: 1px;
-    margin-bottom: 3px;
-    background: var(--line);
-  }
-  .wg-reset {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-  }
-  /* The capsule reaches on to the edge, so the countdowns sit a little that way. */
-  .wg-right .wg-reset {
-    transform: translateX(2px);
-  }
-  .wg-left .wg-reset {
-    transform: translateX(-2px);
-  }
-  .wg-reset .wg-mark {
-    font-size: 8px;
   }
   .wg-track {
     fill: none;
@@ -593,6 +551,47 @@
     transition:
       stroke-dasharray var(--dur-4, 320ms) var(--ease-out, ease-out),
       stroke var(--dur-4, 320ms) var(--ease-out, ease-out);
+  }
+  /* Around the usage ring, a hairline per provider: how much of its 5-hour window is left, shrinking back to the top. */
+  .wg-time {
+    fill: none;
+    stroke: var(--ink-3);
+    stroke-width: 1.4;
+    stroke-linecap: round;
+    transition: stroke-dasharray var(--dur-4, 320ms) var(--ease-out, ease-out);
+  }
+  /* The percentage and the countdowns share the middle, one fading out as the other comes in. */
+  .wg-value,
+  .wg-times {
+    grid-area: 1 / 1;
+    transition:
+      opacity var(--dur-2, 160ms) var(--ease-out, ease-out),
+      transform var(--dur-2, 160ms) var(--ease-out, ease-out);
+  }
+  .wg-away {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  .wg-times {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    font-size: 9px;
+    font-weight: 650;
+    line-height: 10px;
+    letter-spacing: -0.02em;
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+  .wg-time-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .wg-time-line .wg-mark {
+    font-size: 7px;
   }
   .wg-value {
     position: relative;
