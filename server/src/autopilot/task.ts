@@ -358,9 +358,14 @@ export class TaskRunner {
   }
 
   pending(): TaskRow | undefined {
+    return this.waiting()[0];
+  }
+
+  /** Every unfinished task, oldest first. More than one when a task set aside for its provider's limit let another start. */
+  waiting(): TaskRow[] {
     return this.c.db.sql
-      .prepare(`SELECT * FROM tasks WHERE state IN (${ACTIVE_STATES.map(() => '?').join(',')}) ORDER BY id LIMIT 1`)
-      .get(...ACTIVE_STATES) as unknown as TaskRow | undefined;
+      .prepare(`SELECT * FROM tasks WHERE state IN (${ACTIVE_STATES.map(() => '?').join(',')}) ORDER BY id`)
+      .all(...ACTIVE_STATES) as unknown as TaskRow[];
   }
 
   private update(id: number, fields: Partial<TaskRow>) {

@@ -669,6 +669,7 @@ At this pace the budget runs out at 16:40
 | 🌙 **Active hours** | Optional. Limits when autopilot runs, e.g. only at night (default window 23:00–07:00 when enabled). |
 
 - While a task waits (paused, outside active hours, or for a limit or an outage), its unfinished changes are **parked in a temporary commit** on its branch and your checkout goes back to the base branch, so your own work isn't mixed into the card's. Resuming restores them exactly as the AI left them; the temporary commit never reaches the final history. If you left uncommitted changes of your own in the meantime, the task waits for you to commit or stash them.
+- A task held by its provider's limits (a usage limit, the window budget, the weekly cap or an outage) **steps aside** instead of holding up the board. Autopilot moves on to cards another provider can run, such as cards on Auto or in projects set to the other provider, and the task continues first as soon as its own provider has room again.
 - If **three cards in a row** are blocked because their runs keep erroring (an expired login, a broken CLI), autopilot pauses with a notification instead of blocking the whole lane.
 
 ### Git safety

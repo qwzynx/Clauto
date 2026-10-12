@@ -214,10 +214,12 @@ export class Autopilot {
       return;
     }
     this.set({ enabled: false });
-    const task = this.tasks.pending();
-    const p = task && this.c.db.getProject(task.project_id);
-    const file = p && this.boardFile(p);
-    if (task && p && file) await this.tasks.block(p, file, task, 'Stopped by user.');
+    // Nothing running: every unfinished task stops, including any set aside for a provider's limits.
+    for (const task of this.tasks.waiting()) {
+      const p = this.c.db.getProject(task.project_id);
+      const file = p && this.boardFile(p);
+      if (p && file) await this.tasks.block(p, file, task, 'Stopped by user.');
+    }
     this.rest();
   }
 
@@ -291,7 +293,7 @@ export class Autopilot {
 
   /** Is autopilot working in (or about to resume a task in) this project? */
   busyIn(projectId: number): boolean {
-    return (this.busy && this.status.current?.projectId === projectId) || this.tasks.pending()?.project_id === projectId;
+    return (this.busy && this.status.current?.projectId === projectId) || this.tasks.waiting().some((t) => t.project_id === projectId);
   }
 
   drain(on = true) {
@@ -381,21 +383,22 @@ export class Autopilot {
   private async pass() {
     if (this.draining) return;
     if (!this.status.enabled) {
-      const task = this.tasks.pending();
-      if (task) await this.park(task, this.paused ? WAITING.paused! : 'autopilot is off');
+      for (const task of this.tasks.waiting()) await this.park(task, this.paused ? WAITING.paused! : 'autopilot is off');
       return this.rest();
     }
     const settings = this.c.settings();
     if (!inActiveHours(settings.activeHours)) {
       const hours = `outside active hours (${settings.activeHours.start}–${settings.activeHours.end})`;
-      const task = this.tasks.pending();
-      if (task) await this.park(task, hours);
+      for (const task of this.tasks.waiting()) await this.park(task, hours);
       return this.sleepUntil(nextActiveStart(settings.activeHours), hours);
     }
 
-    // 1. An unfinished task always goes first, so nothing is ever started twice.
-    const pending = this.tasks.pending();
-    if (pending) {
+    // 1. An unfinished task goes first, so nothing is ever started twice. One held by its provider's limits
+    // (a usage limit, budget, cap or outage) steps aside instead: its edits are parked on its branch, it
+    // continues once that provider has room again, and meanwhile other cards may run on another provider.
+    let earliest = Date.now() + IDLE_POLL_MS;
+    const reasons: string[] = [];
+    for (const pending of this.tasks.waiting()) {
       if (this.held.has(pending.project_id)) return this.sleepUntil(Date.now() + 5000, 'waiting for a merge to finish');
       const provider = taskProvider(pending);
       let gate = this.gate(0, provider);
@@ -407,9 +410,18 @@ export class Autopilot {
       }
       if (gate) {
         // Waiting for hours: the user's checkout is theirs meanwhile.
-        await this.park(pending, gate.reason);
-        return this.sleepUntil(gate.until, gate.reason);
+        if (!(await this.park(pending, gate.reason))) return this.sleepUntil(gate.until, gate.reason);
+        if (!this.status.enabled) return this.rest();
+        const key = `aside:${pending.id}`;
+        if (!this.warned.has(key)) {
+          this.warned.add(key);
+          this.c.notifier.send('limits', `Task set aside: ${pending.title}`, `${gate.reason}. It continues once ${PROVIDER_NAMES[provider]} has room again; meanwhile autopilot works on cards another provider can run.`);
+        }
+        reasons.push(`"${pending.title}" set aside: ${gate.reason}`);
+        earliest = Math.min(earliest, gate.until);
+        continue;
       }
+      this.warned.delete(`aside:${pending.id}`);
       // The user's own edits in the checkout must never be swept into the card's commit.
       const clash = await this.tasks.resumeBlocker(pending);
       if (!this.status.enabled) return this.rest();
@@ -427,8 +439,6 @@ export class Autopilot {
     }
 
     // 2. Otherwise the top card of This week, projects in priority order.
-    let earliest = Date.now() + IDLE_POLL_MS;
-    const reasons: string[] = [];
     const checked = new Set<Provider>();
     for (const p of this.c.db.listProjects()) {
       if (!p.enabled || this.held.has(p.id)) continue;
@@ -937,14 +947,20 @@ export class Autopilot {
     this.abort = new AbortController();
     if (resumed) this.c.notifier.send('info', 'Resuming task', resumed.title);
     let retryIn = 2000;
+    const before = new Set(this.tasks.waiting().map((t) => t.id));
     try {
       const outcome = await fn();
-      const waiting = this.tasks.pending();
+      // The task that just ran, if it is still unfinished: the one resumed, or the one this run started.
+      const waiting = this.tasks.waiting().find((t) => (resumed ? t.id === resumed.id : !before.has(t.id)));
       provider = waiting ? taskProvider(waiting) : provider;
       if (outcome === 'unavailable') this.markDown(waiting ? this.tasks.unavailableError : this.ideas.unavailableError, provider);
       if (outcome === 'rate-limited') {
         if (!this.c.runner.usageFor(provider).state().rateLimitedUntil) this.c.db.setMeta(metaKey('limitHitUnknown', provider), Date.now());
-        if (waiting) this.c.notifier.send('limits', 'Usage limit hit', 'Autopilot will continue this task after the limit resets.');
+        if (waiting) {
+          // This says it already: the next pass sets the task aside without telling again.
+          this.warned.add(`aside:${waiting.id}`);
+          this.c.notifier.send('limits', 'Usage limit hit', 'Autopilot sets this task aside until the limit resets, and works on cards another provider can run meanwhile.');
+        }
       }
       // The task waits (pause, limit, outage, budget): its edits go on the branch and the user's checkout is theirs again.
       const why = WAITING[outcome];
@@ -998,13 +1014,17 @@ export class Autopilot {
   }
 
   /** Step a waiting task aside (see TaskRunner.park); a failure is told once, not on every pass. */
-  private async park(task: TaskRow, why: string) {
+  private async park(task: TaskRow, why: string): Promise<boolean> {
     const err = await this.tasks.park(task, why);
     const key = `park:${task.id}`;
-    if (!err) return void this.warned.delete(key);
-    if (this.warned.has(key)) return;
+    if (!err) {
+      this.warned.delete(key);
+      return true;
+    }
+    if (this.warned.has(key)) return false;
     this.warned.add(key);
     this.c.notifier.send('errors', `Could not step aside: ${task.title}`, `${err}. Its changes stay in your checkout on ${task.branch} until it continues.`);
+    return false;
   }
 
   private boardFile(p: Project): string | null {
