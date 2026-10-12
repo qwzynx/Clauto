@@ -1,6 +1,6 @@
 // App-shell cache so Clauto opens like an app. API calls always go to the network.
 // Bump the version when what is cached here changes; activate drops every older cache.
-const CACHE = 'clauto-v2';
+const CACHE = 'clauto-v3';
 const SHELL = ['/', '/icon.svg', '/manifest.webmanifest'];
 // Files that never change under the same name: Vite hashes everything in /assets/, icons and the manifest are fixed.
 const STATIC = new Set(['/icon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/manifest.webmanifest']);
@@ -31,8 +31,9 @@ self.addEventListener('fetch', (e) => {
 
   if (req.mode === 'navigate') {
     // Every page is the same app shell. Network first so an update shows up at once, the cached shell when offline.
+    // Past the browser's own cache too, which may still hold the page from before an update.
     const html = (res) => (res.headers.get('content-type') ?? '').includes('text/html');
-    e.respondWith(fetch(req).then((res) => (html(res) ? remember('/', res) : res)).catch(() => caches.match('/').then((r) => r || Response.error())));
+    e.respondWith(fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }).then((res) => (html(res) ? remember('/', res) : res)).catch(() => caches.match('/').then((r) => r || Response.error())));
     return;
   }
   if (url.pathname.startsWith('/assets/') || STATIC.has(url.pathname)) {

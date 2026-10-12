@@ -982,8 +982,15 @@ export function createApp(
   // static web UI (built by `npm run build`)
   const dist = join(ROOT, 'web/dist');
   if (existsSync(dist)) {
-    app.use('/*', serveStatic({ root: relativeToCwd(dist) }));
-    app.get('*', (c) => c.html(readFileSync(join(dist, 'index.html'), 'utf8')));
+    // Hashed assets never change under their name. Everything else, the page above all, is checked with the server
+    // every time: with only a Last-Modified date a browser (or the desktop widget) keeps loading the old build for
+    // hours after an update.
+    const caching = (path: string) => (/[\\/]assets[\\/]/.test(path) ? 'public, max-age=31536000, immutable' : 'no-cache');
+    app.use('/*', serveStatic({ root: relativeToCwd(dist), onFound: (path, c) => c.header('Cache-Control', caching(path)) }));
+    app.get('*', (c) => {
+      c.header('Cache-Control', 'no-cache');
+      return c.html(readFileSync(join(dist, 'index.html'), 'utf8'));
+    });
   } else {
     app.get('/', (c) => c.text('Clauto API is running. Build the UI with `npm run build`, or use `npm run dev` for the dev server.'));
   }

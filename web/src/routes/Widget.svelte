@@ -134,6 +134,16 @@
     return () => document.documentElement.classList.remove('widget-mode');
   });
 
+  // The widget's window outlives Clauto's restarts and only reconnects, so after one (an update, most of
+  // all) it reloads to run the build the server now serves.
+  let instance: string | null = null;
+  $effect(() => {
+    const id = app.state?.update.instanceId;
+    if (!id) return;
+    if (instance === null) instance = id;
+    else if (id !== instance) location.reload();
+  });
+
   // ---- the panel: which way it opens from the circle, and how much of it fits ----
   const roomDown = $derived(H - FILLET - 26 - (cy + HEAD));
   const roomUp = $derived(cy - HEAD - FILLET - 26);
