@@ -1,5 +1,5 @@
 // The desktop widget's outline: one closed path that grows out of the side of the screen. Folded it is a
-// circle joined to the edge by two curved fillets; open it is a panel joined to the edge the same way.
+// circle, or a capsule when it is drawn longer, joined to the edge by two curved fillets; open it is a panel joined to the edge the same way.
 // Both are the same seven cubic pieces, so one turns into the other by moving their points (morph).
 // Drawn for the right side of the screen (the edge is x = w); the left side mirrors it.
 
@@ -49,26 +49,35 @@ export interface BlobOpts {
   attach: number;
   /** How far along the edge the fillets spread beyond the circle. */
   spread?: number;
+  /** How much longer than a circle it is drawn downwards, as a capsule. */
+  ext?: number;
 }
 
-/** The folded widget: a circle grown out of the edge. */
-export function blob({ w, cy, dist, r, attach, spread = 30 }: BlobOpts): Shape {
+/** The folded widget: a circle (or a capsule) grown out of the edge. */
+export function blob({ w, cy, dist, r, attach, spread = 30, ext = 0 }: BlobOpts): Shape {
   const cx = w - dist;
-  const step = (BOTTOM - TOP) / 5;
-  const side = Array.from({ length: 5 }, (_, i) => arc(cx, cy, r, TOP + i * step, TOP + (i + 1) * step));
+  // The far side: the upper half-circle, straight down by `ext`, the lower half-circle.
+  const low = cy + ext;
+  const side: Seg[] = [
+    arc(cx, cy, r, TOP, 140),
+    arc(cx, cy, r, 140, 180),
+    line(on(cx, cy, r, 180), on(cx, low, r, 180)),
+    arc(cx, low, r, 180, 220),
+    arc(cx, low, r, 220, BOTTOM),
+  ];
   const T = on(cx, cy, r, TOP);
-  const B = on(cx, cy, r, BOTTOM);
+  const B = on(cx, low, r, BOTTOM);
   // Joined: fillets that leave the edge along it and meet the circle along its curve.
   const f = r + spread;
   const pull = spread * 0.85;
   const bend = Math.min(dist, r) * 0.9;
   const joinedStart: Pt = [w, cy - f];
   const joinedTop: Seg = [[w, cy - f + pull], [T[0] + bend * Math.sin(rad(TOP)), T[1] + bend * Math.cos(rad(TOP))], T];
-  const joinedBottom: Seg = [[B[0] - bend * Math.sin(rad(BOTTOM)), B[1] - bend * Math.cos(rad(BOTTOM))], [w, cy + f - pull], [w, cy + f]];
+  const joinedBottom: Seg = [[B[0] - bend * Math.sin(rad(BOTTOM)), B[1] - bend * Math.cos(rad(BOTTOM))], [w, low + f - pull], [w, low + f]];
   // Loose: the rest of the circle, so nothing reaches the edge.
   const looseStart = on(cx, cy, r, 0);
   const looseTop = arc(cx, cy, r, 0, TOP);
-  const looseBottom = arc(cx, cy, r, BOTTOM, 360);
+  const looseBottom = arc(cx, low, r, BOTTOM, 360);
   const t = Math.max(0, Math.min(1, attach));
   return {
     start: mixPt(looseStart, joinedStart, t),

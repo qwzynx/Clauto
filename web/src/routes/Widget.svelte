@@ -25,7 +25,7 @@
 </script>
 
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { PROVIDER_NAMES, PROVIDER_SHORT, type Provider } from '../../../shared/types.ts';
   import { app, providers } from '../lib/store.svelte.ts';
   import { setDesktopWidget } from '../lib/actions.ts';
@@ -72,7 +72,7 @@
       ? providers().map((p) => ({ p, g: gauges(p)!, source: app.state!.providerUsage[p].source, error: app.state!.providerErrors[p] }))
       : [],
   );
-  // Under the folded circle, a small tab per provider with the time left until its 5-hour limit resets.
+  // Inside the folded circle, under its ring, the time left until each provider's 5-hour limit resets.
   const resets = $derived(
     rows.flatMap((r) => (r.g.window.resetsAt && r.g.window.resetsAt > app.now ? [{ p: r.p, left: countdownShort(r.g.window.resetsAt, app.now) }] : [])),
   );
@@ -98,11 +98,18 @@
   /** For the frame the window jumps to the other side, so nothing flashes in between. */
   let hidden = $state(false);
   let bodyNatural = $state(0);
-  let tabsW = $state(0);
-  let tabsH = $state(0);
+
+  /** Each reset countdown's line; the circle draws longer, as a capsule, to hold them under its ring. */
+  const LINE = 12;
+  const ext = $derived(resets.length ? 14 + LINE * resets.length : 0);
 
   const minCy = R + SPREAD + 6;
-  const clampCy = (y: number) => Math.min(Math.max(y, minCy), Math.max(minCy, H - minCy));
+  const clampCy = (y: number) => Math.min(Math.max(y, minCy), Math.max(minCy, H - minCy - ext));
+  // Kept on the screen when the capsule grows or the screen shrinks.
+  $effect(() => {
+    const c = clampCy(untrack(() => cy));
+    if (placed && c !== untrack(() => cy)) cy = c;
+  });
 
   onMount(() => {
     document.documentElement.classList.add('widget-mode');
@@ -133,16 +140,12 @@
   const panelBottom = $derived(dir === 'down' ? cy + HEAD + bodyShown + 10 : cy + HEAD);
   const bodyTop = $derived(dir === 'down' ? cy + HEAD - 2 : cy - HEAD - bodyShown + 2);
 
-  const folded = $derived(blob({ w: W, cy, dist, r: R, attach, spread: SPREAD }));
+  // Carried off the edge, it draws back into a circle.
+  const folded = $derived(blob({ w: W, cy, dist, r: R, attach, spread: SPREAD, ext: ext * attach }));
   const opened = $derived(panel({ w: W, top: panelTop, bottom: panelBottom, width: PW, fillet: FILLET }));
   const shape = $derived(t === 0 ? folded : morph(folded, opened, t));
-
-  // The reset tabs sit below the circle's lower fillet, or above its upper one when the screen ends first.
-  const TAB_GAP = 4;
-  const tabsUp = $derived(cy + R + SPREAD + TAB_GAP + tabsH > H - 6);
-  const tabsTop = $derived(tabsUp ? cy - R - SPREAD - TAB_GAP - tabsH : cy + R + SPREAD + TAB_GAP);
-  // They give way to the panel as it opens, and to the circle when it is carried off the edge.
-  const tabsShown = $derived(Math.max(0, 1 - Math.min(1, t) * 2.5) * attach);
+  // The countdowns give way to the panel as it opens, and to the circle when it is carried off the edge.
+  const resetsShown = $derived(Math.max(0, 1 - Math.min(1, t) * 2.5) * attach);
 
   // ---- motion: one tween per thing that moves, a new one replacing the last ----
   function channel() {
@@ -233,10 +236,6 @@
     const ps = [shape.start, ...shape.segs.flat()];
     const xs = ps.map((p) => (edge === 'right' ? p[0] : W - p[0]));
     const ys = ps.map((p) => p[1]);
-    if (resets.length && tabsShown > 0) {
-      xs.push(W - tabsW);
-      ys.push(tabsTop, tabsTop + tabsH);
-    }
     const x = Math.min(...xs) - 8;
     const y = Math.min(...ys) - 8;
     void bridge.setRegion({ x, y, width: Math.max(...xs) + 8 - x, height: Math.max(...ys) + 8 - y });
@@ -383,7 +382,7 @@
   <button
     type="button"
     class="wg-dot wg-hit"
-    style="{edge}: {dist - R}px; top: {cy - R}px"
+    style="{edge}: {dist - R}px; top: {cy - R}px; height: {2 * R + (resetsShown > 0.01 ? ext * attach : 0)}px"
     aria-label={open ? 'Hide details' : `${summary}. Show details`}
     aria-expanded={open}
     title={open ? undefined : summary}
@@ -393,29 +392,24 @@
     onpointercancel={up}
     onclick={click}
   >
-    <svg class="wg-dial" width={2 * R} height={2 * R} viewBox="0 0 48 48" aria-hidden="true">
-      <circle class="wg-track" cx="24" cy="24" r={RING} />
-      <circle class="wg-arc" cx="24" cy="24" r={RING} stroke-dasharray="{share * RING_LEN} {RING_LEN}" transform="rotate(-90 24 24)" />
-    </svg>
-    <span class="wg-value tabular">
-      <span class="wg-num">{num(used)}{#if used !== null}<small>%</small>{/if}</span>
-      <span class="wg-unit">5h</span>
+    <span class="wg-face">
+      <svg class="wg-dial" width={2 * R} height={2 * R} viewBox="0 0 48 48" aria-hidden="true">
+        <circle class="wg-track" cx="24" cy="24" r={RING} />
+        <circle class="wg-arc" cx="24" cy="24" r={RING} stroke-dasharray="{share * RING_LEN} {RING_LEN}" transform="rotate(-90 24 24)" />
+      </svg>
+      <span class="wg-value tabular">
+        <span class="wg-num">{num(used)}{#if used !== null}<small>%</small>{/if}</span>
+        <span class="wg-unit">5h</span>
+      </span>
     </span>
+    {#if resets.length}
+      <span class="wg-resets tabular" style="opacity: {resetsShown}; visibility: {resetsShown > 0.01 ? 'visible' : 'hidden'}" aria-hidden="true">
+        {#each resets as x (x.p)}
+          <span class="wg-reset"><span class="wg-mark" class:wg-codex={x.p === 'codex'}>{x.p === 'claude' ? '✳' : '⌘'}</span>{x.left}</span>
+        {/each}
+      </span>
+    {/if}
   </button>
-
-  {#if resets.length}
-    <div
-      class="wg-tabs tabular"
-      style="{edge}: 0; top: {tabsTop}px; opacity: {tabsShown}; visibility: {tabsShown > 0.01 ? 'visible' : 'hidden'}"
-      bind:offsetWidth={tabsW}
-      bind:offsetHeight={tabsH}
-      aria-hidden="true"
-    >
-      {#each resets as x (x.p)}
-        <span class="wg-tab"><span class="wg-mark" class:wg-codex={x.p === 'codex'}>{x.p === 'claude' ? '✳' : '⌘'}</span>{x.left}</span>
-      {/each}
-    </div>
-  {/if}
 
   <div class="wg-head wg-hit" style="{edge}: {DIST + R + 8}px; top: {cy - HEAD}px; width: {PW - DIST - R - 22}px; height: {2 * HEAD}px; {reveal}" aria-hidden={!open}>
     <div class="wg-big tabular" style:color={heatInk(used)}>{pct(used)}<span>of the 5-hour limit</span></div>
@@ -517,60 +511,16 @@
     opacity: 0.62;
   }
 
-  /* Small tabs out of the same edge, one per provider; the mouse goes through them. */
-  .wg-tabs {
+  .wg-dot {
     position: absolute;
     display: flex;
     flex-direction: column;
-    gap: 3px;
-    pointer-events: none;
-  }
-  .wg-right .wg-tabs {
-    align-items: flex-end;
-  }
-  .wg-left .wg-tabs {
-    align-items: flex-start;
-  }
-  .wg-tab {
-    display: inline-flex;
     align-items: center;
-    gap: 3px;
-    height: 15px;
-    padding: 0 6px 0 5px;
-    border: 1px solid var(--line);
-    background: var(--surface-raised);
-    color: var(--ink-3);
-    font-size: 9px;
-    font-weight: 600;
-    line-height: 1;
-    white-space: nowrap;
-    box-shadow: 0 2px 6px rgb(0 0 0 / 0.18);
-    transition: opacity var(--dur-3, 220ms) var(--ease-out, ease-out);
-  }
-  .wg-right .wg-tab {
-    border-right: 0;
-    border-radius: 8px 0 0 8px;
-  }
-  .wg-left .wg-tab {
-    border-left: 0;
-    border-radius: 0 8px 8px 0;
-  }
-  .wg-tab .wg-mark {
-    font-size: 8px;
-  }
-  .wg-idle .wg-tab {
-    opacity: 0.62;
-  }
-
-  .wg-dot {
-    position: absolute;
-    display: grid;
-    place-items: center;
     width: 48px;
     height: 48px;
     padding: 0;
     border: 0;
-    border-radius: 50%;
+    border-radius: 24px;
     background: none;
     color: var(--ink-1);
     cursor: grab;
@@ -583,9 +533,52 @@
   .wg-dot[aria-expanded='true'] {
     cursor: pointer;
   }
+  .wg-face {
+    position: relative;
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+  }
   .wg-dial {
     position: absolute;
     inset: 0;
+  }
+  /* Under the ring, past a short hairline: when each provider's 5-hour limit resets. */
+  .wg-resets {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    margin-top: -3px;
+    color: var(--ink-3);
+    font-size: 9px;
+    font-weight: 600;
+    line-height: 12px;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+  }
+  .wg-resets::before {
+    content: '';
+    width: 16px;
+    height: 1px;
+    margin-bottom: 3px;
+    background: var(--line);
+  }
+  .wg-reset {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+  /* The capsule reaches on to the edge, so the countdowns sit a little that way. */
+  .wg-right .wg-reset {
+    transform: translateX(2px);
+  }
+  .wg-left .wg-reset {
+    transform: translateX(-2px);
+  }
+  .wg-reset .wg-mark {
+    font-size: 8px;
   }
   .wg-track {
     fill: none;
