@@ -91,7 +91,8 @@
       return [{ p: r.p, left: countdownShort(at, app.now), clock: `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`, share: Math.min(1, ms / WINDOW_MS) }];
     }),
   );
-  /** Each provider's part, clockwise from the top in the order the countdowns read; empty until its window starts. */
+  /** Each provider's part, clockwise from the top in the order the countdowns read; empty until its window starts.
+   *  What is left sits at the part's far end, so the gap opens at its start and sweeps round like a clock hand. */
   const timers = $derived.by(() => {
     const n = rows.length;
     const span = 360 / Math.max(1, n);
@@ -99,7 +100,8 @@
     const px = (deg: number) => (deg / 360) * OUTER_LEN;
     return rows.map((r, i) => {
       const share = resets.find((x) => x.p === r.p)?.share ?? 0;
-      return { p: r.p, from: -90 + i * span + (n > 1 ? SEG_GAP / 2 : 0), track: px(len), fill: px(len * share) };
+      const from = -90 + i * span + (n > 1 ? SEG_GAP / 2 : 0);
+      return { p: r.p, from, track: px(len), fillFrom: from + len * (1 - share), fill: px(len * share) };
     });
   });
 
@@ -422,7 +424,7 @@
       {#each timers as x (x.p)}
         <circle class="wg-time-track" class:wg-codex={x.p === 'codex'} cx={R} cy={R} r={OUTER} stroke-dasharray="{x.track} {OUTER_LEN}" transform="rotate({x.from} {R} {R})" />
         {#if x.fill > 0}
-          <circle class="wg-time" class:wg-codex={x.p === 'codex'} cx={R} cy={R} r={OUTER} stroke-dasharray="{x.fill} {OUTER_LEN}" transform="rotate({x.from} {R} {R})" />
+          <circle class="wg-time" class:wg-codex={x.p === 'codex'} cx={R} cy={R} r={OUTER} stroke-dasharray="{x.fill} {OUTER_LEN}" transform="rotate({x.fillFrom} {R} {R})" />
         {/if}
       {/each}
     </svg>
