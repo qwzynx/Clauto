@@ -54,37 +54,31 @@
       <button type="button" class="btn btn-ghost btn-sm" onclick={() => load(projectId)} disabled={loading}>Refresh</button>
     {/snippet}
   </PanelHeader>
-  <p class="description">A record of work pushed through review. Updated after every successful push.</p>
   {#if error}
     <ErrorState compact title="Couldn't load the project report" description={error} onretry={() => load(projectId)} retrying={loading} />
   {/if}
   {#if reviews === null && !error}
     <div aria-busy="true" aria-label="Loading project report"><Skeleton h={70} r={8} /></div>
   {:else if reviews?.length}
-    <p class="totals">{plural(reviews.length, 'pushed review')} · {plural(commits, 'commit')} · Last updated {new Date(reviews[0].pushedAt).toLocaleString()}</p>
+    <p class="totals">{plural(reviews.length, 'push', 'pushes')} · {plural(commits, 'commit')}</p>
     <div class="reviews">
       {#each reviews as review, index (review.id)}
         <details open={index === 0}>
-          <summary>
-            <span>{new Date(review.pushedAt).toLocaleString()}</span>
-            <span class="destination">{review.remote}/{review.base} · {plural(review.commits.length, 'commit')}</span>
-          </summary>
-          <div class="body"><ReviewSummary items={review.items} /></div>
+          <summary>{new Date(review.pushedAt).toLocaleDateString()} · {review.remote}/{review.base} · {plural(review.commits.length, 'commit')}</summary>
+          <div class="body"><ReviewSummary items={review.items} limit={5} /></div>
         </details>
       {/each}
     </div>
   {:else if reviews}
-    <p class="empty">No pushed reviews yet. Your first successful review push will appear here.</p>
+    <p class="empty">Nothing pushed yet.</p>
   {/if}
 </Panel>
 
 <style>
-  .description, .empty, .totals { font-size: calc(13px * var(--fs, 1)); line-height: 1.5; color: var(--ink-2); margin: 0 0 14px; }
+  .empty, .totals { font-size: calc(13px * var(--fs, 1)); line-height: 1.5; color: var(--ink-3); margin: 0 0 10px; }
   .empty { margin-bottom: 0; }
-  .totals { color: var(--ink-3); }
-  .reviews { display: flex; flex-direction: column; gap: 8px; }
+  .reviews { display: flex; flex-direction: column; gap: 6px; }
   details { border: 1px solid var(--line); border-radius: var(--r-sm); }
-  summary { padding: 12px; cursor: pointer; font-size: calc(13px * var(--fs, 1)); overflow-wrap: anywhere; }
-  .destination { color: var(--ink-3); display: block; margin-top: 4px; }
-  .body { padding: 0 14px 14px; }
+  summary { padding: 8px 12px; cursor: pointer; font-size: calc(13px * var(--fs, 1)); color: var(--ink-2); overflow-wrap: anywhere; }
+  .body { padding: 0 12px 10px; }
 </style>

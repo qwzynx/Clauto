@@ -11,7 +11,6 @@
   import SectionHeading from '../ui/SectionHeading.svelte';
   import ErrorState from '../ui/ErrorState.svelte';
   import Skeleton from '../ui/Skeleton.svelte';
-  import LogView from '../ui/LogView.svelte';
   import Spinner from '../ui/Spinner.svelte';
   import Icon from './Icon.svelte';
   import Segmented from './Segmented.svelte';
@@ -307,8 +306,7 @@
     {#if summary.length}
       <section class="overview well" aria-labelledby="review-summary">
         <h3 id="review-summary">Summary of changes</h3>
-        <p>All work in this review. Choose which cards to merge below.</p>
-        <ReviewSummary items={summary} compact />
+        <ReviewSummary items={summary} />
       </section>
     {/if}
 
@@ -472,17 +470,14 @@
                       <button type="button" class="btn btn-ghost btn-xs" onclick={stopRefine}><Icon name="stop" size={12} />Stop</button>
                     {:else if mine.state === 'done'}
                       <span class="ji good"><Icon name="circle-check" size={16} /></span>
-                      <span>{mine.summary ?? 'Done'}{mine.testsPassed ? ' · tests pass' : ''} · {plural(mine.commits, 'commit')} added</span>
+                      <span>Done{mine.testsPassed ? ' · tests pass' : ''} · {plural(mine.commits, 'commit')} added</span>
                     {:else}
                       <span class="ji bad"><Icon name="circle-x" size={16} /></span><span>{mine.error}</span>
                     {/if}
                     <a class="btn btn-ghost btn-xs rlink" href="#/runs/{mine.runId}">Details</a>
                   </div>
-                  {#if mine.state === 'running' || app.logs[mine.runId]?.length}
-                    <LogView lines={app.logs[mine.runId] ?? []} running={mine.state === 'running'} maxHeight="200px" label="Follow-up output" empty="Waiting for output…" />
-                  {/if}
                 {:else}
-                  <p class="rhint">Tell the AI what to change. It continues this card's own session on <code>{b.branch}</code>, commits the result there and runs the tests again. The card stays here, so you can try it and prompt again until it's right.</p>
+                  <p class="rhint">Say what to change. The result is committed on <code>{b.branch}</code> and tested again.</p>
                 {/if}
                 {#if !mine || mine.state !== 'running'}
                   {#if b.refineChoice && refineChoices[b.branch]}
@@ -521,13 +516,10 @@
             {/if}
             <div class="bbody">
               {#if b.cards.length > 1}
-                <p class="sum">Related cards, done on one branch so they merge together.</p>
                 <ul class="related">
-                  {#each b.cards as c (c.cardId)}
-                    <li><span class="ctitle">{c.title}</span>{#if c.summary}<span class="sum">{c.summary}</span>{/if}</li>
-                  {/each}
+                  {#each b.cards as c (c.cardId)}<li><span class="ctitle">{c.title}</span></li>{/each}
                 </ul>
-              {:else if b.summary}<p class="sum">{b.summary}</p>{/if}
+              {/if}
               {#if b.wip}<p class="wip"><Icon name="alert" size={13} />Includes work in progress from a blocked round.</p>{/if}
               {#if b.commits.length}<ul class="commits">{#each b.commits as c (c.sha)}{@render commitRow(c, b)}{/each}</ul>{/if}
               {#if b.files.length}
@@ -568,8 +560,7 @@
 
 <style>
   .overview { margin-bottom: 16px; padding: 14px; }
-  .overview h3 { font-size: calc(14px * var(--fs, 1)); font-weight: 600; margin: 0 0 4px; }
-  .overview > p { font-size: calc(12px * var(--fs, 1)); color: var(--ink-3); margin: 0 0 12px; }
+  .overview h3 { font-size: calc(14px * var(--fs, 1)); font-weight: 600; margin: 0 0 8px; }
   /* Tailwind's reset zeroes the UA `margin: auto` that centres a modal <dialog> (see foundationRequests). */
   :global(dialog.dlg:not(.sheet)) {
     margin: auto;
@@ -884,11 +875,6 @@
   }
   .bbody:empty {
     display: none;
-  }
-  .sum {
-    font-size: calc(13px * var(--fs, 1));
-    line-height: calc(19px * var(--fs, 1));
-    color: var(--ink-2);
   }
   .bname {
     font-size: calc(12px * var(--fs, 1));
