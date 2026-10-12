@@ -72,6 +72,10 @@
       ? providers().map((p) => ({ p, g: gauges(p)!, source: app.state!.providerUsage[p].source, error: app.state!.providerErrors[p] }))
       : [],
   );
+  // Under the folded circle, a small tab per provider with the time left until its 5-hour limit resets.
+  const resets = $derived(
+    rows.flatMap((r) => (r.g.window.resetsAt && r.g.window.resetsAt > app.now ? [{ p: r.p, left: countdownShort(r.g.window.resetsAt, app.now) }] : [])),
+  );
 
   let W = $state(340);
   let H = $state(typeof window !== 'undefined' ? window.innerHeight : 800);
@@ -94,6 +98,8 @@
   /** For the frame the window jumps to the other side, so nothing flashes in between. */
   let hidden = $state(false);
   let bodyNatural = $state(0);
+  let tabsW = $state(0);
+  let tabsH = $state(0);
 
   const minCy = R + SPREAD + 6;
   const clampCy = (y: number) => Math.min(Math.max(y, minCy), Math.max(minCy, H - minCy));
@@ -130,6 +136,13 @@
   const folded = $derived(blob({ w: W, cy, dist, r: R, attach, spread: SPREAD }));
   const opened = $derived(panel({ w: W, top: panelTop, bottom: panelBottom, width: PW, fillet: FILLET }));
   const shape = $derived(t === 0 ? folded : morph(folded, opened, t));
+
+  // The reset tabs sit below the circle's lower fillet, or above its upper one when the screen ends first.
+  const TAB_GAP = 4;
+  const tabsUp = $derived(cy + R + SPREAD + TAB_GAP + tabsH > H - 6);
+  const tabsTop = $derived(tabsUp ? cy - R - SPREAD - TAB_GAP - tabsH : cy + R + SPREAD + TAB_GAP);
+  // They give way to the panel as it opens, and to the circle when it is carried off the edge.
+  const tabsShown = $derived(Math.max(0, 1 - Math.min(1, t) * 2.5) * attach);
 
   // ---- motion: one tween per thing that moves, a new one replacing the last ----
   function channel() {
@@ -220,6 +233,10 @@
     const ps = [shape.start, ...shape.segs.flat()];
     const xs = ps.map((p) => (edge === 'right' ? p[0] : W - p[0]));
     const ys = ps.map((p) => p[1]);
+    if (resets.length && tabsShown > 0) {
+      xs.push(W - tabsW);
+      ys.push(tabsTop, tabsTop + tabsH);
+    }
     const x = Math.min(...xs) - 8;
     const y = Math.min(...ys) - 8;
     void bridge.setRegion({ x, y, width: Math.max(...xs) + 8 - x, height: Math.max(...ys) + 8 - y });
@@ -313,7 +330,8 @@
       ? '5-hour limit: not connected to Clauto'
       : used === null
         ? '5-hour limit: no usage reading yet'
-        : `5-hour limit: ${pct(used)} used${counted > 1 ? ` on average over ${counted} accounts` : ''}`,
+        : `5-hour limit: ${pct(used)} used${counted > 1 ? ` on average over ${counted} accounts` : ''}` +
+          resets.map((x) => `; ${PROVIDER_SHORT[x.p]} resets in ${x.left}`).join(''),
   );
   /** Where a reading comes from, when it isn't the provider's own report. */
   function note(r: { p: Provider; source: string; error: string | null }): string {
@@ -384,6 +402,20 @@
       <span class="wg-unit">5h</span>
     </span>
   </button>
+
+  {#if resets.length}
+    <div
+      class="wg-tabs tabular"
+      style="{edge}: 0; top: {tabsTop}px; opacity: {tabsShown}; visibility: {tabsShown > 0.01 ? 'visible' : 'hidden'}"
+      bind:offsetWidth={tabsW}
+      bind:offsetHeight={tabsH}
+      aria-hidden="true"
+    >
+      {#each resets as x (x.p)}
+        <span class="wg-tab"><span class="wg-mark" class:wg-codex={x.p === 'codex'}>{x.p === 'claude' ? '✳' : '⌘'}</span>{x.left}</span>
+      {/each}
+    </div>
+  {/if}
 
   <div class="wg-head wg-hit" style="{edge}: {DIST + R + 8}px; top: {cy - HEAD}px; width: {PW - DIST - R - 22}px; height: {2 * HEAD}px; {reveal}" aria-hidden={!open}>
     <div class="wg-big tabular" style:color={heatInk(used)}>{pct(used)}<span>of the 5-hour limit</span></div>
@@ -482,6 +514,51 @@
   /* Folded and left alone it stays faint, until the pointer comes near. */
   .wg-idle .wg-shape,
   .wg-idle .wg-dot {
+    opacity: 0.62;
+  }
+
+  /* Small tabs out of the same edge, one per provider; the mouse goes through them. */
+  .wg-tabs {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    pointer-events: none;
+  }
+  .wg-right .wg-tabs {
+    align-items: flex-end;
+  }
+  .wg-left .wg-tabs {
+    align-items: flex-start;
+  }
+  .wg-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 15px;
+    padding: 0 6px 0 5px;
+    border: 1px solid var(--line);
+    background: var(--surface-raised);
+    color: var(--ink-3);
+    font-size: 9px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    box-shadow: 0 2px 6px rgb(0 0 0 / 0.18);
+    transition: opacity var(--dur-3, 220ms) var(--ease-out, ease-out);
+  }
+  .wg-right .wg-tab {
+    border-right: 0;
+    border-radius: 8px 0 0 8px;
+  }
+  .wg-left .wg-tab {
+    border-left: 0;
+    border-radius: 0 8px 8px 0;
+  }
+  .wg-tab .wg-mark {
+    font-size: 8px;
+  }
+  .wg-idle .wg-tab {
     opacity: 0.62;
   }
 

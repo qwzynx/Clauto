@@ -51,7 +51,7 @@ Clauto has no tagged release yet. The installer and `clauto update` follow the `
 - **Readings.** Usage is read every minute while Clauto is open in a browser or the desktop widget is on, and every 5 minutes otherwise, from the same endpoint Claude Code's `/usage` screen uses. Reading it costs no usage.
 
 ### Desktop widget
-- **Usage on your desktop.** An optional always-on-top circle on the side of the screen shows how much of the 5-hour limit is used, coloured from green to red as it nears the limit. Click it to open a panel with every provider's 5-hour and weekly use and when each resets. It never takes the focus and stays above full-screen apps and borderless games. Off by default; the first time it is turned on, Clauto downloads Electron (about 100 MB) to run it.
+- **Usage on your desktop.** An optional always-on-top circle on the side of the screen shows how much of the 5-hour limit is used, coloured from green to red as it nears the limit, with a small tab under it per provider counting down to its 5-hour reset. Click it to open a panel with every provider's 5-hour and weekly use and when each resets. It never takes the focus and stays above full-screen apps and borderless games. Off by default; the first time it is turned on, Clauto downloads Electron (about 100 MB) to run it.
 
 ### Interface
 - **Web app and PWA.** Svelte 5 interface with a command palette, keyboard shortcuts, charts and a light and dark theme. Installable on a phone over your LAN with a PIN, or over Tailscale.
