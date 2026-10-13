@@ -397,6 +397,10 @@
     border-color: var(--line);
     border-radius: 10px;
   }
+  /* Typing here: the border takes the focus color, like every text field (no glow, the panel stays as it is). */
+  .ta:focus {
+    border-color: var(--focus);
+  }
   @media (min-width: 768px) {
     .ta {
       min-height: 80px;

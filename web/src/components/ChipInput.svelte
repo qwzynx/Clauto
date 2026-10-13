@@ -92,10 +92,9 @@
   .ci:hover {
     border-color: color-mix(in srgb, var(--line-control), var(--ink-1) 30%);
   }
+  /* Focused like a text field: the border takes the focus color, nothing more. */
   .ci.focused {
-    background: var(--surface-raised);
     border-color: var(--focus);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 22%, transparent);
   }
   .pills {
     display: flex;

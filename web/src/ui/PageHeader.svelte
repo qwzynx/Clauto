@@ -51,11 +51,6 @@
     outline: none;
     overflow-wrap: anywhere;
   }
-  h1:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: 2px;
-    border-radius: 4px;
-  }
   .pg-back {
     display: inline-flex;
     align-items: center;

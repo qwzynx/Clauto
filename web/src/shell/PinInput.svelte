@@ -116,7 +116,6 @@
   .cell:focus-visible {
     outline: none;
     border-color: var(--focus);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 25%, transparent);
   }
   .cell[aria-invalid='true'] {
     border-color: var(--critical);

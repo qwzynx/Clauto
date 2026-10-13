@@ -444,12 +444,11 @@
   .input:hover {
     border-color: color-mix(in srgb, var(--line-control), var(--ink-1) 30%);
   }
+  /* Focused: the border takes the focus color, and that is all (no glow around the box, no change of fill). */
   .input:focus,
   .input:focus-visible {
     outline: none;
-    background: var(--surface-raised);
     border-color: var(--focus);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 22%, transparent);
   }
   .input:disabled {
     opacity: 0.5;
@@ -459,7 +458,7 @@
     border-color: var(--critical);
   }
   .input[aria-invalid='true']:focus {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--critical) 22%, transparent);
+    border-color: var(--critical);
   }
   .input-mono,
   .input.mono {

@@ -62,6 +62,17 @@ select {
   outline: var(--focus-w, 2px) solid var(--focus);
   outline-offset: 2px;
 }
+/* What the app focuses only so a screen reader starts there (a page's title after navigation, the page, a dialog's
+   frame) is not something you operate: no ring is drawn around it. Buttons, links and fields keep theirs. */
+:is(h1, h2, h3, h4, main, section, article, [role='dialog'], [role='alertdialog'], [role='tabpanel'])[tabindex='-1']:focus-visible {
+  outline: none;
+}
+/* Text fields show focus with their own border color (styles/components.css .input and the fields that copy it), so
+   they don't also get the ring above around them: a click into a field counts as focus-visible, and a second ring
+   outside its border was drawn on every one. Checkboxes, switches and sliders keep the ring. */
+:is(textarea, select, input:not([type='checkbox'], [type='radio'], [type='range'], [type='button'], [type='submit'])):focus-visible {
+  outline: none;
+}
 
 ::selection {
   background: color-mix(in srgb, var(--focus) 25%, transparent);
