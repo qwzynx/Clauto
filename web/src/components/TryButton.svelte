@@ -109,7 +109,7 @@
       display: none;
     }
     .try > .btn-secondary {
-      width: 32px;
+      width: var(--ctl-md);
       padding: 0;
     }
   }

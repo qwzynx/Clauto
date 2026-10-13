@@ -215,8 +215,8 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    min-height: 28px;
-    padding: 0 12px;
+    min-height: var(--ctl-sm);
+    padding: 0 14px;
     border-radius: 999px;
     background: var(--ink-1);
     color: var(--ink-inverse);
@@ -225,10 +225,5 @@
     box-shadow: var(--e2);
     transform: translateX(-50%);
     animation: fade-in var(--dur-3) var(--ease-out);
-  }
-  @media (pointer: coarse) {
-    .newpill {
-      min-height: 36px;
-    }
   }
 </style>

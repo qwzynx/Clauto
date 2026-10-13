@@ -192,7 +192,7 @@
     tick().then(() => ta?.focus());
   }
 
-  // focus request (sidebar "New prompt", "/"): the counter changes, focus once per change
+  // focus request (the Clauto menu's "New prompt", "/", the palette): the counter changes, focus once per change
   $effect(() => {
     const n = ui.focusComposer;
     if (n === consumed) return;
@@ -277,11 +277,18 @@
           {/if}
         </div>
 
-        {#if busyProject}
-          <p class="warn" role="status"><Icon name="alert" size={14} /> Autopilot is busy in {busyProject.name}</p>
-        {:else if overBudget && est?.estimate.window}
-          <p class="warn" role="status"><Icon name="alert" size={14} /> May exceed the 5h budget ({pct(left)} left)</p>
-        {/if}
+        <!-- Warnings come and go as you type, so they never sit above Run (they would push it under the pointer):
+             beside it where there is room, under it on a phone. -->
+        {#snippet econ()}
+          {#if est?.choice.appendNote}<span class="econ" use:tooltip={'Low adds a short “work economically” note after your prompt'}>+ economy note</span>{/if}
+        {/snippet}
+        {#snippet warning()}
+          {#if busyProject}
+            <p class="warn" role="status"><Icon name="alert" size={14} /> Autopilot is busy in {busyProject.name}</p>
+          {:else if overBudget && est?.estimate.window}
+            <p class="warn" role="status"><Icon name="alert" size={14} /> May exceed the 5h budget ({pct(left)} left)</p>
+          {/if}
+        {/snippet}
 
         {#if media.phone}
           <div class="pre">
@@ -298,12 +305,12 @@
                 <Icon name="down" size={14} />
               </button>
             {/if}
-            {#if est?.choice.appendNote}<span class="econ" use:tooltip={'Low adds a short “work economically” note after your prompt'}>+ economy note</span>{/if}
+            {#if !media.phone}{@render econ()}{@render warning()}{/if}
           </span>
           <div class="acts">
             {#if running && runId !== null}
               <button type="button" class="btn btn-danger" aria-busy={pending.runs[runId] || undefined} onclick={() => stopRun(runId!)}>
-                {#if pending.runs[runId]}<Spinner size={16} />{:else}<Icon name="stop" size={14} />{/if} Stop <Kbd keys={['mod', '.']} />
+                {#if pending.runs[runId]}<Spinner size={14} />{:else}<Icon name="stop" size={14} />{/if} Stop <Kbd keys={['mod', '.']} />
               </button>
             {/if}
             <button type="button" class="btn btn-primary" disabled={!canSend} aria-busy={sending || undefined} onclick={() => send()}>
@@ -311,6 +318,7 @@
             </button>
           </div>
         </div>
+        {#if media.phone && (est?.choice.appendNote || busyProject || overBudget)}<div class="under">{@render econ()}{@render warning()}</div>{/if}
       </div>
 
       {#if !media.phone}
@@ -406,7 +414,8 @@
     display: flex;
     align-items: flex-start;
     gap: 6px;
-    margin-top: 8px;
+    margin: 0;
+    animation: fade-in var(--dur-3) var(--ease-out);
     font-size: calc(13px * var(--fs, 1));
     line-height: calc(18px * var(--fs, 1));
     color: var(--warning-ink);
@@ -427,10 +436,19 @@
   .mchip {
     min-width: 0;
     max-width: 100%;
-    min-height: 32px;
   }
   .econ {
     white-space: nowrap;
+  }
+  /* Phone: what comes and goes as you type sits under Run, never beside or above it. */
+  .under {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 12px;
+    margin-top: 8px;
+    font-size: calc(12px * var(--fs, 1));
+    color: var(--ink-3);
   }
   .mtxt {
     min-width: 0;

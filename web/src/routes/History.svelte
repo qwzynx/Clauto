@@ -298,7 +298,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    min-height: 32px;
+    min-height: var(--ctl-sm);
     padding: 0 14px;
     border-radius: var(--r-full);
     background: var(--ink-1);
@@ -327,7 +327,6 @@
     }
     .newpill {
       top: calc(var(--fb-top) + 12px);
-      min-height: 40px;
     }
   }
 </style>

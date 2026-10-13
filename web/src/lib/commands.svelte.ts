@@ -8,6 +8,7 @@ import { app, ui } from './store.svelte.ts';
 import { route, go } from './router.svelte.ts';
 import { autopilot, refreshUsage, setAutopilotProvider, stopRun } from './actions.ts';
 import { PREF, setTheme, theme, writePref } from './prefs.svelte.ts';
+import { checkUpdates, installUpdate } from './updates.svelte.ts';
 
 export interface Command {
   id: string;
@@ -26,8 +27,6 @@ export interface Command {
 export const shell = $state({
   /** Review & push dialog target (ShipDialog { project, onclose }). */
   ship: null as Project | null,
-  /** The navigation popup the top bar's menu button opens. */
-  overlay: false,
   /** Open the status panel with "Stop now" already asking for confirmation. */
   armStop: false,
 });
@@ -51,7 +50,6 @@ export const SETTINGS_SECTIONS: [string, string][] = [
 /** Go to the dashboard and focus the composer (the `/` key, the New prompt buttons). */
 export async function newPrompt() {
   ui.paletteOpen = false;
-  shell.overlay = false;
   if (route.parts.length) {
     go('/');
     await tick();
@@ -76,10 +74,6 @@ export async function setDialPreset(value: number) {
   }
   window.dispatchEvent(new CustomEvent('clauto:dial', { detail: { value } }));
   ui.focusComposer++;
-}
-
-export function toggleNav() {
-  shell.overlay = !shell.overlay;
 }
 
 function activeRunning(): number | null {
@@ -142,7 +136,11 @@ export function buildCommands(query: string): Command[] {
   // Appearance
   for (const [t, label] of [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']] as const)
     add({ id: `theme:${t}`, title: `Theme: ${label}${theme.pref === t ? ' (current)' : ''}`, group: 'Appearance', icon: t === 'dark' ? 'moon' : t === 'light' ? 'sun' : 'sliders', run: () => setTheme(t) });
-  add({ id: 'nav:toggle', title: 'Open navigation', group: 'Appearance', icon: 'panel-left', keys: '[', run: toggleNav });
+
+  // Updates: the same action as the button in the Clauto menu and Settings › About.
+  const up = s?.update;
+  if (up?.canUpdate) add({ id: 'app:update', title: 'Update Clauto and restart', group: 'App', icon: 'download', keywords: 'upgrade new version install pull', run: () => void installUpdate() });
+  else add({ id: 'app:check', title: 'Check for updates', group: 'App', icon: 'refresh', keywords: 'upgrade new version', run: () => void checkUpdates() });
 
   // Help
   add({ id: 'help:keys', title: 'Keyboard shortcuts', group: 'Help', icon: 'keyboard', keys: '?', keywords: 'help hotkeys', run: () => (ui.shortcutsOpen = true) });

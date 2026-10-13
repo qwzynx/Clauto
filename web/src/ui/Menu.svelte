@@ -113,7 +113,7 @@
     gap: 10px;
     min-height: 38px;
     padding: 8px 10px;
-    border-radius: 7px;
+    border-radius: var(--r-md);
     font-size: calc(13px * var(--fs, 1));
     line-height: calc(18px * var(--fs, 1));
     color: var(--ink-2);

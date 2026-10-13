@@ -94,7 +94,7 @@ window.addEventListener('hashchange', () => {
     }
   };
   // A different page: the old and new views cross-fade (styles/motion.css) while the new page's own entrance rises a few
-  // pixels. The sidebar and top bar look the same in both views, so the cross-fade leaves them as they are.
+  // pixels. The top bar and tab bar are kept out of the cross-fade (styles/motion.css), so they stay as they are.
   // Same page (a Settings section, a filter in the address): nothing to animate. Reduced motion, and browsers without
   // the API, swap at once.
   if (leaving !== arriving && !motion.reduced && typeof document.startViewTransition === 'function' && document.visibilityState === 'visible') {

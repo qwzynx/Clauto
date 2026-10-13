@@ -8,25 +8,24 @@
     transition: border-color var(--dur-3), box-shadow var(--dur-3);
   }
   .panel:focus-within { border-color: color-mix(in srgb, var(--focus) 44%, var(--line)); }
-  .btn { border-radius: 8px; }
   .btn-primary {
     background: linear-gradient(180deg, var(--usage-solid), color-mix(in srgb, var(--usage-solid) 88%, black));
     color: white;
     border: 1px solid color-mix(in srgb, var(--usage) 70%, var(--line));
     box-shadow: inset 0 1px 0 rgb(255 255 255 / .15), 0 3px 10px -5px var(--usage);
   }
-  .btn-primary:hover:not(:disabled) { background: var(--usage-solid); box-shadow: 0 4px 14px -5px var(--usage); transform: translateY(-1px); }
-  .btn-primary:active:not(:disabled) { transform: translateY(1px); }
-  .btn-primary:disabled { opacity: .45; }
-  .input { border-radius: 8px; }
+  /* Hover brightens and deepens the glow; pressing dips it like every other control (components.css .btn:active). */
+  .btn-primary:hover:not(:disabled) { background: linear-gradient(180deg, color-mix(in srgb, var(--usage-solid) 92%, white), var(--usage-solid)); border-color: color-mix(in srgb, var(--usage) 85%, var(--line)); box-shadow: inset 0 1px 0 rgb(255 255 255 / .18), 0 4px 14px -5px var(--usage); }
+  .btn-primary:disabled { opacity: .45; box-shadow: none; }
+  .input { border-radius: var(--r-md); }
   .input:focus { border-color: var(--focus); box-shadow: 0 0 0 3px var(--usage-wash); outline: none; }
   .t-section { font-weight: 600; letter-spacing: -.025em; }
 
-  /* One trigger treatment for model, provider, project and filter menus. */
+  /* One trigger treatment for model, provider, project and filter menus: a pill, the same sizes as a button. */
   .select-trigger {
     display: inline-flex; align-items: center; justify-content: space-between; gap: 12px;
-    width: 100%; min-width: 0; min-height: 38px; padding: 7px 11px;
-    border: 1px solid var(--line); border-radius: 8px;
+    width: 100%; min-width: 0; min-height: var(--ctl-md); padding: 4px 12px 4px 15px;
+    border: 1px solid var(--line); border-radius: var(--r-full);
     background: linear-gradient(180deg, var(--surface-1-top), var(--surface-2));
     box-shadow: inset 0 1px 0 var(--highlight), 0 1px 2px rgb(0 0 0 / .06);
     color: var(--ink-2); text-align: left;
@@ -41,9 +40,9 @@
   .select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .select-chevron { display: inline-flex; flex: none; color: var(--ink-3); transition: transform var(--dur-2) var(--ease-out), color var(--dur-2); }
   .select-trigger[aria-expanded='true'] .select-chevron { color: var(--usage-ink); transform: rotate(180deg); }
-  .select-sm { min-height: 28px; padding: 4px 9px; gap: 8px; font-size: calc(12px * var(--fs)); line-height: calc(18px * var(--fs)); }
+  .select-sm { min-height: var(--ctl-sm); padding: 3px 9px 3px 12px; gap: 8px; font-size: calc(12.5px * var(--fs)); line-height: calc(18px * var(--fs)); }
   .select-inline { width: auto; flex-shrink: 0; }
-  @media (pointer: coarse) { .select-trigger { min-height: 44px; } }
+  /* Touch sizes come from --ctl-* (components.css). */
   @media (forced-colors: active) {
     .select-trigger { border: 1px solid ButtonText; }
     .select-trigger[aria-expanded='true'] { border-color: Highlight; }
@@ -63,7 +62,8 @@
 /* Laptop-height viewports keep the everyday controls in one view. Expanded details,
    long run output and larger accessibility text still grow naturally. */
 @media (min-width: 1024px) and (max-height: 800px) {
-  :root .shell.dashboard { --topbar-h: calc(48px + env(safe-area-inset-top)); }
+  /* The compact top bar is on every page, not only the dashboard: it must not change height when you change page. */
+  :root .shell.wide { --topbar-h: calc(48px + env(safe-area-inset-top)); }
   :root .shell.dashboard main.main { padding-top: 8px; padding-bottom: 8px; }
   :root .shell.dashboard .dash { gap: 8px; }
   :root .shell.dashboard .dash .dash-heading h1 { font-size: calc(24px * var(--fs)); }

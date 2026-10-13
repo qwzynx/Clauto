@@ -77,7 +77,7 @@ export function persisted<T>(key: string, fallback: T): { value: T } {
   };
 }
 
-// ---- theme: one reactive store the whole app reads (Settings, sidebar, palette) ----
+// ---- theme: one reactive store the whole app reads (Settings, the Clauto menu, palette) ----
 
 export type Theme = 'system' | 'light' | 'dark';
 

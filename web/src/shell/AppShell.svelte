@@ -1,8 +1,6 @@
 <script lang="ts">
-  import { onMount, tick, untrack, type Snippet } from 'svelte';
+  import { onMount, untrack, type Snippet } from 'svelte';
   import { fade } from 'svelte/transition';
-  import { backOut, cubicIn } from 'svelte/easing';
-  import Sidebar from '../components/Sidebar.svelte';
   import ShipDialog from '../components/ShipDialog.svelte';
   import Toasts from '../components/Toasts.svelte';
   import RouteSkeleton from '../ui/RouteSkeleton.svelte';
@@ -19,10 +17,10 @@
   import { PROVIDER_SHORT } from '../../../shared/types.ts';
   import { route, routeKey, go } from '../lib/router.svelte.ts';
   import { layout, media } from '../lib/media.svelte.ts';
-  import { dur, fadeDur } from '../lib/motion.svelte.ts';
+  import { fadeDur } from '../lib/motion.svelte.ts';
   import { shortcut } from '../lib/shortcuts.svelte.ts';
   import { pct } from '../lib/format.ts';
-  import { newPrompt, shell, toggleNav } from '../lib/commands.svelte.ts';
+  import { newPrompt, shell } from '../lib/commands.svelte.ts';
   import { autopilotView, gauges } from './status.svelte.ts';
   import { trackSeen } from './seen.svelte.ts';
   import { focusTitleSoon, pageTitle, watchTitle } from './pagetitle.svelte.ts';
@@ -64,7 +62,6 @@
       return;
     }
     focusTitleSoon();
-    shell.overlay = false;
     const t = setTimeout(() => (announce = pageTitle.text), 400);
     return () => clearTimeout(t);
   });
@@ -82,14 +79,13 @@
   $effect(trackSeen);
 
   // ---- shortcuts --------------------------------------------------------------
-  const noModal = () => !document.querySelector('dialog[open]') && !shell.overlay;
+  const noModal = () => !document.querySelector('dialog[open]');
   // shortcut() pushes onto a reactive list, so register untracked or this effect would depend on (and loop over) the list.
   $effect(() => {
     const offs = untrack(() => [
       shortcut({ keys: ['mod+k'], allowInInput: true, label: 'Command palette', group: 'General', run: () => (ui.paletteOpen = !ui.paletteOpen) }),
       shortcut({ keys: '/', when: noModal, label: 'Focus the prompt', group: 'General', run: () => void newPrompt() }),
       shortcut({ keys: '?', when: noModal, label: 'Keyboard shortcuts', group: 'General', run: () => (ui.shortcutsOpen = true) }),
-      shortcut({ keys: '[', when: () => !document.querySelector('dialog[open]'), label: 'Open or close the navigation', group: 'General', run: toggleNav }),
       ...(
         [['d', '/', 'Dashboard'], ['h', '/history', 'Board history'], ['r', '/runs', 'Runs'], ['p', '/projects', 'Projects'], ['s', '/settings', 'Settings']] as const
       ).map(([k, path, label]) => shortcut({ keys: `g ${k}`, when: noModal, label, group: 'Go to', run: () => go(path) })),
@@ -97,61 +93,17 @@
     return () => offs.forEach((off) => off());
   });
 
-  // ---- the navigation popup -------------------------------------------------------
-  // Grows out of the menu button's corner with a little overshoot, and shrinks back into it faster.
-  function pop(_node: Element, { duration, easing }: { duration: number; easing: (t: number) => number }) {
-    return {
-      duration,
-      easing,
-      css: (t: number, u: number) => `opacity: ${Math.min(1, t * 1.8)}; transform: translate(${-10 * u}px, ${-6 * u}px) scale(${0.9 + 0.1 * t});`,
-    };
-  }
-  let panel = $state<HTMLElement>();
-  let overlayReturn: HTMLElement | null = null;
-  $effect(() => {
-    if (shell.overlay) {
-      overlayReturn = document.activeElement as HTMLElement | null;
-      tick().then(() => panel?.querySelector<HTMLElement>('button, a')?.focus());
-    } else if (overlayReturn) {
-      const r = overlayReturn;
-      overlayReturn = null;
-      tick().then(() => {
-        if (r.isConnected && (document.activeElement === document.body || !document.activeElement)) r.focus({ preventScroll: true });
-      });
-    }
-  });
-  function overlayKey(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      shell.overlay = false;
-    } else if (e.key === 'Tab' && panel) {
-      const f = [...panel.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), [tabindex="0"]')].filter((el) => el.offsetParent !== null);
-      if (!f.length) return;
-      const first = f[0];
-      const last = f[f.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
-  }
-
   function skipToMain(e: MouseEvent) {
     e.preventDefault();
     main?.focus();
   }
 </script>
 
-<svelte:window onkeydown={(e) => shell.overlay && overlayKey(e)} />
-
-<div class="shell {mode}" class:dock={layout.dock} class:dashboard={page === ''} class:overlay-open={shell.overlay}>
+<div class="shell {mode}" class:dock={layout.dock} class:dashboard={page === ''}>
   <a class="skip" href="#main-content" onclick={skipToMain}>Skip to content</a>
   <div class="backdrop" aria-hidden="true"></div>
 
-  <div class="col" inert={shell.overlay}>
+  <div class="col">
     <TopBar bind:statusEl />
     <OfflineBanner />
     <main id="main-content" bind:this={main} tabindex="-1" class="main" aria-label="Page content">
@@ -182,25 +134,7 @@
   </div>
 
   {#if layout.dock}
-    <div inert={shell.overlay}><TabBar floating={!media.phone} /></div>
-  {/if}
-
-  {#if shell.overlay}
-    <div class="overlay">
-      <button class="scrim" type="button" tabindex="-1" aria-label="Close navigation" onclick={() => (shell.overlay = false)} in:fade={{ duration: fadeDur(260) }} out:fade={{ duration: fadeDur(180) }}></button>
-      <div
-        id="sidebar-navigation"
-        class="popup"
-        bind:this={panel}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Navigation"
-        in:pop={{ duration: dur(380), easing: backOut }}
-        out:pop={{ duration: dur(170), easing: cubicIn }}
-      >
-        <Sidebar />
-      </div>
-    </div>
+    <TabBar floating={!media.phone} />
   {/if}
 
   <div class="sr-only" role="status" aria-live="polite">{announce}</div>
@@ -273,42 +207,6 @@
   }
   .skip:focus {
     transform: none;
-  }
-
-  .overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 60;
-  }
-  /* Everything behind the popup dims and blurs (solid when less transparency is asked for: --glass-blur-md is none). */
-  .scrim {
-    position: absolute;
-    inset: 0;
-    background: color-mix(in srgb, var(--scrim) 70%, transparent);
-    -webkit-backdrop-filter: var(--glass-blur-md) saturate(1.2);
-    backdrop-filter: var(--glass-blur-md) saturate(1.2);
-    cursor: default;
-  }
-  /* A floating card, clear of the window's edges. */
-  .popup {
-    --pad: 12px;
-    position: absolute;
-    top: calc(var(--pad) + env(safe-area-inset-top));
-    bottom: calc(var(--pad) + env(safe-area-inset-bottom));
-    left: calc(var(--pad) + env(safe-area-inset-left));
-    width: min(288px, calc(100vw - 2 * var(--pad) - 32px));
-    overflow: hidden;
-    border: 1px solid var(--line);
-    border-radius: var(--r-2xl);
-    background: var(--surface-2);
-    box-shadow: var(--e3);
-    transform-origin: 24px 24px;
-    will-change: transform, opacity;
-  }
-  @media (min-width: 768px) {
-    .popup {
-      --pad: 14px;
-    }
   }
 
   /* On touch devices the tab bar slides away while a text field has focus: it never sits on the keyboard. */

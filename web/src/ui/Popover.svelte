@@ -135,7 +135,7 @@
     overflow: auto;
     padding: 6px;
     border: 1px solid var(--line);
-    border-radius: 11px;
+    border-radius: var(--r-xl);
     background: var(--surface-1);
     color: var(--ink-1);
     box-shadow: inset 0 1px 0 var(--highlight), var(--e2), 0 0 0 1px color-mix(in srgb, var(--bg) 40%, transparent);

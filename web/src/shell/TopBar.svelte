@@ -3,11 +3,12 @@
   import Keys from './Keys.svelte';
   import StatusCluster from './StatusCluster.svelte';
   import TopNav from './TopNav.svelte';
+  import AppMenu from './AppMenu.svelte';
   import { app, ui } from '../lib/store.svelte.ts';
   import { route } from '../lib/router.svelte.ts';
   import { layout, media } from '../lib/media.svelte.ts';
   import { tooltip } from '../lib/tooltip.ts';
-  import { newPrompt, shell, toggleNav } from '../lib/commands.svelte.ts';
+  import { newPrompt } from '../lib/commands.svelte.ts';
   import { pageTitle } from './pagetitle.svelte.ts';
   import { keyLabels } from '../lib/shortcuts.svelte.ts';
 
@@ -36,11 +37,9 @@
 
 <header class="top" class:scrolled class:with-nav={layout.topnav}>
   <div class="left">
-    <button class="btn btn-ghost btn-icon menu-btn" type="button" onclick={toggleNav} aria-label="Open navigation" aria-expanded={shell.overlay} aria-controls="sidebar-navigation">
-      <Icon name="menu" size={22} />
-    </button>
+    <AppMenu />
 
-    <div class="title" aria-hidden={!onDash}>
+    <div class="title" class:shown={onDash || showTitle} aria-hidden={!onDash}>
       {#if onDash}
         <span class="greet">{greeting}</span>
         <span class="date"><span class="dot-sep">·</span> <span class="long">{dateLong}</span><span class="short">{dateShort}</span></span>
@@ -111,23 +110,32 @@
     gap: 10px;
     min-width: 0;
   }
-  .menu-btn {
-    display: inline-flex;
-    flex-shrink: 0;
-    margin-left: -4px;
-  }
-  .menu-btn :global(svg) {
-    transition: transform var(--dur-3) var(--ease-spring);
-  }
-  .menu-btn[aria-expanded='true'] :global(svg) {
-    transform: rotate(90deg) scale(0.92);
-  }
   .title {
     flex: 1;
     min-width: 0;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+  /* A hairline between the Clauto menu and the greeting or page title, once there is one. */
+  @media (min-width: 768px) {
+    .title {
+      padding-left: 12px;
+      border-left: 1px solid transparent;
+      transition: border-color var(--dur-3) var(--ease-out);
+    }
+    .title.shown {
+      border-left-color: var(--line);
+    }
+  }
+  /* Beside an icon-only nav the date is the short one. */
+  @media (max-width: 1279.98px) {
+    .with-nav .long {
+      display: none;
+    }
+    .with-nav .short {
+      display: inline;
+    }
   }
   .greet {
     font-size: calc(12px * var(--fs, 1));
@@ -223,13 +231,6 @@
     .compose {
       width: 44px;
       height: 44px;
-    }
-    .menu-btn {
-      align-items: center;
-      justify-content: center;
-      width: 44px;
-      height: 44px;
-      padding: 0;
     }
   }
 </style>

@@ -93,12 +93,12 @@
               aria-busy={pending.autopilot === 'start' || undefined}
               onclick={() => autopilot('start')}
             >
-              {#if pending.autopilot === 'start'}<Spinner size={16} />{:else}<Icon name="play" size={14} fill />{/if}
+              {#if pending.autopilot === 'start'}<Spinner size={14} />{:else}<Icon name="play" size={14} fill />{/if}
               {ap.mode === 'paused' ? 'Resume' : 'Start autopilot'}
             </button>
           {:else}
             <button bind:this={primary} type="button" class="btn btn-secondary btn-sm" aria-busy={pending.autopilot === 'pause' || undefined} onclick={() => autopilot('pause')}>
-              {#if pending.autopilot === 'pause'}<Spinner size={16} />{:else}<Icon name="pause" size={14} />{/if} Pause
+              {#if pending.autopilot === 'pause'}<Spinner size={14} />{:else}<Icon name="pause" size={14} />{/if} Pause
             </button>
           {/if}
           {#if stoppable && !confirming}

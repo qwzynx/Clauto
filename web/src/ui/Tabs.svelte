@@ -10,13 +10,27 @@
   }: { items: { id: string; label: string; meta?: string }[]; value: string; label: string; id?: string; onchange?: (v: string) => void } = $props();
 
   let list: HTMLDivElement;
-  let bar = $state({ x: 0, w: 0 });
+  let bar = $state<{ x: number; w: number } | null>(null);
+  // The bar appears under the selected tab on the first paint and only slides after that.
+  let settled = $state(false);
 
+  // Measured again whenever a tab changes size (a count in its label grows, the text size changes, the font loads),
+  // so the bar never drifts off its tab.
   $effect(() => {
     void value;
-    void items.length;
-    const el = list?.querySelector<HTMLElement>('[aria-selected="true"]');
-    if (el) bar = { x: el.offsetLeft, w: el.offsetWidth };
+    void items;
+    const measure = () => {
+      const el = list?.querySelector<HTMLElement>('[aria-selected="true"]');
+      bar = el?.offsetWidth ? { x: el.offsetLeft, w: el.offsetWidth } : null;
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    list.querySelectorAll('[role=tab]').forEach((t) => ro.observe(t));
+    const raf = requestAnimationFrame(() => (settled = true));
+    return () => {
+      ro.disconnect();
+      cancelAnimationFrame(raf);
+    };
   });
 
   function select(v: string, focus = false) {
@@ -37,7 +51,7 @@
   }
 </script>
 
-<div class="tabs" role="tablist" aria-label={label} bind:this={list} tabindex="-1" onkeydown={key}>
+<div class="tabs" class:settled role="tablist" aria-label={label} bind:this={list} tabindex="-1" onkeydown={key}>
   {#each items as t (t.id)}
     <button
       type="button"
@@ -52,7 +66,7 @@
       {t.label}{#if t.meta}<span class="meta tabular">{t.meta}</span>{/if}
     </button>
   {/each}
-  <span class="bar" style="transform: translateX({bar.x}px) scaleX({bar.w})" aria-hidden="true"></span>
+  {#if bar}<span class="bar" style="transform: translateX({bar.x}px) scaleX({bar.w})" aria-hidden="true"></span>{/if}
 </div>
 
 <style>
@@ -100,7 +114,9 @@
     height: 2px;
     background: var(--focus);
     transform-origin: left center;
-    transition: transform 260ms var(--ease-in-out);
+  }
+  .settled .bar {
+    transition: transform 320ms var(--ease-emphasized);
   }
   @media (pointer: coarse) {
     .tab {

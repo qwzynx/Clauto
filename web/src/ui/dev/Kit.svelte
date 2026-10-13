@@ -167,7 +167,7 @@
     <!-- Buttons -->
     <Panel labelledby="k-btn" class="wide">
       <PanelHeader id="k-btn" title="Buttons" icon="bolt">
-        {#snippet meta()}<span>36 · sm 32 · lg 44 (touch 44)</span>{/snippet}
+        {#snippet meta()}<span>pills · md 36 · sm 30 · lg 44 (touch 44 · 40)</span>{/snippet}
       </PanelHeader>
       <div class="rowwrap">
         <button class="btn btn-primary"><Icon name="send" size={16} />Send <Kbd keys={['mod', 'enter']} /></button>
@@ -201,7 +201,7 @@
     <Panel labelledby="k-in">
       <PanelHeader id="k-in" title="Inputs & fields" icon="pencil" />
       <div class="stack">
-        <Field label="Project name" hint="Shown in the sidebar and in notifications." for="k-name">
+        <Field label="Project name" hint="Shown in the Projects list and in notifications." for="k-name">
           <input id="k-name" class="input" placeholder="clauto-web" />
         </Field>
         <Field label="Repository path" for="k-path" error="This folder isn't a git repository.">

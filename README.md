@@ -251,7 +251,7 @@ A checklist on the dashboard walks you through the same steps the first time.
 | `clauto update` | `git pull`, reinstall, rebuild and restart |
 | `clauto uninstall [--purge]` | Remove the service, command and launcher entry (`--purge` also deletes your data) |
 
-Clauto checks for updates in the background whenever the server starts or you open the app, by comparing its checkout with the upstream `clauto update` pulls from. Use **Check for updates** at the bottom of the sidebar to check again. When new code is available, the button becomes **Update app**: it runs the same steps as `clauto update` (`git pull --ff-only`, install dependencies, rebuild), then restarts Clauto and reloads the page. Wait for running tasks, prompts and reviews to finish before updating. If `git pull` refuses because of local changes or commits, the error is shown and nothing is discarded.
+Clauto checks for updates in the background whenever the server starts or you open the app, by comparing its checkout with the upstream `clauto update` pulls from. To check again, open the **Clauto** menu (the mark at the start of the top bar) or **Settings → About** and press **Check**. When new code is available, a dot appears on the mark and the button becomes **Update**: it runs the same steps as `clauto update` (`git pull --ff-only`, install dependencies, rebuild), then restarts Clauto and reloads the page. Wait for running tasks, prompts and reviews to finish before updating. If `git pull` refuses because of local changes or commits, the error is shown and nothing is discarded.
 
 With Chrome, Edge, Brave or Chromium installed, `clauto open` opens Clauto as its own app window; otherwise it opens in your default browser. Closing that window doesn't stop anything, because the background service does the work.
 
@@ -280,7 +280,7 @@ With Chrome, Edge, Brave or Chromium installed, `clauto open` opens Clauto as it
 | <kbd>G</kbd> then <kbd>R</kbd> | Runs |
 | <kbd>G</kbd> then <kbd>P</kbd> | Projects |
 | <kbd>G</kbd> then <kbd>S</kbd> | Settings |
-| <kbd>[</kbd> · <kbd>?</kbd> · <kbd>Esc</kbd> | Sidebar · all shortcuts · close |
+| <kbd>?</kbd> · <kbd>Esc</kbd> | All shortcuts · close |
 
 </td>
 </tr>

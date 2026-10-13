@@ -87,29 +87,31 @@
       tabindex={value === k || (index < 0 && i === 0) ? 0 : -1}
       class="opt"
       class:on={value === k}
+      data-label={l}
       {disabled}
-      onclick={() => pick(i, false)}>{l}</button
+      onclick={() => pick(i, false)}><span class="ol">{l}</span></button
     >
   {/each}
 </div>
 
 <style>
+  /* A pill track with a pill thumb, the same heights as a button (--ctl-md, --ctl-sm). */
   .seg {
     position: relative;
     display: inline-grid;
     grid-auto-columns: 1fr;
     grid-auto-flow: column;
-    min-height: 32px;
+    min-height: var(--ctl-md);
     padding: 3px;
     gap: 2px;
-    border-radius: 9px;
+    border-radius: var(--r-full);
     background: color-mix(in srgb, var(--surface-2) 85%, transparent);
     box-shadow: inset 0 0 0 1px var(--line-subtle);
     max-width: 100%;
     outline: none;
   }
   .seg-sm {
-    min-height: 28px;
+    min-height: var(--ctl-sm);
   }
   .seg.fit {
     grid-auto-columns: auto;
@@ -122,7 +124,7 @@
     top: 3px;
     bottom: 3px;
     left: 0;
-    border-radius: 6px;
+    border-radius: var(--r-full);
     background: linear-gradient(180deg, color-mix(in srgb, var(--usage) 18%, var(--surface-1)), color-mix(in srgb, var(--usage) 10%, var(--surface-1)));
     box-shadow:
       inset 0 1px 0 var(--highlight),
@@ -133,22 +135,39 @@
       transform var(--dur-3) var(--ease-spring),
       width var(--dur-3) var(--ease-spring);
   }
+  /* The label and an invisible bold copy share one cell, so every option is as wide as its bold label: choosing one
+     changes its weight and color, never the control's width (nothing beside it shifts). */
   .opt {
     position: relative;
+    display: inline-grid;
+    align-items: center;
+    justify-items: center;
     min-width: 0;
-    padding: 0 12px;
-    border-radius: 6px;
+    padding: 0 14px;
+    border-radius: var(--r-full);
     font-size: calc(13px * var(--fs, 1));
     font-weight: 550;
     color: var(--ink-3);
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
     transition: color var(--dur-2), background-color var(--dur-2);
   }
+  .opt::after {
+    content: attr(data-label);
+    grid-area: 1 / 1;
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+    font-weight: 650;
+  }
+  .ol {
+    grid-area: 1 / 1;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .seg-sm .opt {
-    padding: 0 8px;
-    font-size: calc(12px * var(--fs, 1));
+    padding: 0 11px;
+    font-size: calc(12.5px * var(--fs, 1));
   }
   .opt:hover:not(:disabled):not(.on) {
     color: var(--ink-1);
@@ -160,14 +179,6 @@
   }
   .opt:focus-visible {
     outline-offset: -1px;
-  }
-  @media (pointer: coarse) {
-    .seg {
-      min-height: 44px;
-    }
-    .seg-sm {
-      min-height: 40px;
-    }
   }
   @media (forced-colors: active) {
     .thumb {

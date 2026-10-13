@@ -5,9 +5,9 @@ export interface NavItem {
   /** route.parts[0] */
   match: string;
   icon: string;
-  /** Sidebar / overlay */
+  /** Full name: palette, tooltips, page titles */
   label: string;
-  /** Tab bar and rail */
+  /** Tab bar and top-bar nav */
   short: string;
 }
 

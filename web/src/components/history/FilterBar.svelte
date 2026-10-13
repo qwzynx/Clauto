@@ -32,8 +32,9 @@
   const lanes = ['doing', 'blocked', 'testing', 'done'] as const;
 </script>
 
+<!-- Clear is always there (greyed out with nothing to clear), so turning a filter on never squeezes the controls beside it. -->
 {#snippet clear()}
-  <button type="button" class="btn btn-ghost btn-sm clear" onclick={onclear}><Icon name="close" size={14} />Clear</button>
+  <button type="button" class="btn btn-ghost btn-sm clear" disabled={!active} onclick={onclear}><Icon name="close" size={14} />Clear</button>
 {/snippet}
 
 <div class="fb" role="group" aria-label="Filter card moves">
@@ -45,7 +46,7 @@
       options={[{value: '', label: 'All projects'}, ...projects.map((p) => ({value: p.id, label: p.name}))]}
       onchange={(v) => onchange({ ...filters, projectId: v === '' ? null : Number(v) })}
     /></div>
-    {#if media.phone && active}{@render clear()}{/if}
+    {#if media.phone}{@render clear()}{/if}
   </div>
   <div class="fb-row scroll-fade-x">
     <Segmented size="sm" label="Moved by" options={actors} value={filters.actor} onchange={(v) => onchange({ ...filters, actor: v })} />
@@ -56,7 +57,7 @@
       </button>
     {/each}
   </div>
-  {#if !media.phone && active}<span class="spacer">{@render clear()}</span>{/if}
+  {#if !media.phone}<span class="spacer">{@render clear()}</span>{/if}
 </div>
 
 <style>
@@ -73,12 +74,10 @@
     gap: 8px;
     min-width: 0;
   }
+  /* One width whatever project is picked (a long name truncates), so the filters after it never move. */
   .project {
-    width: auto;
-    min-width: 160px;
-    max-width: 260px;
-    min-height: 32px;
-    font-size: calc(13px * var(--fs, 1));
+    flex: none;
+    width: 200px;
   }
   .fb-row {
     display: flex;
@@ -120,13 +119,6 @@
       flex: 1;
       width: auto;
       max-width: none;
-      min-height: 40px;
-      font-size: calc(14px * var(--fs, 1));
-    }
-  }
-  @media (pointer: coarse) {
-    .project {
-      min-height: 44px;
     }
   }
 </style>

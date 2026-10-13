@@ -58,7 +58,8 @@
         <span class="stat-divider"></span>
         <span class="widget-switch" class:failed={widget.state === 'error'} use:tooltip={widgetTip}>
           {#if widget.state === 'installing' || widget.state === 'starting'}<Spinner size={14} />{:else if widget.state === 'error'}<Icon name="alert" size={15} />{:else}<Icon name="clock" size={15} />{/if}
-          <span>{widget.state === 'installing' ? 'Installing widget…' : 'Desktop widget'}</span>
+          <!-- As wide as its longest wording, so the counts beside it stay put while it installs. -->
+          <span class="wlabel" data-label="Installing widget…"><span>{widget.state === 'installing' ? 'Installing widget…' : 'Desktop widget'}</span></span>
           {#key widgetSync}<Toggle bare label="Desktop widget" checked={s.settings.desktopWidget} disabled={pending.widget} onchange={toggleWidget} />{/key}
         </span>
       {/if}
@@ -70,16 +71,15 @@
   <Composer {s} class="prompt {rise}" style={i(2)} />
   <section class="workspace-panel panel {rise}" style={i(3)} aria-label="Workspace insights and activity">
     <Tabs items={[{ id: 'insights', label: 'Insights' }, { id: 'activity', label: 'Activity', meta: String(app.recentEvents.length) }]} bind:value={workspaceTab.value} label="Workspace panel" id="workspace" />
-    <div class="workspace-body" role="tabpanel" id="workspace-panel-{workspaceTab.value}" aria-labelledby="workspace-tab-{workspaceTab.value}">
-      {#key workspaceTab.value}
-        <div class="tab-swap appear">
-          {#if workspaceTab.value === 'activity'}
-            <ActivityPanel {s} />
-          {:else}
-            <InsightsPanel {s} />
-          {/if}
+    <!-- Both stay mounted in one box: Insights sets its height and Activity fills it (scrolling if it has more), so
+         switching tabs cross-fades in place and never changes the panel's height or the page's length. -->
+    <div class="workspace-body">
+      {#each ['insights', 'activity'] as id (id)}
+        {@const on = workspaceTab.value === id}
+        <div class="tab-pane {id}" class:on role="tabpanel" id="workspace-panel-{id}" aria-labelledby="workspace-tab-{id}" inert={!on} aria-hidden={!on}>
+          {#if id === 'activity'}<ActivityPanel {s} />{:else}<InsightsPanel {s} />{/if}
         </div>
-      {/key}
+      {/each}
     </div>
   </section>
   <footer class="dash-footer"><span><span class="live-dot" class:offline={!app.connected}></span>{app.connected ? 'Live workspace' : 'Connecting to workspace'}</span><span>Made for the way you work <span class="footer-slash">/</span> <a href="#/settings">Customize <Icon name="arrow" size={12} /></a></span></footer>
@@ -108,9 +108,14 @@
   .stat-divider { height: 24px; width: 1px; background: var(--line); }
   .widget-switch { display: flex; align-items: center; gap: 8px; }
   .widget-switch.failed { color: var(--warning-ink); }
+  .wlabel { display: inline-grid; justify-items: end; }
+  .wlabel > span, .wlabel::after { grid-area: 1 / 1; }
+  .wlabel::after { content: attr(data-label); height: 0; overflow: hidden; visibility: hidden; }
   .workspace-panel { min-height: 254px; display: flex; flex-direction: column; padding: 8px 16px 12px; }
-  .workspace-body { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
-  .tab-swap { flex: 1; min-height: 0; min-width: 0; }
+  .workspace-body { position: relative; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+  .tab-pane { flex: 1; min-height: 0; min-width: 0; transition: opacity var(--dur-3) var(--ease-out), visibility 0s; }
+  .tab-pane:not(.on) { opacity: 0; visibility: hidden; transition: opacity var(--dur-2) var(--ease-out), visibility 0s var(--dur-2); }
+  .tab-pane.activity { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; }
   .workspace-body :global(.panel) { padding: 0; background: none; border: 0; box-shadow: none; border-radius: 0; }
   .workspace-body :global(.activity-panel) { padding-top: 12px; }
   .dash-footer { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 12px; font-size: calc(11px * var(--fs)); color: var(--ink-3); padding: 0 2px; }

@@ -48,7 +48,9 @@
 <style>
   .insights { display: flex; flex-direction: column; height: 100%; min-width: 0; }
   .insight-controls { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-block: 10px 6px; }
-  .period { font-size: calc(10px * var(--fs)); letter-spacing: .08em; font-weight: 550; color: var(--ink-3); }
+  /* The chart switch keeps its size whatever sits at the other end (a provider menu or a label), which gives way instead. */
+  .insight-controls > :global(.seg) { flex: none; }
+  .period { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(10px * var(--fs)); letter-spacing: .08em; font-weight: 550; color: var(--ink-3); }
   .chart { flex: 1; min-height: 150px; min-width: 0; }
   .chart :global(.cs-t) { font-size: calc(12px * var(--fs)); font-weight: 500; color: var(--ink-2); }
   .chart :global(.kpi) { margin-top: 0; }

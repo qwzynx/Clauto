@@ -74,7 +74,7 @@
       use:tooltip={compact ? { text: item.label, placement: 'bottom' } : null}
     >
       <span class="ico"><Icon name={item.icon} size={17} />{@render badge(item.id)}</span>
-      {#if !compact}<span class="lbl">{item.short}</span>{/if}
+      {#if !compact}<span class="lbl" data-label={item.short}><span>{item.short}</span></span>{/if}
     </a>
   {/each}
 </nav>
@@ -147,7 +147,25 @@
   }
   .tn.active {
     color: var(--ink-1);
-    font-weight: 600;
+  }
+  /* Bold when current, but always as wide as its bold self (an invisible bold copy holds the width), so the nav
+     never changes width from page to page. */
+  .lbl {
+    display: inline-grid;
+  }
+  .lbl > span {
+    grid-area: 1 / 1;
+  }
+  .lbl::after {
+    content: attr(data-label);
+    grid-area: 1 / 1;
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+    font-weight: 650;
+  }
+  .tn.active .lbl {
+    font-weight: 650;
   }
   .tn:active .ico {
     transform: scale(0.9);

@@ -58,6 +58,12 @@
     max-width: min(14rem, 52vw);
     min-width: 0;
   }
+  /* Beside the provider menu: one width whichever project is picked (long names truncate), so the menu doesn't move. */
+  @media (min-width: 768px) {
+    .pp {
+      width: 11.5rem;
+    }
+  }
   .pp-name {
     min-width: 0;
     overflow: hidden;

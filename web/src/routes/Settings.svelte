@@ -17,6 +17,7 @@
   import HoursClock from '../components/HoursClock.svelte';
   import Icon from '../components/Icon.svelte';
   import BrandMark from '../ui/BrandMark.svelte';
+  import UpdateButton from '../components/UpdateButton.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
   import ErrorState from '../ui/ErrorState.svelte';
   import Field from '../ui/Field.svelte';
@@ -553,6 +554,11 @@
           <!-- Claude -->
           <section class="pcard" aria-labelledby="pc-claude">
             {@render head('claude', 'Claude')}
+            <!-- The switch comes before the text that explains it: choosing changes only what is under the pointer's row. -->
+            <div class="pc-row">
+              <span class="fl">Billing</span>
+              <Segmented options={[['subscription', 'Subscription'], ['api', 'API key']] as const} bind:value={s.billing} label="Claude billing" size="sm" />
+            </div>
             <p class="note">
               {#if s.billing === 'api'}
                 Runs still go through Claude Code, but bill an Anthropic API key per token instead of your plan. Plans have no say here, so the 5-hour and weekly limits become spending budgets you set.
@@ -560,10 +566,6 @@
                 Runs use the Claude plan that <code class="t-mono">claude</code> is logged in to, within its 5-hour and weekly limits.
               {/if}
             </p>
-            <div class="pc-row">
-              <span class="fl">Billing</span>
-              <Segmented options={[['subscription', 'Subscription'], ['api', 'API key']] as const} bind:value={s.billing} label="Claude billing" size="sm" />
-            </div>
             {#if s.billing === 'api'}
               <div class="stack pc-api" transition:slide={{ duration: dur(220) }}>
                 <ApiBilling
@@ -587,6 +589,11 @@
           <!-- Codex -->
           <section class="pcard" aria-labelledby="pc-codex">
             {@render head('codex', 'Codex · ChatGPT')}
+            {#if saved.providers.includes('codex') && app.state?.providerErrors.codex}<p class="note warnline"><Icon name="alert" size={14} />{app.state.providerErrors.codex}</p>{/if}
+            <div class="pc-row">
+              <span class="fl">Billing</span>
+              <Segmented options={[['subscription', 'Subscription'], ['api', 'API key']] as const} bind:value={s.codexBilling} label="Codex billing" size="sm" />
+            </div>
             <p class="note">
               {#if s.codexBilling === 'api'}
                 Install the current Codex CLI with <code>npm install -g @openai/codex</code>. Runs go through Codex but bill an OpenAI API key per token instead of your ChatGPT plan, so the 5-hour and weekly limits become spending budgets you set. No <code>codex login</code> is needed.
@@ -594,11 +601,6 @@
                 Install the current Codex CLI with <code>npm install -g @openai/codex</code>, then run <code>codex login</code> on this computer and sign in with ChatGPT. Clauto uses that login for Codex runs, and reads its quotas without spending any.
               {/if}
             </p>
-            {#if saved.providers.includes('codex') && app.state?.providerErrors.codex}<p class="note warnline"><Icon name="alert" size={14} />{app.state.providerErrors.codex}</p>{/if}
-            <div class="pc-row">
-              <span class="fl">Billing</span>
-              <Segmented options={[['subscription', 'Subscription'], ['api', 'API key']] as const} bind:value={s.codexBilling} label="Codex billing" size="sm" />
-            </div>
             {#if s.codexBilling === 'api'}
               <div class="stack pc-api" transition:slide={{ duration: dur(220) }}>
                 <ApiBilling
@@ -972,7 +974,7 @@
           <Toggle
             bind:checked={a11y.singleKeys}
             label="Single-key shortcuts"
-            hint="/ for a new prompt, ? for help, [ for the sidebar, and g then a letter to go to a page. Turn off if a stray key press gets in your way (voice control, switch access). Shortcuts with Ctrl, Alt or ⌘ keep working."
+            hint="/ for a new prompt, ? for help, and g then a letter to go to a page. Turn off if a stray key press gets in your way (voice control, switch access). Shortcuts with Ctrl, Alt or ⌘ keep working."
           />
         </div>
         <div class="zone row-between">
@@ -1043,6 +1045,8 @@
             <p class="note">Version {app.state!.version}</p>
           </div>
         </div>
+        <!-- Clauto checks by itself when it starts and when the app opens; this checks again, or installs what it found. -->
+        <div class="about-update"><UpdateButton card /></div>
         <ul class="alinks">
           <li>
             <a href="https://github.com/qwzynx/Clauto/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">
@@ -1251,8 +1255,11 @@
     gap: 12px;
     margin-top: 16px;
   }
+  /* One column exactly as wide as the card: a wide field inside (the API key form) wraps or scrolls in it, never
+     widens the card and pushes Remove sideways. */
   .pcard {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 10px;
     min-width: 0;
     padding: 14px;
@@ -1306,6 +1313,12 @@
   }
   .pc-head .pc-status {
     grid-area: status;
+  }
+  /* Narrow card: the status line spans under the name and Remove without sizing their columns (its text changes). */
+  @container (max-width: 519.98px) {
+    .pc-head .pc-status {
+      contain: inline-size;
+    }
   }
   /* Providers not added yet, each with its Add button. */
   .padd {
@@ -1533,6 +1546,9 @@
     margin-top: 2px;
   }
   /* ---- About ---- */
+  .about-update {
+    margin-top: 14px;
+  }
   .about-head {
     display: flex;
     align-items: center;

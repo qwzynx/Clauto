@@ -88,8 +88,8 @@
   a {
     display: inline-flex;
     align-items: center;
-    min-height: 32px;
-    padding: 0 12px;
+    min-height: var(--ctl-sm);
+    padding: 0 14px;
     border-radius: var(--r-full);
     border: 1px solid var(--line);
     background: var(--surface-1);
