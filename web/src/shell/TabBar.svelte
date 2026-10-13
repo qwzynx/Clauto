@@ -6,9 +6,11 @@
   import { hasUnseenEvents } from './seen.svelte.ts';
   import { route } from '../lib/router.svelte.ts';
 
-  // Bottom navigation: five destinations under the thumb. Edge to edge on a phone; a floating dock on a touch tablet
-  // (`floating`). A pill slides behind the current icon. It slides away while a text field has focus (see the :global rule).
-  let { floating = false }: { floating?: boolean } = $props();
+  // Bottom navigation for phones and touch tablets: one big pill floating over the page, clear of the screen's edges
+  // (and of the phone's home indicator), holding a smaller pill per destination. A pill slides to the current page;
+  // a fainter one shows under a pointer that can hover. `wide`: a tablet, where it is narrower than the screen and
+  // centered. It slides away while a text field has focus (see the :global rule), so it never sits on the keyboard.
+  let { wide = false }: { wide?: boolean } = $props();
 
   const idx = $derived(activeIndex(route.parts[0]));
   const busy = $derived(runsBusy());
@@ -22,14 +24,14 @@
   });
 </script>
 
-<nav class="tabbar" class:floating class:settled aria-label="Main" style="--idx: {Math.max(0, idx)}">
+<nav class="tabbar" class:wide class:settled aria-label="Main" style="--idx: {Math.max(0, idx)}">
   <div class="track">
     <span class="pill-col" class:off={idx < 0} aria-hidden="true"><span class="pill"></span></span>
     {#each NAV as item, i (item.id)}
       {@const active = i === idx}
       <a href={item.href} class="tab" class:active aria-current={active ? 'page' : undefined}>
         <span class="ico">
-          {#key active}<span class="glyph" class:bounce={active && settled}><Icon name={item.icon} size={22} /></span>{/key}
+          {#key active}<span class="glyph" class:bounce={active && settled}><Icon name={item.icon} size={21} /></span>{/key}
           <span class="badge-pos">
             {#if item.id === 'history' && unseen}
               <span class="newdot" role="img" aria-label="New board activity"></span>
@@ -47,32 +49,33 @@
 </nav>
 
 <style>
+  /* The big pill. --tabbar-gap (AppShell) is how far it floats above the bottom edge. */
   .tabbar {
     position: fixed;
-    inset: auto 0 0 0;
+    left: calc(10px + env(safe-area-inset-left));
+    right: calc(10px + env(safe-area-inset-right));
+    bottom: var(--tabbar-gap, 12px);
     z-index: 40;
-    height: calc(58px + env(safe-area-inset-bottom));
-    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
-    background: var(--glass-nav);
-    -webkit-backdrop-filter: var(--glass-blur) saturate(1.4);
-    backdrop-filter: var(--glass-blur) saturate(1.4);
-    border-top: 1px solid var(--line-subtle);
+    height: 64px;
+    padding: 5px;
+    border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+    border-radius: var(--r-full);
+    background: var(--glass-raised);
+    -webkit-backdrop-filter: var(--glass-blur) saturate(1.5);
+    backdrop-filter: var(--glass-blur) saturate(1.5);
+    box-shadow:
+      inset 0 1px 0 var(--highlight),
+      0 10px 30px -10px rgb(0 0 0 / 0.45),
+      0 2px 6px rgb(0 0 0 / 0.12);
     transition: transform var(--dur-4) var(--ease-sheet);
     /* Its own layer in a page change (styles/motion.css). */
     view-transition-name: tabbar;
   }
-  /* A touch tablet: a dock floating over the page, clear of the edges. */
-  .tabbar.floating {
+  /* A tablet: narrower than the screen, in the middle. */
+  .tabbar.wide {
     left: 50%;
     right: auto;
-    bottom: calc(14px + env(safe-area-inset-bottom));
-    width: min(500px, calc(100vw - 48px));
-    height: 62px;
-    padding: 0 6px;
-    border: 1px solid var(--line);
-    border-radius: 22px;
-    background: var(--glass-raised);
-    box-shadow: var(--e3);
+    width: min(460px, calc(100vw - 48px));
     transform: translateX(-50%);
   }
   .track {
@@ -81,52 +84,58 @@
     grid-template-columns: repeat(5, 1fr);
     height: 100%;
   }
-  /* One column wide, moved by transform: the pill glides from tab to tab with a little overshoot. */
+  /* The current page's pill: one column wide, moved by transform, so it glides from tab to tab with a little overshoot. */
   .pill-col {
     position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 0;
+    inset: 0 auto 0 0;
     width: 20%;
-    display: flex;
-    justify-content: center;
-    padding-top: 6px;
+    padding: 0 2px;
     transform: translateX(calc(var(--idx) * 100%));
     pointer-events: none;
     transition: opacity var(--dur-2);
   }
   .settled .pill-col {
     transition:
-      transform 440ms var(--ease-spring),
+      transform 460ms var(--ease-spring),
       opacity var(--dur-2);
   }
   .pill-col.off {
     opacity: 0;
   }
   .pill {
-    width: 56px;
-    height: 30px;
+    display: block;
+    height: 100%;
     border-radius: var(--r-full);
-    background: var(--usage-wash);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--usage) 22%, transparent);
+    background: linear-gradient(180deg, color-mix(in srgb, var(--usage) 20%, var(--surface-raised)), color-mix(in srgb, var(--usage) 12%, var(--surface-raised)));
+    box-shadow:
+      inset 0 1px 0 var(--highlight),
+      inset 0 0 0 1px color-mix(in srgb, var(--usage) 30%, transparent),
+      0 2px 8px -3px color-mix(in srgb, var(--usage) 45%, transparent);
   }
-  .floating .pill-col {
-    padding-top: 7px;
-  }
+  /* Each destination is a smaller pill of its own: a faint one shows under a hovering pointer and while pressed. */
   .tab {
     position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: flex-start;
-    gap: 3px;
+    justify-content: center;
+    gap: 2px;
     min-width: 0;
-    padding-top: 9px;
+    margin: 0 2px;
+    border-radius: var(--r-full);
     color: var(--ink-3);
-    transition: color var(--dur-2);
+    transition:
+      color var(--dur-2),
+      background-color var(--dur-2);
   }
-  .floating .tab {
-    padding-top: 10px;
+  @media (hover: hover) {
+    .tab:not(.active):hover {
+      background: var(--hover);
+      color: var(--ink-1);
+    }
+  }
+  .tab:not(.active):active {
+    background: var(--pressed);
   }
   .tab.active {
     color: var(--usage-ink);
@@ -135,8 +144,7 @@
     transform: scale(0.88);
   }
   .tab:focus-visible {
-    outline-offset: -4px;
-    border-radius: var(--r-lg);
+    outline-offset: -2px;
   }
   .ico {
     position: relative;
@@ -161,7 +169,7 @@
   .badge-pos {
     position: absolute;
     top: -4px;
-    left: 15px;
+    left: 14px;
     display: inline-flex;
   }
   .newdot {
@@ -170,29 +178,31 @@
     margin-top: 2px;
     border-radius: 999px;
     background: var(--usage);
-    box-shadow: 0 0 0 2px var(--surface-1);
+    box-shadow: 0 0 0 2px var(--surface-raised);
     animation: pop-in var(--dur-3) var(--ease-spring);
   }
   .lbl {
     /* five equal columns: the labels follow the text size only up to 120% */
-    font-size: calc(11px * min(var(--fs, 1), 1.2));
+    font-size: calc(10.5px * min(var(--fs, 1), 1.2));
     line-height: calc(13px * min(var(--fs, 1), 1.2));
     font-weight: 550;
-    transition: font-weight var(--dur-2);
+    white-space: nowrap;
   }
   .tab.active .lbl {
     font-weight: 650;
-    color: var(--ink-1);
   }
   @media (pointer: coarse) {
     :global(body:has(:is(textarea, select, input:not([type='checkbox']):not([type='radio']):not([type='range'])):focus)) .tabbar {
-      transform: translateY(110%);
+      transform: translateY(calc(100% + 24px + env(safe-area-inset-bottom)));
     }
-    :global(body:has(:is(textarea, select, input:not([type='checkbox']):not([type='radio']):not([type='range'])):focus)) .tabbar.floating {
-      transform: translate(-50%, calc(100% + 24px));
+    :global(body:has(:is(textarea, select, input:not([type='checkbox']):not([type='radio']):not([type='range'])):focus)) .tabbar.wide {
+      transform: translate(-50%, calc(100% + 24px + env(safe-area-inset-bottom)));
     }
   }
   @media (forced-colors: active) {
+    .tabbar {
+      border: 1px solid CanvasText;
+    }
     .pill {
       border: 2px solid Highlight;
     }

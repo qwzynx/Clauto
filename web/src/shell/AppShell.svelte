@@ -134,7 +134,7 @@
   </div>
 
   {#if layout.dock}
-    <TabBar floating={!media.phone} />
+    <TabBar wide={!media.phone} />
   {/if}
 
   <div class="sr-only" role="status" aria-live="polite">{announce}</div>
@@ -157,12 +157,14 @@
   .shell.phone {
     --topbar-h: calc(52px + env(safe-area-inset-top));
   }
+  /* The floating tab bar (TabBar): 64px tall, --tabbar-gap off the bottom edge, which on a phone with a home indicator
+     is just above it. --tabbar-h is all the room it takes, for what has to stay clear of it (content, toasts, save bars). */
   .shell.dock {
-    --tabbar-h: 58px;
+    --tabbar-gap: max(12px, calc(env(safe-area-inset-bottom) - 6px));
+    --tabbar-h: calc(64px + var(--tabbar-gap));
   }
-  /* The tablet's floating dock: 62px tall and 14px off the bottom edge. */
   .shell.dock.wide {
-    --tabbar-h: 76px;
+    --tabbar-gap: max(16px, calc(env(safe-area-inset-bottom) - 4px));
   }
   .shell.wide {
     --gutter: 24px;
