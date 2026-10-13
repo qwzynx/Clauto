@@ -17,7 +17,8 @@
   let viewportHeight = $state(720);
   // Derive plot size independently of its contents. Measuring the plot's own flex parent
   // creates a resize feedback loop when enlarged text wraps the chart controls.
-  const height = $derived(!media.lg ? 160 : viewportHeight >= 850 ? Math.min(240, Math.round(viewportHeight * .39 - 180)) : 76);
+  // A laptop-height window keeps the panel at its minimum height, so the plot takes the room that leaves (not a sliver).
+  const height = $derived(!media.lg ? 160 : viewportHeight >= 850 ? Math.min(240, Math.round(viewportHeight * .39 - 180)) : Math.max(84, Math.min(124, viewportHeight - 650)));
 </script>
 
 <svelte:window bind:innerHeight={viewportHeight} />
@@ -31,21 +32,23 @@
       {:else}<span class="period">{PROVIDER_SHORT[provider].toUpperCase()}</span>{/if}
     {:else}<span class="period">{tab.value === 'cards' ? 'THIS WEEK' : 'CLAUDE ESTIMATES'}</span>{/if}
   </div>
-  <div class="chart">
-    {#if tab.value === 'usage'}
-      <UsageChart {points} settings={s.settings} avg={provider === 'codex' ? null : s.stats.avgTaskPct} {height} {provider} weekResetsAt={s.providerUsage[provider].week.resetsAt} />
-    {:else if tab.value === 'estimates'}
-      <EstVsActual points={s.stats.estVsActual} accuracy={s.stats.estAccuracy} {height} />
-    {:else}
-      <TasksChart days={s.stats.tasksPerDay} doneThisWeek={s.stats.tasksThisWeek} {height} />
-    {/if}
-  </div>
+  {#key tab.value}
+    <div class="chart appear">
+      {#if tab.value === 'usage'}
+        <UsageChart {points} settings={s.settings} avg={provider === 'codex' ? null : s.stats.avgTaskPct} {height} {provider} weekResetsAt={s.providerUsage[provider].week.resetsAt} />
+      {:else if tab.value === 'estimates'}
+        <EstVsActual points={s.stats.estVsActual} accuracy={s.stats.estAccuracy} {height} />
+      {:else}
+        <TasksChart days={s.stats.tasksPerDay} doneThisWeek={s.stats.tasksThisWeek} {height} />
+      {/if}
+    </div>
+  {/key}
 </div>
 
 <style>
   .insights { display: flex; flex-direction: column; height: 100%; min-width: 0; }
   .insight-controls { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-block: 10px 6px; }
-  .period { font-size: calc(9px * var(--fs)); letter-spacing: .08em; color: var(--ink-3); }
+  .period { font-size: calc(10px * var(--fs)); letter-spacing: .08em; font-weight: 550; color: var(--ink-3); }
   .chart { flex: 1; min-height: 150px; min-width: 0; }
   .chart :global(.cs-t) { font-size: calc(12px * var(--fs)); font-weight: 500; color: var(--ink-2); }
   .chart :global(.kpi) { margin-top: 0; }

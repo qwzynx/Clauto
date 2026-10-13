@@ -125,11 +125,16 @@
   }
 </script>
 
-<PageHeader title="Projects" subtitle={media.coarse ? 'Autopilot works through them top to bottom. Use the arrows to change priority.' : 'Autopilot works through them top to bottom. Drag to change priority.'}>
-  {#snippet actions()}
-    <a href="#/projects/new" class="btn btn-primary"><Icon name="plus" size={16} />Add project</a>
-  {/snippet}
-</PageHeader>
+{#snippet addProject()}
+  <a href="#/projects/new" class="btn btn-primary"><Icon name="plus" size={16} />Add project</a>
+{/snippet}
+<!-- An empty list has its own Add button in the middle of the page; the header's joins once there is a project. -->
+<PageHeader
+  title="Projects"
+  subtitle={media.coarse ? 'Autopilot works through them top to bottom. Use the arrows to change priority.' : 'Autopilot works through them top to bottom. Drag to change priority.'}
+  actions={app.state && !list.length ? undefined : addProject}
+  actionsOnPhone="inline"
+/>
 
 {#if !app.state}
   <Panel padding="none" label="Projects"><div class="p-6"></div></Panel>

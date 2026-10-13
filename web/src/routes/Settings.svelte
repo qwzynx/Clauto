@@ -1260,15 +1260,34 @@
     background: var(--surface-2);
     box-shadow: var(--e-well);
   }
+  /* Name and Remove on one line, how it stands under the name; a wide card puts all three in one row. */
+  .pcard {
+    container-type: inline-size;
+  }
   .pc-head {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'title remove' 'status status';
     align-items: center;
-    justify-content: space-between;
-    gap: 4px 12px;
+    gap: 2px 12px;
   }
   .pc-head .sub {
+    grid-area: title;
     margin: 0;
+  }
+  .pc-head :global(.pc-remove) {
+    grid-area: remove;
+    justify-self: end;
+    margin-right: -6px;
+  }
+  @container (min-width: 520px) {
+    .pc-head {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-areas: 'title status remove';
+    }
+    .pc-head .pc-status {
+      justify-self: end;
+    }
   }
   .pc-status {
     display: inline-flex;
@@ -1286,7 +1305,7 @@
     gap: 8px 12px;
   }
   .pc-head .pc-status {
-    margin-left: auto;
+    grid-area: status;
   }
   /* Providers not added yet, each with its Add button. */
   .padd {

@@ -286,16 +286,19 @@
         {#if media.phone}
           <div class="pre">
             <Segmented label="Usage level" size="sm" options={[['low', 'Low'], ['balanced', 'Balanced'], ['max', 'Max']] as const} value={preset} onchange={(p) => (dial.value = AT[p])} />
-            <button type="button" class="chip mchip" aria-label="Choose manually: {choice ? `${choice.model} · ${choice.effort}` : 'model and effort'}" onclick={() => (sheet = true)}>
-              <span class="mtxt">{choice ? `${choice.model} · ${choice.effort}` : 'model · effort'}</span>
-              <Icon name="down" size={14} />
-            </button>
           </div>
         {/if}
 
         <div class="foot">
           <span class="note">
-            {#if est?.choice.appendNote}<span use:tooltip={'Low adds a short “work economically” note after your prompt'}>+ economy note</span>{/if}
+            <!-- Phone: what the prompt will run on sits beside Run, one tap from changing it. -->
+            {#if media.phone}
+              <button type="button" class="chip mchip" aria-label="Choose manually: {choice ? `${choice.model} · ${choice.effort}` : 'model and effort'}" onclick={() => (sheet = true)}>
+                <span class="mtxt">{choice ? `${choice.model} · ${choice.effort}` : 'model · effort'}</span>
+                <Icon name="down" size={14} />
+              </button>
+            {/if}
+            {#if est?.choice.appendNote}<span class="econ" use:tooltip={'Low adds a short “work economically” note after your prompt'}>+ economy note</span>{/if}
           </span>
           <div class="acts">
             {#if running && runId !== null}
@@ -313,7 +316,8 @@
       {#if !media.phone}
         <div class="dialcol">
           <span class="dial-label t-label">INTELLIGENCE / USAGE</span>
-          <UsageDial bind:value={dial.value} caption={dialCaption} sub={dialSub} size={156} />
+          <!-- The strip under the arc names Low, Balanced and Max, so the arc keeps only its ticks (names beside it would spill out of the column). -->
+          <UsageDial bind:value={dial.value} caption={dialCaption} sub={dialSub} size={156} arcLabels={false} />
           <button type="button" class="btn btn-ghost btn-sm manual" aria-expanded={manualOpen.value} aria-controls="manual-panel" onclick={() => (manualOpen.value = !manualOpen.value)}>
             Choose manually <span class="chev" class:up={manualOpen.value}><Icon name="down" size={14} /></span>
           </button>
@@ -341,10 +345,10 @@
     flex-direction: column;
   }
   .cmpwrap > :global(.panel) { flex: 1; display: flex; flex-direction: column; }
-  .dial-label { font-size: calc(9px * var(--fs)); letter-spacing: .11em; margin: 4px 0 14px; }
+  .dial-label { font-size: calc(10px * var(--fs)); letter-spacing: .11em; margin: 4px 0 10px; }
   .note:empty { display: none; }
   .show-output .main, .show-output .dialcol { display: none; }
-  .output-toggle { display: inline-flex; align-items: center; gap: 4px; color: var(--usage-ink); font-size: calc(11px * var(--fs)); }
+  .output-toggle { display: inline-flex; align-items: center; gap: 4px; color: var(--usage-ink); font-size: calc(12px * var(--fs)); }
   .grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -411,18 +415,22 @@
     flex: none;
     margin-top: 2px;
   }
+  /* Phone: the three levels share the full width evenly. */
   .pre {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    display: grid;
     margin-top: 12px;
+  }
+  .pre :global(.seg) {
+    display: grid;
+    width: 100%;
   }
   .mchip {
     min-width: 0;
     max-width: 100%;
     min-height: 32px;
+  }
+  .econ {
+    white-space: nowrap;
   }
   .mtxt {
     min-width: 0;
@@ -439,11 +447,20 @@
     min-width: 0;
   }
   .note {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
     flex: 1 1 12rem;
     min-width: 0;
     font-size: calc(12px * var(--fs, 1));
     line-height: calc(16px * var(--fs, 1));
     color: var(--ink-3);
+  }
+  @media (max-width: 767.98px) {
+    .note {
+      flex: 1 1 0;
+    }
   }
   .acts {
     display: flex;

@@ -31,6 +31,12 @@ body {
   overflow-x: hidden;
 }
 
+/* The scrollbar's room is kept on every page, so going from a short page to a long one (or opening a dialog,
+   which stops the page scrolling) never nudges the layout sideways. */
+html:not(.widget-mode) {
+  scrollbar-gutter: stable;
+}
+
 /* The desktop widget's window (routes/Widget.svelte) is see-through: only its circle and panel show. */
 html.widget-mode,
 html.widget-mode body {

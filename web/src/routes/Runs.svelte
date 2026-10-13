@@ -135,7 +135,7 @@
   </div>
 {/snippet}
 
-<PageHeader title="Runs" {subtitle}>
+<PageHeader title="Runs" {subtitle} actionsOnPhone="fill">
   {#snippet actions()}
     <Select label="Run provider" inline bind:value={provider} options={[{value: '', label: 'All providers'}, ...PROVIDERS.map((p) => ({ value: p, label: PROVIDER_NAMES[p] }))]} />
     <Segmented label="Kind of run" options={kinds} bind:value={kind} onchange={(k) => (saved.value = { kind: k })} />

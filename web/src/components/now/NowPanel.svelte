@@ -44,28 +44,25 @@
   .zone {
     min-width: 0;
   }
+  /* Narrower than a laptop, usage and autopilot each get the panel's full width, one above the other, so each can lay
+     itself out across it (autopilot puts its effort dial beside the controls) instead of both being squeezed. */
   .zone-2 {
-    margin: 16px -16px 0;
-    padding: 16px 16px 0;
+    margin: 18px -18px 0;
+    padding: 18px 18px 0;
     border-top: 1px solid var(--line-subtle);
   }
-  @media (min-width: 768px) {
+  @media (min-width: 1024px) {
     .zones {
-      grid-template-columns: minmax(290px, 1fr) 1.3fr;
+      grid-template-columns: minmax(320px, 5fr) 7fr;
     }
     .zone {
       padding-right: 20px;
     }
     .zone-2 {
-      margin: 0 0 0 0;
+      margin: 0;
       padding: 0 0 0 20px;
       border-top: 0;
       border-left: 1px solid var(--line-subtle);
-    }
-  }
-  @media (min-width: 1024px) {
-    .zones {
-      grid-template-columns: minmax(320px, 5fr) 7fr;
     }
   }
 </style>

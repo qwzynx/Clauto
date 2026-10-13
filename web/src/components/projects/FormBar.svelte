@@ -21,7 +21,19 @@
     onsave,
     onback,
     hint = 'Name, folder and board are required.',
-  }: { mode: 'new' | 'edit'; valid?: boolean; visible?: boolean; count?: number; saving?: boolean; onsave: () => void; onback: () => void; hint?: string } = $props();
+    maxWidth = undefined,
+  }: {
+    mode: 'new' | 'edit';
+    valid?: boolean;
+    visible?: boolean;
+    count?: number;
+    saving?: boolean;
+    onsave: () => void;
+    onback: () => void;
+    hint?: string;
+    /** As wide as the form it saves, when that is narrower than the page. */
+    maxWidth?: string;
+  } = $props();
 
   const isNew = $derived(mode === 'new');
 
@@ -34,7 +46,7 @@
 </script>
 
 {#if visible}
-  <div class="bar" role="region" aria-label={isNew ? 'Add project' : 'Unsaved changes'} transition:fly={{ y: 24, duration: dur(320), easing: cubicOut }}>
+  <div class="bar" style:max-width={maxWidth} role="region" aria-label={isNew ? 'Add project' : 'Unsaved changes'} transition:fly={{ y: 24, duration: dur(320), easing: cubicOut }}>
     <div class="inner">
       <span class="msg" class:plain={isNew}>
         {#if isNew}{valid ? 'Ready to add' : hint}

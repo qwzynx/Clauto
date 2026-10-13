@@ -71,11 +71,15 @@
   <section class="workspace-panel panel {rise}" style={i(3)} aria-label="Workspace insights and activity">
     <Tabs items={[{ id: 'insights', label: 'Insights' }, { id: 'activity', label: 'Activity', meta: String(app.recentEvents.length) }]} bind:value={workspaceTab.value} label="Workspace panel" id="workspace" />
     <div class="workspace-body" role="tabpanel" id="workspace-panel-{workspaceTab.value}" aria-labelledby="workspace-tab-{workspaceTab.value}">
-      {#if workspaceTab.value === 'activity'}
-        <ActivityPanel {s} />
-      {:else}
-        <InsightsPanel {s} />
-      {/if}
+      {#key workspaceTab.value}
+        <div class="tab-swap appear">
+          {#if workspaceTab.value === 'activity'}
+            <ActivityPanel {s} />
+          {:else}
+            <InsightsPanel {s} />
+          {/if}
+        </div>
+      {/key}
     </div>
   </section>
   <footer class="dash-footer"><span><span class="live-dot" class:offline={!app.connected}></span>{app.connected ? 'Live workspace' : 'Connecting to workspace'}</span><span>Made for the way you work <span class="footer-slash">/</span> <a href="#/settings">Customize <Icon name="arrow" size={12} /></a></span></footer>
@@ -92,24 +96,32 @@
     min-width: 0;
   }
   .dash-heading { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 2px 2px; }
-  .eyebrow { font-size: calc(9px * var(--fs)); line-height: 12px; font-weight: 650; letter-spacing: .15em; color: var(--ink-3); }
+  .eyebrow { font-size: calc(10px * var(--fs)); line-height: 13px; font-weight: 650; letter-spacing: .15em; color: var(--ink-3); }
   h1 { font-size: calc(26px * var(--fs)); font-weight: 620; line-height: 1.2; letter-spacing: -.045em; outline: none; }
-  .title-dot { color: var(--usage); }
+  .title-dot { display: inline-block; color: var(--usage); animation: pop-in 520ms var(--ease-spring) 180ms backwards; }
   .dash-stats, .dash-stats a { display: flex; align-items: center; gap: 8px; }
   .dash-stats { gap: 18px; font-size: calc(12px * var(--fs)); color: var(--ink-3); }
-  .dash-stats strong { color: var(--ink-1); font-size: calc(18px * var(--fs)); font-weight: 600; }
-  .dash-stats a:hover { color: var(--usage-ink); }
+  .dash-stats a { margin: -4px -8px; padding: 4px 8px; border-radius: var(--r-md); transition: color var(--dur-2), background-color var(--dur-2); }
+  .dash-stats strong { color: var(--ink-1); font-size: calc(18px * var(--fs)); font-weight: 600; transition: color var(--dur-2); }
+  .dash-stats a:hover { color: var(--usage-ink); background: var(--hover); }
+  .dash-stats a:hover strong { color: var(--usage-ink); }
   .stat-divider { height: 24px; width: 1px; background: var(--line); }
   .widget-switch { display: flex; align-items: center; gap: 8px; }
   .widget-switch.failed { color: var(--warning-ink); }
   .workspace-panel { min-height: 254px; display: flex; flex-direction: column; padding: 8px 16px 12px; }
-  .workspace-body { flex: 1; min-height: 0; min-width: 0; }
+  .workspace-body { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+  .tab-swap { flex: 1; min-height: 0; min-width: 0; }
   .workspace-body :global(.panel) { padding: 0; background: none; border: 0; box-shadow: none; border-radius: 0; }
   .workspace-body :global(.activity-panel) { padding-top: 12px; }
-  .dash-footer { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 12px; font-size: calc(10px * var(--fs)); color: var(--ink-3); padding: 0 2px; }
+  .dash-footer { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 12px; font-size: calc(11px * var(--fs)); color: var(--ink-3); padding: 0 2px; }
   .dash-footer > span, .dash-footer a { display: inline-flex; align-items: center; gap: 6px; }
-  .live-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 3px var(--good-wash); }
-  .live-dot.offline { background: var(--warning); }
+  .dash-footer a { transition: color var(--dur-2); }
+  .dash-footer a:hover { color: var(--usage-ink); }
+  .live-dot { position: relative; width: 6px; height: 6px; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 3px var(--good-wash); }
+  /* A slow breath while the workspace is live. */
+  .live-dot:not(.offline)::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: var(--good); animation: live-breathe 2.8s var(--ease-in-out) infinite; }
+  @keyframes live-breathe { 0% { transform: scale(1); opacity: .55; } 70%, 100% { transform: scale(2.6); opacity: 0; } }
+  .live-dot.offline { background: var(--warning); box-shadow: 0 0 0 3px var(--warning-wash); }
   .footer-slash { color: var(--line-strong); margin-inline: 4px; }
   @media (min-width: 1024px) {
     .dash {
@@ -124,5 +136,16 @@
   @media (min-width: 1024px) and (min-height: 850px) {
     .dash > :global(.prompt), .workspace-panel { min-height: clamp(310px, 39dvh, 440px); }
   }
-  @media (max-width: 767px) { .dash-stats { gap: 12px; } .dash-stats a { flex-wrap: wrap; gap: 4px; } .dash-stats a :global(svg), .stat-divider { display: none; } .dash-stats span { font-size: 10px; } .eyebrow { font-size: 8px; } h1 { font-size: 26px; } .dash-footer > span:last-child { display: none; } }
+  /* Phone: each count stands over its name, right-aligned against the title. */
+  @media (max-width: 767px) {
+    .dash-heading { align-items: flex-end; }
+    .dash-stats { gap: 6px; }
+    .dash-stats a { flex-direction: column; align-items: flex-end; gap: 0; margin: -4px -6px; padding: 4px 6px; }
+    .dash-stats a :global(svg), .stat-divider { display: none; }
+    .dash-stats strong { font-size: calc(19px * var(--fs)); line-height: calc(22px * var(--fs)); }
+    .dash-stats span { font-size: calc(11px * var(--fs)); line-height: calc(14px * var(--fs)); white-space: nowrap; }
+    .eyebrow { font-size: calc(9px * var(--fs)); }
+    h1 { font-size: calc(26px * var(--fs)); }
+    .dash-footer > span:last-child { display: none; }
+  }
 </style>

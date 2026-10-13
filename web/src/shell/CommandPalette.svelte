@@ -169,7 +169,7 @@
     outline: none;
   }
   .pal[open] {
-    animation: dialog-in var(--dur-3) var(--ease-out);
+    animation: dialog-in 320ms var(--ease-emphasized);
   }
   .pal.closing {
     animation: dialog-out var(--dur-2) var(--ease-in) forwards;

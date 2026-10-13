@@ -18,7 +18,7 @@
   import { app, providers, ui } from '../lib/store.svelte.ts';
   import { PROVIDER_SHORT } from '../../../shared/types.ts';
   import { route, routeKey, go } from '../lib/router.svelte.ts';
-  import { media } from '../lib/media.svelte.ts';
+  import { layout, media } from '../lib/media.svelte.ts';
   import { dur, fadeDur } from '../lib/motion.svelte.ts';
   import { shortcut } from '../lib/shortcuts.svelte.ts';
   import { pct } from '../lib/format.ts';
@@ -26,7 +26,7 @@
   import { autopilotView, gauges } from './status.svelte.ts';
   import { trackSeen } from './seen.svelte.ts';
   import { focusTitleSoon, pageTitle, watchTitle } from './pagetitle.svelte.ts';
-  import { NAV } from './nav.ts';
+  import { NAV, activeIndex } from './nav.ts';
 
   let { children }: { children: Snippet } = $props();
 
@@ -38,6 +38,17 @@
   const wide = $derived(page === '' || page === '_kit');
   // Remount (and replay the page entrance) when the page changes; Settings keeps its state across sections.
   const pageKey = $derived(routeKey(route.parts));
+  // Where the page sits: its place in the navigation, then one step deeper for a run or a project.
+  // The new page slides in from the side it lies on (a later tab or a detail from the right, going back from the left).
+  const order = (parts: string[]) => Math.max(0, activeIndex(parts[0])) * 10 + (parts[1] ? 1 : 0);
+  let lastOrder = order(route.parts);
+  const enterDir = $derived.by(() => {
+    void pageKey;
+    const o = order(route.parts);
+    const d = Math.sign(o - lastOrder);
+    lastOrder = o;
+    return d;
+  });
   const skeleton = $derived(
     page === '' ? 'dashboard' : page === 'runs' && route.parts[1] ? 'run' : page === 'projects' && route.parts[1] ? 'project' : page,
   );
@@ -136,7 +147,7 @@
 
 <svelte:window onkeydown={(e) => shell.overlay && overlayKey(e)} />
 
-<div class="shell {mode}" class:dashboard={page === ''} class:overlay-open={shell.overlay}>
+<div class="shell {mode}" class:dock={layout.dock} class:dashboard={page === ''} class:overlay-open={shell.overlay}>
   <a class="skip" href="#main-content" onclick={skipToMain}>Skip to content</a>
   <div class="backdrop" aria-hidden="true"></div>
 
@@ -151,7 +162,7 @@
         {:else}
           <div class="swap-item" in:fade={{ duration: fadeDur(200) }}>
             {#key pageKey}
-              <div class="page-enter {wide ? 'page-wide' : 'page'}">
+              <div class="page-enter {wide ? 'page-wide' : 'page'}" style="--enter-x: {enterDir * 18}px; --enter-y: {enterDir ? 0 : 6}px">
                 <svelte:boundary onerror={(e) => console.error(e)}>
                   {@render children()}
                   {#snippet failed(error, reset)}
@@ -170,8 +181,8 @@
     </main>
   </div>
 
-  {#if media.phone}
-    <div inert={shell.overlay}><TabBar /></div>
+  {#if layout.dock}
+    <div inert={shell.overlay}><TabBar floating={!media.phone} /></div>
   {/if}
 
   {#if shell.overlay}
@@ -211,7 +222,13 @@
   }
   .shell.phone {
     --topbar-h: calc(52px + env(safe-area-inset-top));
-    --tabbar-h: 56px;
+  }
+  .shell.dock {
+    --tabbar-h: 58px;
+  }
+  /* The tablet's floating dock: 62px tall and 14px off the bottom edge. */
+  .shell.dock.wide {
+    --tabbar-h: 76px;
   }
   .shell.wide {
     --gutter: 24px;
@@ -238,6 +255,8 @@
   }
   .phone .main {
     padding-top: 12px;
+  }
+  .dock .main {
     padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 32px);
   }
   .skip {
@@ -294,7 +313,7 @@
 
   /* On touch devices the tab bar slides away while a text field has focus: it never sits on the keyboard. */
   @media (pointer: coarse) {
-    :global(body:has(:is(textarea, select, input:not([type='checkbox']):not([type='radio']):not([type='range'])):focus)) .shell.phone {
+    :global(body:has(:is(textarea, select, input:not([type='checkbox']):not([type='radio']):not([type='range'])):focus)) .shell.dock {
       --tabbar-h: 0px;
     }
   }

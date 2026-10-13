@@ -88,6 +88,6 @@
   stroke-width={size <= 14 ? 2 : 1.75}
   stroke-linecap="round"
   stroke-linejoin="round"
-  class={cls}
+  class="icon icon-{name} {cls}"
   aria-hidden="true"><path d={PATHS[name] ?? ''} /></svg
 >

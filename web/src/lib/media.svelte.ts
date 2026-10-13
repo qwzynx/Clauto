@@ -21,6 +21,18 @@ export const media = $state({
   hover: false,
 });
 
+/** Where the main navigation lives. It changes with the device, not only the width. */
+export const layout = {
+  /** At the bottom, under the thumb: phones, and touch tablets below desktop width. */
+  get dock(): boolean {
+    return media.phone || (media.coarse && !media.desktop);
+  },
+  /** In the top bar: a window 768px or wider with a mouse or trackpad (icons alone below 1280px). */
+  get topnav(): boolean {
+    return !layout.dock;
+  },
+};
+
 media.phone = query('(max-width: 767.98px)', (v) => (media.phone = v));
 media.desktop = query('(min-width: 1280px)', (v) => (media.desktop = v));
 media.tablet = query('(min-width: 768px) and (max-width: 1279.98px)', (v) => (media.tablet = v));

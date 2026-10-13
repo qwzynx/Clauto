@@ -362,7 +362,42 @@
     text-underline-offset: 3px;
   }
   .link-nav::after {
-    content: ' ›';
+    content: '›';
+    display: inline-block;
+    margin-left: 0.3em;
+    transition: transform var(--dur-2) var(--ease-out);
+  }
+  .link-nav:hover::after {
+    transform: translateX(2px);
+  }
+
+  /* ---- Icon hints on hover: where a control leads, its icon leans that way ----
+     Arrows and Send step forward, a back chevron steps back, an outside link lifts toward its corner, Refresh turns. */
+  .icon-arrow,
+  .icon-send,
+  .icon-external,
+  .icon-chevron-left,
+  .icon-refresh {
+    transition: transform var(--dur-3) var(--ease-out);
+  }
+  .icon-refresh {
+    transition-timing-function: var(--ease-spring);
+  }
+  @media (hover: hover) {
+    :is(a, button):not(:disabled):hover > .icon-arrow,
+    :is(a, button):not(:disabled):hover > * > .icon-arrow,
+    .btn:not(:disabled):hover > .icon-send {
+      transform: translateX(2px);
+    }
+    a:hover > .icon-external {
+      transform: translate(1px, -1px);
+    }
+    a:hover > .icon-chevron-left {
+      transform: translateX(-2px);
+    }
+    button:not(:disabled):hover > .icon-refresh {
+      transform: rotate(75deg);
+    }
   }
 
   /* ---- Inputs ---- */

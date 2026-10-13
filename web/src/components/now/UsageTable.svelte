@@ -8,7 +8,10 @@
   import { tooltip } from '../../lib/tooltip.ts';
   import { ago, clockTime, pct, resetTight } from '../../lib/format.ts';
   import { averageGauges, gauges, isOver, type GaugeView } from '../../shell/status.svelte.ts';
+  import { firstPaint } from '../../lib/motion.svelte.ts';
   import { composerState } from '../composer/state.svelte.ts';
+
+  const sheen = firstPaint('usage-average');
 
   // The average is the primary signal. Individual account bars keep the breakdown,
   // budget markers, reset times and prompt estimate available underneath.
@@ -40,10 +43,12 @@
 
 
 {#snippet providerBar(g: GaugeView, kind: 'window' | 'week', p: Provider)}
+  {@const [at, left] = g.resetsAt ? resetTight(g.resetsAt, app.now).split(' · ') : []}
   <div class="provider-bar" class:over={isOver(g)} use:tooltip={[g.summary, outlook(p, kind)].filter(Boolean).join('. ')}>
     <div class="bar-meta tabular">
       <strong>{pct(g.value)}</strong>
-      <span class="reset">{g.resetsAt ? '↻ ' + resetTight(g.resetsAt, app.now) : 'No reset'}</span>
+      <!-- A narrow row keeps the countdown and drops the clock time (the tooltip has both). -->
+      <span class="reset">{#if !g.resetsAt}No reset{:else}↻ {#if left}<span class="at">{at} · </span>{left}{:else}{at}{/if}{/if}</span>
     </div>
     <Meter size="sm" label={PROVIDER_SHORT[p] + ' ' + g.label.toLowerCase()} value={g.value} limit={g.limit}
       valueText={g.summary}
@@ -52,7 +57,7 @@
 {/snippet}
 
 {#if avg}
-  <section class="average-hero" aria-label="Average provider usage">
+  <section class="average-hero" class:sheen aria-label="Average provider usage">
     <div class="average-heading" use:tooltip={'Average of providers with reported usage. Providers without a reading are excluded; each keeps its own quota and budget.'}>
       <h3>Average</h3>
       <span>{avg.of.length ? `${avg.of.length} ${avg.of.length === 1 ? 'account' : 'accounts'}` : 'No readings yet'}</span>
@@ -89,27 +94,31 @@
 
 <style>
   .average-hero, .account { display: grid; grid-template-columns: 82px repeat(2, minmax(0, 1fr)); align-items: center; column-gap: 14px; min-width: 0; }
-  .average-hero { padding: 6px 8px; border: 1px solid var(--line-subtle); border-radius: 10px; background: linear-gradient(125deg, var(--usage-wash), var(--surface-2)); }
+  .average-hero { position: relative; overflow: hidden; padding: 6px 8px; border: 1px solid var(--line-subtle); border-radius: var(--r-md); background: linear-gradient(125deg, var(--usage-wash), var(--surface-2)); }
+  /* A slow light across the average card on the first paint: the readings just arrived. */
+  .average-hero.sheen::after { content: ''; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, var(--shimmer) 50%, transparent 70%); transform: translateX(-100%); animation: shimmer 1.6s var(--ease-in-out) 300ms 1 both; pointer-events: none; }
   .average-heading h3 { font-size: calc(14px * var(--fs)); line-height: calc(19px * var(--fs)); font-weight: 650; letter-spacing: -.025em; }
-  .average-heading > span { display: block; color: var(--ink-3); font-size: calc(10px * var(--fs)); line-height: calc(15px * var(--fs)); }
+  .average-heading > span { display: block; color: var(--ink-3); font-size: calc(11px * var(--fs)); line-height: calc(15px * var(--fs)); }
   .instrument { display: flex; min-width: 0; flex-direction: column; align-items: center; gap: 1px; }
-  .instrument-label { font-size: calc(9px * var(--fs)); line-height: 12px; color: var(--ink-3); text-transform: uppercase; letter-spacing: .06em; }
+  .instrument-label { font-size: calc(10px * var(--fs)); line-height: 13px; color: var(--ink-3); text-transform: uppercase; letter-spacing: .07em; font-weight: 550; }
   .instrument :global(.gauge) { max-width: 100%; }
-  .provider-list { min-width: 0; }
-  .account { padding: 4px 9px; }
-  .account + .account { border-top: 1px solid var(--line-subtle); }
+  .provider-list { min-width: 0; container-type: inline-size; }
+  @container (max-width: 420px) { .at { display: none; } }
+  .account { padding: 6px 9px; border-radius: var(--r-sm); transition: background-color var(--dur-2); }
+  .account:hover { background: var(--hover); }
+  .account + .account { border-top: 1px solid var(--line-subtle); border-top-left-radius: 0; border-top-right-radius: 0; }
   .account-name { min-width: 0; }
   .provider-mark { color: var(--limit); font-size: 13px; line-height: 15px; }
   .provider-mark.codex { color: var(--series-aqua); }
-  .name { display: flex; align-items: center; gap: 5px; font-size: calc(11px * var(--fs)); line-height: calc(15px * var(--fs)); font-weight: 550; }
-  .src { display: flex; align-items: center; gap: 4px; color: var(--ink-3); font-size: calc(9px * var(--fs)); line-height: calc(12px * var(--fs)); white-space: nowrap; }
+  .name { display: flex; align-items: center; gap: 5px; font-size: calc(12px * var(--fs)); line-height: calc(16px * var(--fs)); font-weight: 600; }
+  .src { display: flex; align-items: center; gap: 4px; color: var(--ink-3); font-size: calc(10.5px * var(--fs)); line-height: calc(14px * var(--fs)); white-space: nowrap; }
   .provider-bar { min-width: 0; }
-  .bar-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; margin-bottom: 5px; line-height: calc(13px * var(--fs)); }
-  .bar-meta strong { font-size: calc(11px * var(--fs)); font-weight: 600; }
-  .reset { font-size: calc(9px * var(--fs)); color: var(--ink-3); white-space: nowrap; }
+  .bar-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; margin-bottom: 5px; line-height: calc(14px * var(--fs)); }
+  .bar-meta strong { font-size: calc(12px * var(--fs)); font-weight: 650; }
+  .reset { font-size: calc(10.5px * var(--fs)); color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .over .bar-meta strong { color: var(--warning-ink); }
   .over :global(.meter-fill) { background: var(--warning-ink); }
-  .errors { position: relative; font-size: calc(10px * var(--fs)); line-height: 16px; color: var(--warning-ink); }
+  .errors { position: relative; font-size: calc(11px * var(--fs)); line-height: 16px; color: var(--warning-ink); }
   .errors summary { display: flex; align-items: center; gap: 6px; }
   .errors[open] { padding: 8px; border-radius: 8px; background: var(--warning-wash); }
   @media (max-width: 390px) { .average-hero, .account { grid-template-columns: 72px repeat(2, minmax(0, 1fr)); column-gap: 8px; } .bar-meta { flex-wrap: wrap; gap: 0 4px; } }

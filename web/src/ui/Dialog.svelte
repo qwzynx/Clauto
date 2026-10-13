@@ -224,7 +224,7 @@
   }
   .dlg[open] {
     display: flex;
-    animation: dialog-in 220ms var(--ease-out);
+    animation: dialog-in 340ms var(--ease-emphasized);
   }
   .dlg.closing {
     animation: dialog-out 160ms var(--ease-in) forwards;

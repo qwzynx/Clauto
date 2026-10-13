@@ -1,7 +1,7 @@
 <script lang="ts">
   import { fly, scale } from 'svelte/transition';
   import { flip } from 'svelte/animate';
-  import { cubicOut } from 'svelte/easing';
+  import { backOut } from 'svelte/easing';
   import { app, dismiss, pauseToast, resumeToast, type Toast } from '../lib/store.svelte.ts';
   import { dur, motion } from '../lib/motion.svelte.ts';
   import { copyText } from '../lib/clipboard.ts';
@@ -44,7 +44,7 @@
       onfocusin={() => pauseToast(t.id)}
       onfocusout={() => resumeToast(t.id)}
       animate:flip={{ duration: dur(220) }}
-      in:fly={{ y: 12, duration: dur(220), easing: cubicOut }}
+      in:fly={{ y: 16, duration: dur(340), easing: backOut, opacity: 0 }}
       out:scale={{ start: 0.98, duration: dur(160), opacity: 0 }}
     >
       <span class="ticon"><Icon name={icon[t.level]} size={18} /></span>
@@ -81,7 +81,7 @@
     .toasts {
       left: auto;
       right: 24px;
-      bottom: 24px;
+      bottom: calc(var(--tabbar-h, 0px) + 24px);
       width: 360px;
     }
   }

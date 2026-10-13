@@ -152,7 +152,7 @@
     transform-origin: bottom right;
   }
   .pop:popover-open {
-    animation: pop-open 160ms var(--ease-out);
+    animation: pop-open 240ms var(--ease-emphasized);
   }
   @media (forced-colors: active) {
     .pop {

@@ -171,7 +171,7 @@
     color: var(--ink-2);
   }
   @media (max-width: 379.98px) {
-    .cp {
+    .cg {
       display: none;
     }
   }

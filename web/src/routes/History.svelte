@@ -186,7 +186,7 @@
 </script>
 
 <div class="hist" style="--fb-h: {barH}px">
-  <PageHeader title="Board history" subtitle="Every card move, by you or by Clauto.">
+  <PageHeader title="Board history" subtitle="Every card move, by you or by Clauto." actionsOnPhone="inline">
     {#snippet actions()}
       {#if loaded && (events.length > 0 || active)}
         <span class="count tabular">{countText}</span>

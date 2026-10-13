@@ -199,7 +199,8 @@
     font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
   }
-  @container (min-width: 390px) {
+  /* Beside the controls only once they keep room for the provider strip in one line; above that the dial sits under them. */
+  @container (min-width: 480px) {
     .az-top {
       grid-template-columns: minmax(0, 1fr) 190px;
     }
@@ -359,13 +360,15 @@
   }
   .lanes { margin-top: 12px; min-width: 0; }
   .eff-head { margin-bottom: 8px; }
-  .eff-note { font-size: calc(10px * var(--fs)); }
+  .eff-note { font-size: calc(11px * var(--fs)); }
   .az-main { display: flex; flex-direction: column; }
   .head { align-items: center; gap: 10px; }
   .ctl { margin-left: 0; }
   .reason { font-size: calc(12px * var(--fs)); }
-  .standby { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 10px; border: 1px dashed var(--line-strong); border-radius: 8px; color: var(--ink-3); }
-  .standby strong { display: block; font-size: calc(11px * var(--fs)); font-weight: 500; color: var(--ink-2); }
-  .standby a { display: inline-flex; align-items: center; gap: 4px; font-size: calc(11px * var(--fs)); }
+  .standby { display: flex; align-items: center; gap: 12px; margin-top: 14px; padding: 12px 14px; border: 1px dashed var(--line-strong); border-radius: var(--r-md); color: var(--ink-3); background: color-mix(in srgb, var(--surface-2) 50%, transparent); transition: border-color var(--dur-2), background-color var(--dur-2); }
+  .standby:has(a:hover) { border-color: color-mix(in srgb, var(--usage) 55%, var(--line-strong)); background: var(--usage-wash); }
+  .standby > :global(svg) { flex: none; color: var(--usage-ink); }
+  .standby strong { display: block; font-size: calc(12.5px * var(--fs)); line-height: calc(18px * var(--fs)); font-weight: 550; color: var(--ink-1); }
+  .standby a { display: inline-flex; align-items: center; gap: 4px; font-size: calc(12px * var(--fs)); }
   @media (min-width: 1024px) { .task { max-height: 110px; overflow: auto; padding: 8px 10px; margin-top: 8px; } }
 </style>

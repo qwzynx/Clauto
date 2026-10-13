@@ -589,7 +589,8 @@
   </form>
 
   {#if id === null}
-    <FormBar mode="new" {valid} {saving} onsave={save} onback={() => go('/projects')} />
+    <!-- As wide as the single column of the new-project form above it. -->
+    <FormBar mode="new" maxWidth="860px" {valid} {saving} onsave={save} onback={() => go('/projects')} />
   {:else}
     <FormBar mode="edit" visible={changed.length > 0} count={changed.length} {saving} onsave={save} onback={discard} />
   {/if}
