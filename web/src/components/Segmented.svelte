@@ -27,10 +27,27 @@
   // again whenever the strip changes size (e.g. once the font has loaded). Until the strip is
   // laid out (a panel still opening) there's no thumb, so it appears in place instead of growing in.
   let fitted = $state<{ x: number; w: number } | null>(null);
+  // Options are all one width while the longest label fits in its share. When it doesn't (a phone, a narrow panel),
+  // each option takes the width of its label instead, so short labels give their spare room to long ones and nothing
+  // is cut short unless the whole strip truly has no room.
+  let tight = $state(false);
   $effect(() => {
     const i = index;
+    void options;
     const measure = () => {
-      const b = group.querySelectorAll<HTMLElement>('[role=radio]')[i];
+      const opts = [...group.querySelectorAll<HTMLElement>('[role=radio]')];
+      if (!fit && opts.length > 1) {
+        // Laid out both ways and put back before anything paints, so nothing flickers.
+        const was = group.classList.contains('tight');
+        group.classList.remove('tight');
+        const share = opts[0].getBoundingClientRect().width;
+        group.classList.add('probe');
+        const longest = Math.max(...opts.map((o) => o.getBoundingClientRect().width));
+        group.classList.remove('probe');
+        group.classList.toggle('tight', was);
+        tight = longest > share + 0.5;
+      }
+      const b = opts[i];
       if (b?.offsetWidth) fitted = { x: b.offsetLeft, w: b.offsetWidth };
       else fitted = null;
     };
@@ -38,7 +55,12 @@
     const ro = new ResizeObserver(measure);
     ro.observe(group);
     group.querySelectorAll('[role=radio]').forEach((el) => ro.observe(el));
-    return () => ro.disconnect();
+    // A wider window (a phone turned sideways) may have room for equal options again. Only a change of width counts:
+    // a phone's address bar showing and hiding changes the height on every scroll.
+    let width = innerWidth;
+    const resized = () => innerWidth !== width && ((width = innerWidth), measure());
+    addEventListener('resize', resized);
+    return () => (ro.disconnect(), removeEventListener('resize', resized));
   });
 
   function pick(i: number, focus: boolean) {
@@ -69,6 +91,7 @@
   class="seg seg-{size}"
   class:disabled
   class:fit
+  class:tight
   role="radiogroup"
   aria-label={label}
   aria-disabled={disabled || undefined}
@@ -113,8 +136,13 @@
   .seg-sm {
     min-height: var(--ctl-sm);
   }
-  .seg.fit {
+  .seg.fit,
+  .seg.tight {
     grid-auto-columns: auto;
+  }
+  /* Measuring (see the script): every option at its label's full width. */
+  .seg.probe {
+    grid-auto-columns: max-content;
   }
   .seg.disabled {
     opacity: 0.45;
@@ -168,6 +196,15 @@
   .seg-sm .opt {
     padding: 0 11px;
     font-size: calc(12.5px * var(--fs, 1));
+  }
+  /* A phone has less room across: a little less padding in each option, the same height. */
+  @media (max-width: 767.98px) {
+    .opt {
+      padding: 0 10px;
+    }
+    .seg-sm .opt {
+      padding: 0 8px;
+    }
   }
   .opt:hover:not(:disabled):not(.on) {
     color: var(--ink-1);

@@ -157,14 +157,24 @@
   .shell.phone {
     --topbar-h: calc(52px + env(safe-area-inset-top));
   }
-  /* The floating tab bar (TabBar): 64px tall, --tabbar-gap off the bottom edge, which on a phone with a home indicator
-     is just above it. --tabbar-h is all the room it takes, for what has to stay clear of it (content, toasts, save bars). */
+  /* The floating tab bar (TabBar): --tabbar-size tall, --tabbar-gap off the bottom edge, which on a phone with a home
+     indicator is just above it. --tabbar-h is all the room it takes, for what has to stay clear of it (content, toasts,
+     save bars). */
   .shell.dock {
+    --tabbar-size: 64px;
     --tabbar-gap: max(12px, calc(env(safe-area-inset-bottom) - 6px));
-    --tabbar-h: calc(64px + var(--tabbar-gap));
+    --tabbar-h: calc(var(--tabbar-size) + var(--tabbar-gap));
   }
   .shell.dock.wide {
     --tabbar-gap: max(16px, calc(env(safe-area-inset-bottom) - 4px));
+  }
+  /* A phone on its side has little height to spare: a slimmer bar (icon and name side by side), closer to the edge. */
+  @media (max-height: 500px) {
+    .shell.dock,
+    .shell.dock.wide {
+      --tabbar-size: 50px;
+      --tabbar-gap: max(8px, calc(env(safe-area-inset-bottom) - 8px));
+    }
   }
   .shell.wide {
     --gutter: 24px;
@@ -192,8 +202,9 @@
   .phone .main {
     padding-top: 12px;
   }
+  /* --tabbar-h already counts the home indicator (in --tabbar-gap). */
   .dock .main {
-    padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 32px);
+    padding-bottom: calc(var(--tabbar-h) + 28px);
   }
   .skip {
     position: fixed;

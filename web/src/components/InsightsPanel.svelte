@@ -25,7 +25,7 @@
 
 <div class="insights">
   <div class="insight-controls">
-    <Segmented size="sm" label="Insight chart" options={[['usage', 'Usage'], ['estimates', 'Accuracy'], ['cards', 'Cards']] as const} bind:value={tab.value} />
+    <Segmented size="sm" fit={media.phone} label="Insight chart" options={[['usage', 'Usage'], ['estimates', 'Accuracy'], ['cards', 'Cards']] as const} bind:value={tab.value} />
     {#if tab.value === 'usage'}
       {#if s.settings.providers.length > 1}
         <Select label="Usage chart provider" size="sm" inline value={provider} onchange={(v) => (saved.value = v as 'claude' | 'codex')} options={s.settings.providers.map((p) => ({ value: p, label: PROVIDER_SHORT[p] }))} />
@@ -48,9 +48,15 @@
 <style>
   .insights { display: flex; flex-direction: column; height: 100%; min-width: 0; }
   .insight-controls { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-block: 10px 6px; }
-  /* The chart switch keeps its size whatever sits at the other end (a provider menu or a label), which gives way instead. */
+  /* The chart switch keeps its size whatever sits at the other end (a provider menu or a label), which gives way
+     instead: the menu narrows, a label takes a second line. On a phone each option is as wide as its label (fit). */
   .insight-controls > :global(.seg) { flex: none; }
-  .period { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(10px * var(--fs)); letter-spacing: .08em; font-weight: 550; color: var(--ink-3); }
+  .insight-controls > :global(.select-trigger) { flex: 0 1 auto; min-width: 0; }
+  .period {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+    min-width: 0; text-align: right; overflow-wrap: anywhere;
+    font-size: calc(10px * var(--fs)); line-height: calc(13px * var(--fs)); letter-spacing: .08em; font-weight: 550; color: var(--ink-3);
+  }
   .chart { flex: 1; min-height: 150px; min-width: 0; }
   .chart :global(.cs-t) { font-size: calc(12px * var(--fs)); font-weight: 500; color: var(--ink-2); }
   .chart :global(.kpi) { margin-top: 0; }

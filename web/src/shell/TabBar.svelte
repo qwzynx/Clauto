@@ -56,7 +56,7 @@
     right: calc(10px + env(safe-area-inset-right));
     bottom: var(--tabbar-gap, 12px);
     z-index: 40;
-    height: 64px;
+    height: var(--tabbar-size, 64px);
     padding: 5px;
     border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
     border-radius: var(--r-full);
@@ -81,7 +81,7 @@
   .track {
     position: relative;
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     height: 100%;
   }
   /* The current page's pill: one column wide, moved by transform, so it glides from tab to tab with a little overshoot. */
@@ -181,6 +181,22 @@
     box-shadow: 0 0 0 2px var(--surface-raised);
     animation: pop-in var(--dur-3) var(--ease-spring);
   }
+  @media (max-height: 500px) {
+    .tabbar {
+      padding: 4px;
+    }
+    .tabbar.wide {
+      width: min(560px, calc(100vw - 48px));
+    }
+    .tab {
+      flex-direction: row;
+      gap: 6px;
+    }
+    .glyph :global(svg) {
+      width: 19px;
+      height: 19px;
+    }
+  }
   .lbl {
     /* five equal columns: the labels follow the text size only up to 120% */
     font-size: calc(10.5px * min(var(--fs, 1), 1.2));
@@ -190,6 +206,11 @@
   }
   .tab.active .lbl {
     font-weight: 650;
+  }
+  @media (max-height: 500px) {
+    .lbl {
+      font-size: calc(12px * min(var(--fs, 1), 1.2));
+    }
   }
   @media (pointer: coarse) {
     :global(body:has(:is(textarea, select, input:not([type='checkbox']):not([type='radio']):not([type='range'])):focus)) .tabbar {

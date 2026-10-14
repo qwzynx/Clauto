@@ -649,7 +649,10 @@
             <LimitsEditor bind:limits={s} id="lim" windowName={PROVIDER_INFO[solo].windowName.toLowerCase()} current={currentOf(solo)} weekReset={usageOf(solo).week.resetsAt} />
           {/if}
         {:else}
+        <!-- The switch before the line that explains it: on a phone the line wraps under it, so a longer or shorter line
+             never moves the switch. -->
         <div class="row-between">
+          <Segmented options={[['shared', 'Same for all'], ['split', 'Per provider']] as const} value={s.perProviderLimits ? 'split' : 'shared'} label="Autopilot limits" onchange={setSplit} />
           <p class="note">
             {#if s.perProviderLimits}
               Each account has limits of its own.
@@ -657,7 +660,6 @@
               The same limits apply to each account on its own.
             {/if}
           </p>
-          <Segmented options={[['shared', 'Same for all'], ['split', 'Per provider']] as const} value={s.perProviderLimits ? 'split' : 'shared'} label="Autopilot limits" onchange={setSplit} />
         </div>
         {#if s.perProviderLimits}
           <div class="ptabs" transition:slide={{ duration: dur(220) }}>

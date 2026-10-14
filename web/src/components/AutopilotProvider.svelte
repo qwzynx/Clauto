@@ -37,7 +37,7 @@
 </script>
 
 <div class="apv">
-  <div class="row">
+  <div class="prow">
     <span class="t-label lbl" id="{id}-l">Runs on</span>
     <Segmented size="sm" fit label="Autopilot provider" options={OPTIONS} {value} onchange={choose} />
   </div>
@@ -56,7 +56,7 @@
     gap: 4px;
     min-width: 0;
   }
-  .row {
+  .prow {
     display: flex;
     flex-wrap: wrap;
     align-items: center;

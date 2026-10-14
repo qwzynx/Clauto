@@ -69,7 +69,8 @@
     position: fixed;
     right: 12px;
     left: 12px;
-    bottom: calc(var(--tabbar-h, 0px) + 12px + env(safe-area-inset-bottom));
+    /* Above the tab bar, which already clears the home indicator; with no tab bar, above the indicator itself. */
+    bottom: calc(max(var(--tabbar-h, 0px), env(safe-area-inset-bottom)) + 12px);
     z-index: 60;
     display: flex;
     flex-direction: column;
@@ -81,7 +82,7 @@
     .toasts {
       left: auto;
       right: 24px;
-      bottom: calc(var(--tabbar-h, 0px) + 24px);
+      bottom: calc(max(var(--tabbar-h, 0px), env(safe-area-inset-bottom)) + 24px);
       width: 360px;
     }
   }

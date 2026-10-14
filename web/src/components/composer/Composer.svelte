@@ -479,9 +479,11 @@
     line-height: calc(16px * var(--fs, 1));
     color: var(--ink-3);
   }
+  /* Phone: the model chip shares the row with Run; on the smallest screens Run drops below it rather than cut it short. */
   @media (max-width: 767.98px) {
     .note {
       flex: 1 1 0;
+      min-width: min(9rem, 100%);
     }
   }
   .acts {
@@ -519,8 +521,8 @@
   @media (max-width: 767.98px) {
     /* Phone: while typing, Send (+ the economy line) stays above the keyboard. */
     .foot {
-      margin-inline: -16px;
-      padding-inline: 16px;
+      margin-inline: calc(-1 * var(--panel-x, 18px));
+      padding-inline: var(--panel-x, 18px);
     }
     .cmpwrap:has(.ta:focus, .foot:focus-within) .foot {
       position: sticky;

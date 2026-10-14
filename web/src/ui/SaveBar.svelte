@@ -67,7 +67,7 @@
 <style>
   .savebar {
     position: sticky;
-    bottom: calc(var(--tabbar-h, 0px) + 12px);
+    bottom: calc(max(var(--tabbar-h, 0px), env(safe-area-inset-bottom)) + 12px);
     z-index: 20;
     margin-top: 16px;
   }

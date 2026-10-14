@@ -47,8 +47,8 @@
   /* Narrower than a laptop, usage and autopilot each get the panel's full width, one above the other, so each can lay
      itself out across it (autopilot puts its effort dial beside the controls) instead of both being squeezed. */
   .zone-2 {
-    margin: 18px -18px 0;
-    padding: 18px 18px 0;
+    margin: 18px calc(-1 * var(--panel-x, 18px)) 0;
+    padding: 18px var(--panel-x, 18px) 0;
     border-top: 1px solid var(--line-subtle);
   }
   @media (min-width: 1024px) {

@@ -1,6 +1,9 @@
 /* Shared workspace finish. Colors continue to follow the theme and accessibility tokens. */
 @layer components {
-  .panel { padding: 16px 18px; }
+  /* --panel-x is the side padding, for anything inside that runs to the panel's edges. */
+  .panel { --panel-x: 18px; padding: 16px var(--panel-x); }
+  /* A small phone (an SE, most 360px Androids) gives the content the room instead of the panel's sides. */
+  @media (max-width: 379.98px) { .panel { --panel-x: 14px; } }
   .panel-compact { padding: 6px 14px; }
   .panel-flush { padding: 0; }
   .panel, .card {
