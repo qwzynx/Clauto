@@ -2,6 +2,8 @@ import './app.css';
 import { mount } from 'svelte';
 import App from './App.svelte';
 import { FRESH_PARAM } from './lib/reload.ts';
+// Before the app mounts, so Chrome's install offer, which can come right after load, is caught.
+import './lib/install.svelte.ts';
 
 // Loaded fresh after an update (lib/reload.ts): the marker has done its job.
 if (new URLSearchParams(location.search).has(FRESH_PARAM)) history.replaceState(history.state, '', location.pathname + location.hash);

@@ -40,6 +40,7 @@ import { apiKeyHint, billsApi, setApiKey } from './billing.ts';
 import { setStartOnBoot, serviceInstalled, serviceInfo } from './service.ts';
 import { checkForUpdates, UpdateConflict, Updates, type UpdateDriver } from './updates.ts';
 import { update } from './launcher.ts';
+import { Tailscale } from './tailscale.ts';
 import type {
   AppState,
   AutopilotEffort,
@@ -80,7 +81,7 @@ const FORECAST_TTL_MS = 20_000;
  * `pushFetch`: stands in for the push services in tests.
  */
 export function createApp(
-  opts: { db?: Db; installed?: (p: Provider) => boolean; port?: number; widget?: WidgetLauncher; openWindow?: (url: string) => void; updates?: UpdateDriver; restart?: () => void | Promise<void>; pushFetch?: typeof fetch } = {},
+  opts: { db?: Db; installed?: (p: Provider) => boolean; port?: number; widget?: WidgetLauncher; openWindow?: (url: string) => void; updates?: UpdateDriver; restart?: () => void | Promise<void>; pushFetch?: typeof fetch; tailscale?: Tailscale } = {},
 ) {
   const db = opts.db ?? new Db();
   if (opts.installed) db.settleProviders(opts.installed);
@@ -470,12 +471,22 @@ export function createApp(
       service: serviceInfo(),
       dataDir: dataDir(),
       addresses,
-      port: publicPort(c),
+      // The addresses are plain HTTP. Opened through tailscale serve the browser is on HTTPS (443), so give this server's own port.
+      port: c.req.header('x-forwarded-proto')?.split(',')[0].trim() === 'https' ? (opts.port ?? 4711) : publicPort(c),
       trusted: trusted(c),
       defaultTools: DEFAULT_CLAUDE_TOOLS,
       // The CLIs on this computer, so Settings can say which providers are ready to add.
       installed: PROVIDERS.filter(installed),
     });
+  });
+
+  // Phone access: Clauto over HTTPS inside the tailnet (tailscale serve), which a phone can install as an app.
+  const tailscale = opts.tailscale ?? new Tailscale(opts.port ?? 4711);
+  app.get('/api/phone-access', async (c) => c.json(await tailscale.status()));
+  app.post('/api/phone-access', async (c) => {
+    // It changes this computer's Tailscale setup: same rule as the PIN.
+    if (!trusted(c)) return c.json({ error: 'Set up phone access from this computer or your tailnet.' }, 403);
+    return c.json(await tailscale.enable());
   });
 
   // settings

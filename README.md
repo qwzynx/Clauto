@@ -248,6 +248,7 @@ A checklist on the dashboard walks you through the same steps the first time.
 | `clauto start` / `stop` / `restart` | Control the background server |
 | `clauto logs -f` | Follow the server log |
 | `clauto set-pin` | Set or change the PIN for LAN devices |
+| `clauto phone` | Serve Clauto over HTTPS in your tailnet and show a QR code to install it on your phone |
 | `clauto update` | `git pull`, reinstall, rebuild and restart |
 | `clauto uninstall [--purge]` | Remove the service, command and launcher entry (`--purge` also deletes your data) |
 
@@ -411,19 +412,28 @@ The server listens on all interfaces:
 | your Tailscale tailnet (`100.64.0.0/10`) | ✅ trusted |
 | other LAN devices | 🔑 PIN once per device (long-lived cookie) |
 
-Set the PIN (6–12 digits) in **Settings → Access**, or with `clauto set-pin`, which asks for it without echoing it. The PIN can only be changed from a trusted address. To install the PWA on a phone you need HTTPS, e.g. `tailscale serve 4711`. A tailnet address counts only when it arrives on the tailnet interface.
+Set the PIN (6–12 digits) in **Settings → Access**, or with `clauto set-pin`, which asks for it without echoing it. The PIN can only be changed from a trusted address. A tailnet address counts only when it arrives on the tailnet interface.
 
 The API answers only to known host names, and accepts changes only as JSON from its own origin, so web pages you visit can't drive it through your browser. If you reach Clauto under another name, list it in `CLAUTO_ALLOWED_HOSTS` (comma-separated, `*.example.com` allowed) in the service's environment. See [SECURITY.md](SECURITY.md).
 
 <br clear="right" />
 
+#### Install it on your phone
+
+Installing Clauto as an app needs HTTPS, which Tailscale gives your computer inside your tailnet.
+
+1. Install [Tailscale](https://tailscale.com/download) on the computer and on your phone, signed in to the same account.
+2. On the computer, open **Settings → Access → Phone app** and press **Set up phone access** (or run `clauto phone`). Clauto runs `tailscale serve` for you. If your tailnet hasn't turned on HTTPS certificates yet, it gives you the page to turn them on, once, and finishes by itself after.
+3. Scan the QR code with the phone's camera and tap **Install**.
+
+Clauto is then at `https://<your-pc>.<tailnet>.ts.net` and stays there across restarts. If you open Clauto on the phone at a plain tailnet address instead, it offers the secure one to install from, in a one-time toast and in the Clauto menu. Setting it up is only allowed from this computer or your tailnet, never turns on Tailscale Funnel, and warns you if Funnel publishes the address on the internet.
+
 #### Live status notification
 
 One notification on your phone that stays up to date. Collapsed, it shows the average usage and autopilot's state. Expanded, it shows each account's 5-hour and weekly usage with when it resets (`resets 14:30 · in 2h 10m`), and what autopilot is doing. Its buttons pause or start autopilot, stop it after the current task, or read the usage again. The events switched on in **Settings → Notifications** (a card ready or blocked, a limit hit, an error) show on top of it for 10 minutes and buzz once; everything else updates silently. When Clauto shuts down, it says so instead of leaving old numbers up.
 
-1. On the PC, run `tailscale serve --bg 4711` once. Clauto is then at `https://<your-pc>.<tailnet>.ts.net`, and stays there across restarts.
-2. On the phone, open that address in Chrome and choose **Add to Home screen**.
-3. In the installed app, open **Settings → Notifications → Live status on this device** and allow notifications.
+1. Install Clauto on your phone (see above).
+2. In the installed app, open **Settings → Notifications → Live status on this device** and allow notifications.
 
 The status is sent with Web Push through your browser's push service (Google's on Android) and is encrypted end to end, so the push service can't read it. Updates are sent as soon as something on the notification changes, and every minute for the countdowns. The buttons reach Clauto directly, so they need your phone on the tailnet.
 
@@ -1003,7 +1013,7 @@ The app also follows the system's reduced motion, contrast and transparency sett
 | A card is **Blocked** | A question, two errors, two test failures or a missing permission | Read the reason on the card, answer it, drag it back to *This week* |
 | A new CLI **isn't found** | The service started before it was installed | `clauto restart` so the service sees the updated `PATH` |
 | Codex shows **no estimate** | It hasn't learned the token → quota conversion yet | Run a few Codex cards or prompts; estimates appear by themselves |
-| Can't install the PWA on a phone | Installing needs HTTPS | `tailscale serve 4711` |
+| Can't install the PWA on a phone | Installing needs HTTPS | **Settings → Access → Phone app**, or `clauto phone` |
 | The desktop widget says there's **no display** (Linux) | The service doesn't have your desktop session | `systemctl --user import-environment DISPLAY WAYLAND_DISPLAY`, then `clauto restart` |
 
 ### How it fits together

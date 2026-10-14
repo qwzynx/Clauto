@@ -17,6 +17,8 @@ export const PREF = {
   /** The dashboard's "Getting started" checklist: { dismissed?, started? } (started: autopilot has been on at least once). */
   gettingStarted: 'clauto.ui.gettingStarted',
   seenEvent: 'clauto.ui.seenEvent',
+  /** The one-time "Install Clauto as an app" toast on a phone has been shown (lib/install.svelte.ts). */
+  installOffered: 'clauto.ui.installOffered',
   provider: 'clauto.provider',
   chartProvider: 'clauto.chart-provider',
   usageView: 'clauto.usage-view',

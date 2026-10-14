@@ -11,6 +11,7 @@
   import { go } from '../lib/router.svelte.ts';
   import { newPrompt } from '../lib/commands.svelte.ts';
   import { setTheme, theme, type Theme } from '../lib/prefs.svelte.ts';
+  import { install, promptInstall } from '../lib/install.svelte.ts';
 
   // The app's own menu, opened from the Clauto mark at the start of the top bar (a sheet on a phone): updates, theme,
   // and the few app-wide actions that have no page of their own. A dot on the mark says an update is waiting.
@@ -22,6 +23,13 @@
   const link = $derived(app.link);
   const linkTone = $derived(link === 'live' ? 'good' : link === 'reconnecting' ? 'warning' : 'critical');
   const linkText = $derived(link === 'live' ? 'Live' : link === 'reconnecting' ? 'Reconnecting…' : 'Offline');
+
+  // On a phone or tablet that hasn't installed Clauto: Chrome's install dialog, or the secure address to install from.
+  const offerInstall = $derived(media.coarse && !install.installed && (install.canPrompt || !!install.secureUrl));
+  function installApp() {
+    if (install.canPrompt) void promptInstall();
+    else if (install.secureUrl) location.assign(install.secureUrl);
+  }
 
   /** Close the menu, then do the thing (it may open a dialog of its own or change the page). */
   function run(fn: () => void) {
@@ -66,6 +74,11 @@
     </div>
 
     <div class="am-list">
+      {#if offerInstall}
+        <button type="button" class="am-item" onclick={() => run(installApp)}>
+          <Icon name="download" size={16} /><span class="lbl">{install.canPrompt ? 'Install app' : 'Install app · open the secure address'}</span>
+        </button>
+      {/if}
       <button type="button" class="am-item" onclick={() => run(() => void newPrompt())}>
         <Icon name="pencil" size={16} /><span class="lbl">New prompt</span><Keys keys="/" />
       </button>

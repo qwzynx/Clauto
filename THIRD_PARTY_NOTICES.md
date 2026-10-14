@@ -14,6 +14,7 @@ Clauto uses the open-source components below. Each is licensed under its own ter
 | [path-key](https://github.com/sindresorhus/path-key) | MIT | Copyright (c) Sindre Sorhus |
 | [shebang-command](https://github.com/kevva/shebang-command) | MIT | Copyright (c) Kevin Mårtensson |
 | [shebang-regex](https://github.com/sindresorhus/shebang-regex) | MIT | Copyright (c) Sindre Sorhus |
+| [uqr](https://github.com/unjs/uqr) (QR codes for `clauto phone`) | MIT | Copyright (c) 2023 Anthony Fu; based on QR Code generator library, Copyright (c) Project Nayuki |
 
 ## Downloaded for the desktop widget
 
@@ -32,6 +33,7 @@ Electron includes Chromium and Node.js, each under its own licenses. Their notic
 | [Svelte](https://github.com/sveltejs/svelte) | MIT | Copyright (c) 2016-2025 Svelte Contributors |
 | [Tailwind CSS](https://github.com/tailwindlabs/tailwindcss) (generated styles) | MIT | Copyright (c) Tailwind Labs, Inc. |
 | [Vite](https://github.com/vitejs/vite) (module preload helper) | MIT | Copyright (c) 2019-present, VoidZero Inc. and Vite contributors |
+| [uqr](https://github.com/unjs/uqr) (the phone QR code) | MIT | Copyright (c) 2023 Anthony Fu; based on QR Code generator library, Copyright (c) Project Nayuki |
 | [Inter](https://github.com/rsms/inter), via @fontsource-variable/inter | SIL Open Font License 1.1 | Copyright 2016 The Inter Project Authors |
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), via @fontsource-variable/jetbrains-mono | SIL Open Font License 1.1 | Copyright 2020 The JetBrains Mono Project Authors |
 

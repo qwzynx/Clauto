@@ -18,6 +18,7 @@
   import Privacy from './routes/Privacy.svelte';
   import Widget from './routes/Widget.svelte';
   import { announceUpdate, checkUpdates, observeUpdate } from './lib/updates.svelte.ts';
+  import { findSecureAddress, install, offerInstall } from './lib/install.svelte.ts';
 
   onMount(() => { announceUpdate(); return connect(); });
 
@@ -38,6 +39,16 @@
       void checkUpdates(true);
     }
     if (app.state?.update && page !== 'widget') observeUpdate(app.state.update);
+  });
+
+  // Installing on a phone: find the secure address if this one isn't, then offer it once the page has settled.
+  const signedIn = $derived(!!app.state && !app.auth.needed && page !== 'widget');
+  $effect(() => {
+    if (!signedIn) return;
+    void findSecureAddress();
+    if (!install.canPrompt && !install.secureUrl) return;
+    const t = setTimeout(offerInstall, 3000);
+    return () => clearTimeout(t);
   });
 </script>
 

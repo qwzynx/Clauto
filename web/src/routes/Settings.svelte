@@ -34,6 +34,8 @@
   import ModelRange from '../components/settings/ModelRange.svelte';
   import RungPicker from '../components/settings/RungPicker.svelte';
   import ApiBilling from '../components/settings/ApiBilling.svelte';
+  import PhoneApp from '../components/settings/PhoneApp.svelte';
+  import { install } from '../lib/install.svelte.ts';
 
   const SECTIONS = [
     { id: 'account', label: 'Providers & billing' },
@@ -852,7 +854,7 @@
           <div class="b-text">
             <p class="b-title">Live status on this device</p>
             <p class="note">
-              {#if live === 'needs-https'}Needs HTTPS. Run <code>tailscale serve --bg {system?.port ?? 4711}</code> on the PC, open Clauto at its <code>https://…ts.net</code> address and add it to your home screen.
+              {#if live === 'needs-https'}{#if install.secureUrl}Needs the secure address. <a class="link" href={install.secureUrl}>Open Clauto there</a>, install it, and turn this on in the installed app.{:else}Needs the secure address. Set up <strong>Phone app</strong> under Access below, then open Clauto there and install it.{/if}
               {:else if live === 'unsupported'}This browser can't show it. On Android, open Clauto in Chrome and add it to your home screen.
               {:else if live === 'dev'}Not under the dev server: the service worker that draws it only runs in a build.
               {:else if live === 'denied'}Notifications are blocked. Allow them for this site in your browser's settings.
@@ -874,20 +876,23 @@
 
       <!-- 8 · Access -->
       <Section id="access" icon="lock" title="Access from other devices" intro="This computer and your Tailscale tailnet get in without a PIN. Other devices on your LAN enter the PIN once.">
+        <PhoneApp {trusted} />
         {#if systemError && !system}
           <ErrorState compact title="Couldn't load the addresses" description={systemError} onretry={loadSystem} retrying={loadingSystem} />
         {/if}
         {#if system}
-          <ul class="addrs">
-            <li><span class="url">http://localhost:{system.port}</span><span class="tag">this computer</span><CopyButton text="http://localhost:{system.port}" label="Copy address" /></li>
-            {#each system.addresses as a}
-              <li>
-                <span class="url">http://{a.address}:{system.port}</span>
-                <span class="tag" class:tag-good={a.tailnet}>{a.tailnet ? 'tailnet · no PIN' : 'LAN · PIN'}</span>
-                <CopyButton text="http://{a.address}:{system.port}" label="Copy address" />
-              </li>
-            {/each}
-          </ul>
+          <div class="zone">
+            <ul class="addrs">
+              <li><span class="url">http://localhost:{system.port}</span><span class="tag">this computer</span><CopyButton text="http://localhost:{system.port}" label="Copy address" /></li>
+              {#each system.addresses as a}
+                <li>
+                  <span class="url">http://{a.address}:{system.port}</span>
+                  <span class="tag" class:tag-good={a.tailnet}>{a.tailnet ? 'tailnet · no PIN' : 'LAN · PIN'}</span>
+                  <CopyButton text="http://{a.address}:{system.port}" label="Copy address" />
+                </li>
+              {/each}
+            </ul>
+          </div>
         {/if}
         <div class="zone">
           {#if system?.trusted}

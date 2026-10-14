@@ -10,6 +10,8 @@ import { Auth } from './auth.ts';
 import { installService, uninstallService, clearPidFile, pidFile } from './service.ts';
 import * as launcher from './launcher.ts';
 import { exitOnCodeChange } from './reload.ts';
+import { Tailscale } from './tailscale.ts';
+import { renderUnicodeCompact } from 'uqr';
 import type { AppState } from '../../shared/types.ts';
 
 function flag(args: string[], name: string): string | undefined {
@@ -43,6 +45,8 @@ Setup
                         install the background service and set a PIN
                         (--boot: start before login; Linux only)
   set-pin [pin]         set the PIN for LAN devices
+  phone                 serve Clauto over HTTPS in your tailnet and show a QR code
+                        to open it on your phone and install it as an app
   update                git pull, reinstall dependencies, rebuild and restart
   uninstall [--purge]   remove the service, command and launcher entry (--purge: also your data)
 
@@ -144,6 +148,29 @@ async function main() {
       }
       new Auth(new Db()).setPin(pin);
       console.log('PIN set. Devices that used the old PIN will need the new one.');
+      break;
+    }
+    case 'phone': {
+      const s = await new Tailscale(port).enable();
+      process.exitCode = s.state === 'ready' && !s.funnel ? 0 : 1;
+      if (s.state === 'ready') {
+        console.log(`Clauto on your phone: ${s.url}\n`);
+        // White on black whatever the terminal's colors, so the code isn't inverted on a light theme.
+        const qr = renderUnicodeCompact(s.url, { border: 2 }).split('\n');
+        console.log((process.stdout.isTTY ? qr.map((l) => `\x1b[97;40m${l}\x1b[0m`) : qr).join('\n'));
+        console.log("\nScan it with the phone's camera (Tailscale on, signed in to the same account), then tap Install.");
+        if (s.funnel) console.log('\nWarning: Tailscale Funnel also publishes this address on the internet. Turn it off; see `tailscale funnel status`.');
+      } else if (s.state === 'no-https') {
+        console.log(`Tailscale needs HTTPS turned on for your tailnet, once. Open this page and turn it on:\n  ${s.enableUrl}\nThen run \`clauto phone\` again.`);
+      } else if (s.state === 'missing') {
+        console.log('Install Tailscale on this computer and on your phone, and sign in to both with the same account: https://tailscale.com/download\nThen run `clauto phone` again.');
+      } else if (s.state === 'stopped') {
+        console.log(`${s.detail} Open Tailscale and sign in, then run \`clauto phone\` again.`);
+      } else if (s.state === 'busy') {
+        console.log('Tailscale already serves something else on ports 443 and 8443 of this computer. Free one (see `tailscale serve status`), then run `clauto phone` again.');
+      } else {
+        console.log(`Could not set up phone access: ${s.state === 'error' ? s.detail : s.state}`);
+      }
       break;
     }
     case 'supervise':

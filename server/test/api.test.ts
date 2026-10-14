@@ -248,14 +248,15 @@ test('the native file dialog only opens for this computer, even behind a proxy',
   assert.deepEqual(await res.json(), { unsupported: true });
 });
 
-test('the port comes from the Host header or the proxy, not the internal URL', async () => {
+test('the port of the plain addresses comes from the Host header or the proxy, not the internal URL', async () => {
   const inst = fixture();
   const port = async (headers: Record<string, string>) => ((await (await call(inst, '/api/system', { headers })).json()) as { port: number }).port;
   assert.equal(await port({ host: 'localhost:4711' }), 4711);
   assert.equal(await port({ host: 'localhost:5173', 'x-forwarded-port': '5173' }), 5173);
-  assert.equal(await port({ host: 'box.tail1a2b.ts.net', 'x-forwarded-proto': 'https' }), 443);
   assert.equal(await port({ host: 'box.tail1a2b.ts.net', 'x-forwarded-proto': 'http' }), 80);
-  assert.equal(await port({ host: 'box.tail1a2b.ts.net', 'x-forwarded-port': '8443', 'x-forwarded-proto': 'https' }), 8443);
+  // Through tailscale serve the browser is on HTTPS; the plain addresses are still this server's own port.
+  assert.equal(await port({ host: 'box.tail1a2b.ts.net', 'x-forwarded-proto': 'https' }), 4711);
+  assert.equal(await port({ host: 'box.tail1a2b.ts.net', 'x-forwarded-port': '8443', 'x-forwarded-proto': 'https' }), 4711);
   assert.equal(await port({ host: 'localhost' }), 80);
 });
 
@@ -847,6 +848,35 @@ test('removing a project keeps its history; purging erases it, and only it', asy
   // B (removed without purge earlier) was left alone, including its meta
   assert.equal(count(inst, 'runs', `project_id = ${b.id}`), 2);
   assert.deepEqual(inst.db.getMeta(`ideas:${b.id}`, null), ['c1']);
+});
+
+test('phone access: anyone signed in can look, only this computer or the tailnet can set it up', async () => {
+  const { Tailscale } = await import('../src/tailscale.ts');
+  const ran: string[] = [];
+  let serve = {};
+  const tailscale = new Tailscale(4711, async (_bin, args) => {
+    ran.push(args.join(' '));
+    if (args[0] === 'status') return { code: 0, stdout: JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'pc.t.ts.net.' }, CertDomains: ['pc.t.ts.net'] }), stderr: '' };
+    if (args[1] !== 'status') serve = { TCP: { 443: { HTTPS: true } }, Web: { 'pc.t.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:4711' } } } } };
+    return { code: 0, stdout: JSON.stringify(serve), stderr: '' };
+  }, () => 'tailscale');
+  const inst = createApp({ db: new Db(join(root, `c${++n}.db`)), tailscale });
+  live.push(inst);
+  assert.equal((await call(inst, '/api/pin', { json: { pin: '864201' } })).status, 200);
+  const login = await call(inst, '/api/auth/pin', { json: { pin: '864201' }, addr: '192.168.1.60' });
+  const cookie = login.headers.get('set-cookie')!.split(';')[0];
+  const lan = { addr: '192.168.1.60', headers: { cookie } };
+
+  assert.equal((await call(inst, '/api/phone-access', { addr: '192.168.1.60' })).status, 401);
+  assert.deepEqual(await (await call(inst, '/api/phone-access', lan)).json(), { state: 'off' });
+  const refused = await call(inst, '/api/phone-access', { ...lan, json: {} });
+  assert.equal(refused.status, 403);
+  assert.match(((await refused.json()) as { error: string }).error, /this computer or your tailnet/);
+  assert.ok(!ran.some((a) => a.startsWith('serve --bg')));
+
+  const done = await call(inst, '/api/phone-access', { json: {} });
+  assert.deepEqual(await done.json(), { state: 'ready', url: 'https://pc.t.ts.net', funnel: false });
+  assert.ok(ran.includes('serve --bg --https=443 http://127.0.0.1:4711'));
 });
 
 test('clearing data is for this computer and your tailnet, and never while work is running', async () => {

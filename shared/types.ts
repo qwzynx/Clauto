@@ -643,3 +643,22 @@ export type PushEvent =
   | { type: 'refine'; job: RefineJob }
   | { type: 'preview'; projectId: number; preview: Preview | null }
   | { type: 'toast'; level: 'info' | 'warn' | 'error'; title: string; body: string };
+
+/** Whether a phone can reach Clauto over HTTPS inside the tailnet (`tailscale serve`), and if not, what is in the way. */
+export type PhoneAccess =
+  /** No Tailscale on this computer. */
+  | { state: 'missing' }
+  /** Installed, but not running or not signed in. */
+  | { state: 'stopped'; detail: string }
+  /**
+   * The tailnet hasn't turned on HTTPS certificates yet. `enableUrl` is the page Tailscale gave for turning it on,
+   * once setup has been tried; until then, or if it gave none, the admin console's DNS page.
+   */
+  | { state: 'no-https'; enableUrl: string }
+  /** Ready to set up. */
+  | { state: 'off' }
+  /** Both HTTPS ports Clauto would use already serve something else. */
+  | { state: 'busy' }
+  /** Clauto is at `url`. `funnel`: Tailscale also publishes that address on the internet, which it must not. */
+  | { state: 'ready'; url: string; funnel: boolean }
+  | { state: 'error'; detail: string };
