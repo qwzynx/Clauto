@@ -26,8 +26,8 @@ afterEach(() => {
   for (const i of live.splice(0)) i.close();
 });
 
-function fixture() {
-  const inst = createApp({ db: new Db(join(root, `c${++n}.db`)) });
+function fixture(options: { openTerminal?: (dir: string) => Promise<void> } = {}) {
+  const inst = createApp({ db: new Db(join(root, `c${++n}.db`)), ...options });
   live.push(inst);
   return inst;
 }
@@ -82,6 +82,28 @@ async function addProject(inst: Inst, name = 'Proj') {
   assert.equal(res.status, 200);
   return (await res.json()) as { id: number; kanbanPath: string; dir: string };
 }
+
+test('project terminal opens the saved directory and rejects missing projects and folders', async () => {
+  const opened: string[] = [];
+  const inst = fixture({ openTerminal: async (dir) => { opened.push(dir); } });
+  const p = await addProject(inst);
+  const res = await call(inst, `/api/projects/${p.id}/terminal`, { json: { dir: root } });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true });
+  assert.deepEqual(opened, [p.dir]);
+  assert.equal((await call(inst, '/api/projects/999999/terminal', { json: {} })).status, 404);
+  inst.db.updateProject(p.id, { ...inst.db.getProject(p.id)!, dir: join(root, 'missing-directory') });
+  assert.equal((await call(inst, `/api/projects/${p.id}/terminal`, { json: {} })).status, 400);
+  assert.deepEqual(opened, [p.dir]);
+});
+
+test('project terminal reports launch errors', async () => {
+  const inst = fixture({ openTerminal: async () => { throw new Error('Terminal unavailable'); } });
+  const p = await addProject(inst);
+  const res = await call(inst, `/api/projects/${p.id}/terminal`, { json: {} });
+  assert.equal(res.status, 400);
+  assert.deepEqual(await res.json(), { error: 'Terminal unavailable' });
+});
 
 // --- the request guard ---
 

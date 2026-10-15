@@ -2,6 +2,7 @@
   // Stroke icons (24×24), drawn in the Lucide style. Names: see PATHS.
   const PATHS: Record<string, string> = {
     menu: 'M4 7h16M4 12h16M4 17h10',
+    terminal: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM7 8l4 4-4 4M13 16h4',
     close: 'M6 6l12 12M18 6L6 18',
     home: 'M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',
     history: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2',

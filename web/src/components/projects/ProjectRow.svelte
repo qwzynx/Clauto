@@ -5,6 +5,7 @@
   import { go } from '../../lib/router.svelte.ts';
   import Icon from '../Icon.svelte';
   import RunMenu from './RunMenu.svelte';
+  import TerminalButton from './TerminalButton.svelte';
   import Toggle from '../Toggle.svelte';
   import Spinner from '../../ui/Spinner.svelte';
 
@@ -132,6 +133,7 @@
   </div>
 
   <div class="ship">
+    <TerminalButton project={p} />
     <RunMenu project={p} />
     <button type="button" class="btn btn-secondary btn-sm" onclick={onreview} title="Review and push finished cards">
       <Icon name="git-merge" size={16} />Review &amp; push{#if ready}<span class="badge" aria-label="{ready} ready">{ready}</span>{/if}

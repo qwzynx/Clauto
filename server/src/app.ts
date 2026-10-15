@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { Db, DEFAULT_PROJECT, dataDir } from './db.ts';
 import { Auth, COOKIE, HostAllowlist, csrfProblem, forwardedClient, isLoopback, isTrustedAddress } from './auth.ts';
 import { pickPath } from './pick.ts';
+import { openTerminal } from './terminal.ts';
 import { PathGuard, resolveBoardFile, isDir } from './paths.ts';
 import { BoardStore } from './kanban/board.ts';
 import { BoardWatcher } from './kanban/watcher.ts';
@@ -81,7 +82,7 @@ const FORECAST_TTL_MS = 20_000;
  * `pushFetch`: stands in for the push services in tests.
  */
 export function createApp(
-  opts: { db?: Db; installed?: (p: Provider) => boolean; port?: number; widget?: WidgetLauncher; openWindow?: (url: string) => void; updates?: UpdateDriver; restart?: () => void | Promise<void>; pushFetch?: typeof fetch; tailscale?: Tailscale } = {},
+  opts: { db?: Db; installed?: (p: Provider) => boolean; port?: number; widget?: WidgetLauncher; openWindow?: (url: string) => void; openTerminal?: (dir: string) => Promise<void>; updates?: UpdateDriver; restart?: () => void | Promise<void>; pushFetch?: typeof fetch; tailscale?: Tailscale } = {},
 ) {
   const db = opts.db ?? new Db();
   if (opts.installed) db.settleProviders(opts.installed);
@@ -764,6 +765,13 @@ export function createApp(
     const p = db.getProject(Number(c.req.param('id')));
     if (!p) return c.json({ error: 'not found' }, 404);
     return c.json(await checkProject(p));
+  });
+  app.post('/api/projects/:id/terminal', async (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'Project not found' }, 404);
+    if (!p.dir || !isDir(p.dir)) return c.json({ error: 'Project directory does not exist or is not a folder' }, 400);
+    await (opts.openTerminal ?? openTerminal)(p.dir);
+    return c.json({ ok: true });
   });
   app.get('/api/projects/:id/branches', async (c) => {
     const p = db.getProject(Number(c.req.param('id')));

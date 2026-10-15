@@ -16,6 +16,7 @@
   import FolderPicker from '../components/FolderPicker.svelte';
   import FormBar from '../components/projects/FormBar.svelte';
   import RunMenu from '../components/projects/RunMenu.svelte';
+  import TerminalButton from '../components/projects/TerminalButton.svelte';
   import ProjectReport from '../components/projects/ProjectReport.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
   import Panel from '../ui/Panel.svelte';
@@ -306,6 +307,7 @@
 <PageHeader title={heading} back={{ href: '#/projects', label: 'Projects' }}>
   {#snippet actions()}
     {#if project}
+      <TerminalButton {project} small={false} />
       <RunMenu {project} small={false} />
       <button type="button" class="btn btn-secondary" onclick={() => (reviewing = true)}>
         <Icon name="git-merge" size={16} />Review &amp; push{#if ready}<span class="badge" aria-label="{ready} ready">{ready}</span>{/if}
