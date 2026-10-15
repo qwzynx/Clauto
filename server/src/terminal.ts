@@ -4,6 +4,14 @@ import { resolve } from 'node:path';
 import { isDir } from './paths.ts';
 import { which } from './platform.ts';
 
+// Store app execution aliases can be launchable even when Node's stat reports EACCES.
+// Resolve them through Windows command discovery instead of the filesystem-based which().
+export const WINDOWS_TERMINAL_SETTINGS = `
+$selected = (Get-ItemProperty -LiteralPath 'HKCU:\\Console\\%%Startup' -ErrorAction SilentlyContinue).DelegationTerminal
+$terminal = Get-Command wt.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+@{ delegation = [string]$selected; terminal = [string]$terminal.Source } | ConvertTo-Json -Compress
+`;
+
 /** Only launch wt directly when it is the selected terminal, so its default profile is preserved. */
 export function useWindowsTerminal(delegation: string, available: boolean): boolean {
   const selected = delegation.trim().toLowerCase();
@@ -15,14 +23,13 @@ export async function openTerminal(dir: string): Promise<void> {
   if (!dir || !isDir(dir)) throw new Error('Project directory does not exist or is not a folder');
   const cwd = resolve(dir);
   if (process.platform === 'win32') {
-    const { stdout } = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      "(Get-ItemProperty -LiteralPath 'HKCU:\\Console\\%%Startup' -ErrorAction SilentlyContinue).DelegationTerminal"],
+    const { stdout } = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_TERMINAL_SETTINGS],
     { windowsHide: true, timeout: 10_000 });
-    const wt = which('wt.exe');
-    if (useWindowsTerminal(stdout, !!wt)) {
+    const { delegation, terminal: wt } = JSON.parse(stdout) as { delegation: string; terminal: string };
+    if (useWindowsTerminal(delegation, !!wt)) {
       // No profile or shell override: wt uses the user's default profile. A relative directory
       // avoids passing path characters (notably semicolons) through wt's command parser.
-      await promisify(execFile)(wt!, ['-w', 'new', 'new-tab', '-d', '.'], { cwd, windowsHide: true, timeout: 10_000 });
+      await promisify(execFile)(wt, ['-w', 'new', 'new-tab', '-d', '.'], { cwd, windowsHide: true, timeout: 10_000 });
       return;
     }
     // Let Windows delegate a normal console launch to the selected host (including third-party
