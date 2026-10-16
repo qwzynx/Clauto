@@ -1,7 +1,62 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { useWindowsTerminal, WINDOWS_TERMINAL_SETTINGS } from '../src/terminal.ts';
+import { useWindowsTerminal, WINDOWS_TERMINAL_SETTINGS, WINDOWS_TERMINAL_LAUNCH, linuxTerminalArgs, launchDesktopTerminal, openTerminal } from '../src/terminal.ts';
+
+test('a hidden Windows helper explicitly opens a visible terminal with the default profile', { skip: process.platform !== 'win32' }, () => {
+  const dir = "C:\\Projects\\é & quotes' $value; [test]";
+  const exe = 'C:\\Users\\Example User\\WindowsApps\\wt.exe';
+  const script = `
+function Start-Process {
+  param($FilePath, $ArgumentList, $WorkingDirectory, $WindowStyle)
+  @{ exe = $FilePath; args = $ArgumentList; cwd = $WorkingDirectory; visibility = $WindowStyle } | ConvertTo-Json -Compress
+}
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding
+${WINDOWS_TERMINAL_LAUNCH}`;
+  const launched = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8', windowsHide: true,
+    env: { ...process.env, CLAUTO_TERMINAL_DIR: dir, CLAUTO_TERMINAL_EXE: exe },
+  }));
+  assert.deepEqual(launched, { exe, args: '-w new new-tab -d .', cwd: dir, visibility: 'Normal' });
+});
+
+test('Windows fallback opens PowerShell visibly instead of silently forcing CMD', { skip: process.platform !== 'win32' }, () => {
+  const script = `
+function Get-Command { [pscustomobject]@{ Source = 'C:\\PowerShell 7\\pwsh.exe' } }
+function Start-Process {
+  param($FilePath, $WorkingDirectory, $WindowStyle)
+  @{ exe = $FilePath; cwd = $WorkingDirectory; visibility = $WindowStyle } | ConvertTo-Json -Compress
+}
+${WINDOWS_TERMINAL_LAUNCH}`;
+  const launched = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8', windowsHide: true,
+    env: { ...process.env, CLAUTO_TERMINAL_DIR: 'C:\\Projects', CLAUTO_TERMINAL_EXE: '' },
+  }));
+  assert.deepEqual(launched, { exe: 'C:\\PowerShell 7\\pwsh.exe', cwd: 'C:\\Projects', visibility: 'Normal' });
+});
+
+test('Linux desktop launchers receive an explicit directory as a literal argument', () => {
+  const cwd = '/projects/a b;$(whoami)';
+  assert.deepEqual(linuxTerminalArgs('/usr/bin/xdg-terminal-exec', cwd), [`--dir=${cwd}`]);
+  assert.deepEqual(linuxTerminalArgs('/usr/bin/gnome-terminal', cwd), [`--working-directory=${cwd}`]);
+  assert.deepEqual(linuxTerminalArgs('/usr/bin/konsole', cwd), ['--workdir', cwd]);
+  assert.deepEqual(linuxTerminalArgs('/usr/bin/kitty', cwd), ['--directory', cwd]);
+  assert.deepEqual(linuxTerminalArgs('/usr/bin/xterm', cwd), []);
+});
+
+test('desktop launch failures surface their diagnostic instead of reporting success', async () => {
+  await assert.rejects(launchDesktopTerminal(process.execPath, ['-e', 'process.stderr.write("Cannot open display"); process.exit(1)'], process.cwd()), /Cannot open display/);
+  await assert.rejects(launchDesktopTerminal('clauto-nonexistent-terminal', [], process.cwd()), /ENOENT/);
+});
+
+test('desktop launch accepts both dispatchers and persistent terminal processes', async () => {
+  await launchDesktopTerminal(process.execPath, ['-e', 'process.exit(0)'], process.cwd());
+  await launchDesktopTerminal(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 1000)'], process.cwd());
+});
+
+test('missing project directories are rejected before launching anything', async () => {
+  await assert.rejects(openTerminal(''), /directory does not exist/);
+});
 
 test('Windows discovery preserves a launchable app alias without requiring a readable file', { skip: process.platform !== 'win32' }, () => {
   const alias = 'C:\\Users\\Example User\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe';

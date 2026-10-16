@@ -1,16 +1,70 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { isDir } from './paths.ts';
 import { which } from './platform.ts';
 
 // Store app execution aliases can be launchable even when Node's stat reports EACCES.
 // Resolve them through Windows command discovery instead of the filesystem-based which().
 export const WINDOWS_TERMINAL_SETTINGS = `
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding
 $selected = (Get-ItemProperty -LiteralPath 'HKCU:\\Console\\%%Startup' -ErrorAction SilentlyContinue).DelegationTerminal
 $terminal = Get-Command wt.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (!$terminal -and $env:LOCALAPPDATA) {
+  $terminal = Get-Command (Join-Path $env:LOCALAPPDATA 'Microsoft\\WindowsApps\\wt.exe') -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+}
 @{ delegation = [string]$selected; terminal = [string]$terminal.Source } | ConvertTo-Json -Compress
 `;
+
+// The server and this helper are hidden. The requested terminal must explicitly be visible;
+// directly execFile-ing wt with windowsHide:true creates invisible Windows Terminal windows.
+export const WINDOWS_TERMINAL_LAUNCH = `
+$ErrorActionPreference = 'Stop'
+if ($env:CLAUTO_TERMINAL_EXE) {
+  Start-Process -FilePath $env:CLAUTO_TERMINAL_EXE -ArgumentList '-w new new-tab -d .' -WorkingDirectory $env:CLAUTO_TERMINAL_DIR -WindowStyle Normal
+} else {
+  $shell = Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (!$shell) { $shell = Get-Command powershell.exe -CommandType Application -ErrorAction Stop }
+  Start-Process -FilePath $shell.Source -WorkingDirectory $env:CLAUTO_TERMINAL_DIR -WindowStyle Normal
+}
+`;
+
+/** Explicit directory arguments also work for terminals that forward to an existing process. */
+export function linuxTerminalArgs(terminal: string, cwd: string): string[] {
+  switch (basename(terminal)) {
+    case 'xdg-terminal-exec': return [`--dir=${cwd}`];
+    case 'gnome-terminal':
+    case 'xfce4-terminal': return [`--working-directory=${cwd}`];
+    case 'konsole': return ['--workdir', cwd];
+    case 'kitty': return ['--directory', cwd];
+    case 'alacritty': return ['--working-directory', cwd];
+    default: return []; // xterm and x-terminal-emulator inherit cwd.
+  }
+}
+
+/** Catch startup failures instead of reporting success merely because spawn succeeded. */
+export async function launchDesktopTerminal(command: string, args: string[], cwd: string): Promise<void> {
+  await new Promise<void>((done, reject) => {
+    const child = spawn(command, args, { cwd, detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      // Keep draining diagnostics without holding the server open or closing the terminal's pipe.
+      (child.stderr as (NodeJS.ReadableStream & { unref?: () => void }) | null)?.unref?.();
+      child.unref();
+      if (error) reject(error); else done();
+    };
+    child.stderr?.on('data', (data: Buffer) => { stderr = (stderr + data.toString()).slice(-4096); });
+    child.once('error', finish);
+    child.once('exit', (code, signal) => finish(code === 0 ? undefined : new Error(stderr.trim() || `Terminal exited (${signal ?? code})`)));
+    // Some launchers exit immediately; others live for the whole interactive session.
+    child.once('spawn', () => { timer = setTimeout(() => finish(), 500); });
+  });
+}
 
 /** Only launch wt directly when it is the selected terminal, so its default profile is preserved. */
 export function useWindowsTerminal(delegation: string, available: boolean): boolean {
@@ -26,29 +80,21 @@ export async function openTerminal(dir: string): Promise<void> {
     const { stdout } = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_TERMINAL_SETTINGS],
     { windowsHide: true, timeout: 10_000 });
     const { delegation, terminal: wt } = JSON.parse(stdout) as { delegation: string; terminal: string };
-    if (useWindowsTerminal(delegation, !!wt)) {
-      // No profile or shell override: wt uses the user's default profile. A relative directory
-      // avoids passing path characters (notably semicolons) through wt's command parser.
-      await promisify(execFile)(wt, ['-w', 'new', 'new-tab', '-d', '.'], { cwd, windowsHide: true, timeout: 10_000 });
-      return;
-    }
-    // Let Windows delegate a normal console launch to the selected host (including third-party
-    // hosts). The hidden helper only starts the visible interactive shell; it is not that shell.
-    await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      "$ErrorActionPreference = 'Stop'; Start-Process $env:ComSpec -WorkingDirectory $env:CLAUTO_TERMINAL_DIR"],
-    { cwd, env: { ...process.env, CLAUTO_TERMINAL_DIR: cwd }, windowsHide: true, timeout: 10_000 });
+    // No profile override for wt; its user's default profile wins. Paths travel as environment
+    // values, never interpolated shell code. '-d .' also avoids wt's semicolon command parser.
+    await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_TERMINAL_LAUNCH],
+    { cwd, env: { ...process.env, CLAUTO_TERMINAL_DIR: cwd, CLAUTO_TERMINAL_EXE: useWindowsTerminal(delegation, !!wt) ? wt : '' }, windowsHide: true, timeout: 10_000 });
     return;
   }
   if (process.platform === 'darwin') {
     await promisify(execFile)('open', ['-a', 'Terminal', cwd], { timeout: 10_000 });
     return;
   }
-  const desktopLauncher = which('xdg-terminal-exec');
-  const terminal = desktopLauncher ?? (process.env.TERMINAL ? which(process.env.TERMINAL) : null) ?? which('x-terminal-emulator');
+  if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+    throw new Error('No desktop session is available on the computer running Clauto. Start Clauto in your desktop session to open a terminal.');
+  }
+  const terminal = ['xdg-terminal-exec', process.env.TERMINAL, 'x-terminal-emulator', 'gnome-terminal', 'konsole', 'xfce4-terminal', 'kitty', 'alacritty', 'xterm']
+    .filter((name): name is string => !!name).map((name) => which(name)).find(Boolean);
   if (!terminal) throw new Error('No supported terminal is installed on the computer running Clauto');
-  await new Promise<void>((done, reject) => {
-    const child = spawn(terminal, desktopLauncher ? [`--dir=${cwd}`] : [], { cwd, detached: true, stdio: 'ignore' });
-    child.once('error', reject);
-    child.once('spawn', () => { child.unref(); done(); });
-  });
+  await launchDesktopTerminal(terminal, linuxTerminalArgs(terminal, cwd), cwd);
 }
