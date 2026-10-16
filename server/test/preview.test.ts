@@ -25,6 +25,14 @@ test('desktop detection respects explicit web and desktop settings and addresses
   const electron = mkdtempSync(join(tmpdir(), 'clauto-electron-'));
   writeFileSync(join(electron, 'package.json'), JSON.stringify({ devDependencies: { electron: '*' } }));
   assert.equal(runMode(p, electron), 'desktop');
+  const nested = mkdtempSync(join(tmpdir(), 'clauto-nested-'));
+  mkdirSync(join(nested, 'desktop app'));
+  writeFileSync(join(nested, 'desktop app', 'package.json'), JSON.stringify({ devDependencies: { '@tauri-apps/cli': '*' } }));
+  assert.equal(runMode({ ...p, runCommands: ['cd app && npm run tauri dev'] }, nested), 'desktop');
+  assert.equal(runMode({ ...p, runCommands: ['cd /d "desktop app" && npm run dev'] }, nested), 'desktop');
+  assert.equal(runMode({ ...p, runCommands: ["cd 'desktop app' && npm run dev"] }, nested), 'desktop');
+  assert.equal(runMode({ ...p, runCommands: ['cd missing && npm run dev'] }, nested), 'web');
+  assert.equal(runMode({ ...p, runMode: 'web', runCommands: ['cd app && npm run tauri dev'] }, nested), 'web');
 });
 
 test('desktop runs stay running without exposing the internal frontend URL', async () => {
@@ -34,18 +42,19 @@ test('desktop runs stay running without exposing the internal frontend URL', asy
   sh(repo, 'init', '-q', '-b', 'main');
   sh(repo, 'config', 'user.email', 't@t');
   sh(repo, 'config', 'user.name', 't');
-  writeFileSync(join(repo, 'package.json'), JSON.stringify({ devDependencies: { '@tauri-apps/cli': '*' } }));
+  mkdirSync(join(repo, 'app'));
+  writeFileSync(join(repo, 'app', 'package.json'), JSON.stringify({ devDependencies: { '@tauri-apps/cli': '*' } }));
   writeFileSync(join(repo, 'app.cjs'), `require('fs').writeFileSync('started', 'yes'); console.log('http://localhost:1420'); setInterval(() => {}, 1000);`);
   sh(repo, 'add', '-A');
   sh(repo, 'commit', '-qm', 'init');
   const db = new Db(join(base, 'c.db'));
-  const p = db.createProject({ ...DEFAULT_PROJECT, name: 'Desktop', dir: repo, runCommands: ['node app.cjs'] });
+  const p = db.createProject({ ...DEFAULT_PROJECT, name: 'Desktop', dir: repo, runCommands: ['cd app && node ../app.cjs'] });
   const previews = new Previewer(db, new Hub(), join(base, 'previews'));
   try {
     const preview = await previews.start(p, { branch: 'main' });
     const deadline = Date.now() + 20_000;
-    while (!existsSync(join(preview.dir, 'started')) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
-    assert.ok(existsSync(join(preview.dir, 'started')), preview.error ?? 'desktop command never started');
+    while (!existsSync(join(preview.dir, 'app', 'started')) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(existsSync(join(preview.dir, 'app', 'started')), preview.error ?? 'desktop command never started');
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(preview.mode, 'desktop');
     assert.equal(preview.state, 'running');

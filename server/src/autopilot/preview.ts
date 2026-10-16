@@ -223,18 +223,36 @@ export class Previewer {
 }
 
 /** Inspect the selected checkout, so branch-specific desktop scaffolding is respected. */
-export function runMode(p: Pick<Project, 'runMode' | 'runUrl'>, dir: string): 'web' | 'desktop' {
+export function runMode(p: Pick<Project, 'runMode' | 'runUrl'> & { runCommands?: string[] }, dir: string): 'web' | 'desktop' {
   if (p.runMode === 'desktop' || p.runMode === 'web') return p.runMode;
   // An explicit browser address keeps existing web previews working in mixed projects.
   if (p.runUrl.trim()) return 'web';
-  if (['tauri.conf.json', 'tauri.conf.json5', 'Tauri.toml'].some((name) => existsSync(join(dir, 'src-tauri', name)))) return 'desktop';
+  const dirs = new Set([dir]);
+  for (const command of p.runCommands ?? []) {
+    // Recognize explicit desktop launchers even when wrapped by npm/npx or a shell.
+    if (/(?:^|[\s&;|])(?:tauri|electron|electron-vite|electron-forge)(?=$|[\s&;|])/i.test(command)) return 'desktop';
+    // Follow literal cd segments without executing user commands. This covers nested apps,
+    // including Windows `cd /d "desktop app" && npm run dev` and successive directory changes.
+    let cwd = dir;
+    for (const match of command.matchAll(/(?:^|&&|;)\s*cd\s+(?:\/d\s+)?(?:"([^"]+)"|'([^']+)'|([^&;|]+))\s*(?=&&|;|$)/gi)) {
+      const path = (match[1] ?? match[2] ?? match[3]).trim();
+      if (!path || /[$%`]/.test(path)) continue;
+      cwd = resolve(cwd, path);
+      dirs.add(cwd);
+    }
+  }
+  return [...dirs].some(desktopProject) ? 'desktop' : 'web';
+}
+
+function desktopProject(dir: string): boolean {
+  if (['tauri.conf.json', 'tauri.conf.json5', 'Tauri.toml'].some((name) => existsSync(join(dir, 'src-tauri', name)))) return true;
   try {
     const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
-    if (pkg.dependencies?.electron || pkg.devDependencies?.electron || pkg.dependencies?.['@tauri-apps/cli'] || pkg.devDependencies?.['@tauri-apps/cli']) return 'desktop';
+    if (pkg.dependencies?.electron || pkg.devDependencies?.electron || pkg.dependencies?.['@tauri-apps/cli'] || pkg.devDependencies?.['@tauri-apps/cli']) return true;
   } catch {
     // Non-JavaScript projects can choose Desktop explicitly.
   }
-  return 'web';
+  return false;
 }
 
 /** The ref to check out for `branch`: the local branch, or else its copy on a remote (origin first). Null when there is neither. */
