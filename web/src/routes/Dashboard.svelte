@@ -51,7 +51,7 @@
   <header class="dash-heading">
     <div><div class="eyebrow">YOUR WORKSPACE, IN SYNC</div><h1 tabindex="-1">Overview<span class="title-dot">.</span></h1></div>
     <div class="dash-stats">
-      <a href="#/runs"><Icon name="runs" size={15} /><strong>{s.stats.runsToday}</strong><span>runs today</span></a>
+      <a href="#/history?view=runs"><Icon name="runs" size={15} /><strong>{s.stats.runsToday}</strong><span>runs today</span></a>
       <span class="stat-divider"></span>
       <a href="#/history"><Icon name="circle-check" size={15} /><strong>{s.stats.tasksThisWeek}</strong><span>cards this week</span></a>
       {#if !media.phone}

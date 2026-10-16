@@ -1,6 +1,6 @@
-/** The five destinations, in the same order everywhere. */
+/** The four destinations, in the same order everywhere. */
 export interface NavItem {
-  id: 'dashboard' | 'history' | 'runs' | 'projects' | 'settings';
+  id: 'dashboard' | 'history' | 'projects' | 'settings';
   href: string;
   /** route.parts[0] */
   match: string;
@@ -12,13 +12,12 @@ export interface NavItem {
 }
 
 export const NAV: NavItem[] = [
-  { id: 'dashboard', href: '#/', match: '', icon: 'home', label: 'Dashboard', short: 'Home' },
-  { id: 'history', href: '#/history', match: 'history', icon: 'history', label: 'Board history', short: 'History' },
-  { id: 'runs', href: '#/runs', match: 'runs', icon: 'runs', label: 'Runs', short: 'Runs' },
+  { id: 'dashboard', href: '#/', match: '', icon: 'home', label: 'Home', short: 'Home' },
   { id: 'projects', href: '#/projects', match: 'projects', icon: 'folder', label: 'Projects', short: 'Projects' },
+  { id: 'history', href: '#/history', match: 'history', icon: 'history', label: 'History', short: 'History' },
   { id: 'settings', href: '#/settings', match: 'settings', icon: 'settings', label: 'Settings', short: 'Settings' },
 ];
 
 export function activeIndex(part: string | undefined): number {
-  return NAV.findIndex((n) => n.match === (part ?? ''));
+  return NAV.findIndex((n) => n.match === (part === 'runs' ? 'history' : part ?? ''));
 }

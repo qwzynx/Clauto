@@ -9,7 +9,7 @@
   import { a11y } from '../lib/a11y.svelte.ts';
   import { tooltip } from '../lib/tooltip.ts';
 
-  // The five destinations in the top bar of a wide window with a mouse: names from 1280px, icons alone below that
+  // The four destinations in the top bar of a wide window with a mouse: names from 1280px, icons alone below that
   // (and with larger text, which widens everything around them). One highlight slides to the current page;
   // a fainter one follows the pointer across the others.
   const idx = $derived(activeIndex(route.parts[0]));
@@ -51,7 +51,7 @@
 {#snippet badge(id: string)}
   {#if id === 'history' && unseen}
     <span class="dot" role="img" aria-label="New board activity"></span>
-  {:else if id === 'runs' && busy}
+  {:else if id === 'history' && busy}
     <span class="spin"><Spinner size={12} label="A run is in progress" /></span>
   {:else if id === 'projects' && ready > 0}
     <span class="count badge badge-usage tabular" aria-label="{ready} ready to push">{ready}</span>

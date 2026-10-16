@@ -10,7 +10,6 @@
   import NotFound from './routes/NotFound.svelte';
   import Dashboard from './routes/Dashboard.svelte';
   import History from './routes/History.svelte';
-  import Runs from './routes/Runs.svelte';
   import RunDetail from './routes/RunDetail.svelte';
   import Projects from './routes/Projects.svelte';
   import ProjectEdit from './routes/ProjectEdit.svelte';
@@ -75,7 +74,7 @@
     {:else if page === 'history'}
       <History />
     {:else if page === 'runs' && arg === undefined}
-      <Runs />
+      <History />
     {:else if page === 'runs' && isId(arg)}
       <RunDetail id={Number(arg)} />
     {:else if page === 'projects' && arg === undefined}

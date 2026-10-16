@@ -68,7 +68,7 @@
 
   // ---- the window title names the page, and carries the status (shows in a taskbar entry) --------
   // "Runs · Clauto", or "Working · Claude 40% · Codex 12% — Runs · Clauto" once autopilot is known.
-  const pageName = $derived(pageTitle.text || NAV.find((n) => n.match === page)?.label || '');
+  const pageName = $derived(pageTitle.text || NAV[activeIndex(page)]?.label || '');
   $effect(() => {
     const ap = autopilotView();
     const here = pageName ? `${pageName} · Clauto` : 'Clauto';
@@ -87,7 +87,7 @@
       shortcut({ keys: '/', when: noModal, label: 'Focus the prompt', group: 'General', run: () => void newPrompt() }),
       shortcut({ keys: '?', when: noModal, label: 'Keyboard shortcuts', group: 'General', run: () => (ui.shortcutsOpen = true) }),
       ...(
-        [['d', '/', 'Dashboard'], ['h', '/history', 'Board history'], ['r', '/runs', 'Runs'], ['p', '/projects', 'Projects'], ['s', '/settings', 'Settings']] as const
+        [['d', '/', 'Home'], ['p', '/projects', 'Projects'], ['h', '/history', 'History'], ['r', '/history?view=runs', 'History: Runs'], ['s', '/settings', 'Settings']] as const
       ).map(([k, path, label]) => shortcut({ keys: `g ${k}`, when: noModal, label, group: 'Go to', run: () => go(path) })),
     ]);
     return () => offs.forEach((off) => off());

@@ -17,7 +17,7 @@ export function hasUnseenEvents(): boolean {
 
 /** Call from an effect: while History is open, everything is seen. */
 export function trackSeen() {
-  if (route.parts[0] !== 'history') return;
+  if (route.parts[0] !== 'history' || route.query.view === 'runs') return;
   const n = newestEventId();
   if (n > seen.id) {
     seen.id = n;

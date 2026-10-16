@@ -35,7 +35,7 @@
           <span class="badge-pos">
             {#if item.id === 'history' && unseen}
               <span class="newdot" role="img" aria-label="New board activity"></span>
-            {:else if item.id === 'runs' && busy}
+            {:else if item.id === 'history' && busy}
               <Spinner size={12} label="A run is in progress" />
             {:else if item.id === 'projects' && ready > 0}
               <span class="badge badge-usage tabular" aria-label="{ready} ready to push">{ready}</span>
@@ -81,7 +81,7 @@
   .track {
     position: relative;
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     height: 100%;
   }
   /* The current page's pill: one column wide, moved by transform, so it glides from tab to tab with a little overshoot. */

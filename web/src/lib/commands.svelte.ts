@@ -88,10 +88,10 @@ export function buildCommands(query: string): Command[] {
 
   // Navigation
   const pages: [string, string, string, string, string][] = [
-    ['Go to Dashboard', '/', 'home', 'g d', 'home'],
-    ['Go to Board history', '/history', 'history', 'g h', 'activity events cards'],
-    ['Go to Runs', '/runs', 'runs', 'g r', 'prompts tasks'],
+    ['Go to Home', '/', 'home', 'g d', 'home'],
     ['Go to Projects', '/projects', 'folder', 'g p', 'repos priority'],
+    ['Go to History', '/history', 'history', 'g h', 'activity events cards'],
+    ['History: Runs', '/history?view=runs', 'runs', 'g r', 'prompts tasks'],
     ['Go to Settings', '/settings', 'settings', 'g s', 'preferences options'],
   ];
   for (const [title, path, icon, keys, keywords] of pages) add({ id: `go:${path}`, title, group: 'Navigate', icon, keys, keywords, run: () => go(path) });

@@ -61,7 +61,7 @@
 <Panel label="Activity" class="activity-panel {cls}" style={style}>
   <PanelHeader title="Activity">
     {#snippet actions()}
-      <a href="#/runs" class="link link-nav chipl" use:tooltip={'prompts and tasks today'}>{plural(s.stats.runsToday, 'run')} today</a>
+      <a href="#/history?view=runs" class="link link-nav chipl" use:tooltip={'prompts and tasks today'}>{plural(s.stats.runsToday, 'run')} today</a>
       <a href="#/history" class="link link-nav chipl">History</a>
     {/snippet}
   </PanelHeader>

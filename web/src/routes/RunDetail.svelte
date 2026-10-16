@@ -94,7 +94,7 @@
   }
 </script>
 
-<PageHeader title="Run #{id}" back={{ href: '#/runs', label: 'Runs' }}>
+<PageHeader title="Run #{id}" back={{ href: '#/history?view=runs', label: 'Runs' }}>
   {#snippet actions()}
     {#if run}
       <StatusBadge status={run.status} />
@@ -116,7 +116,7 @@
 {#if notFound}
   <Panel>
     <ErrorState icon="search" title="Run #{id} not found" description="It may have been deleted, or the link is wrong.">
-      {#snippet action()}<a class="btn btn-sm" href="#/runs">Back to runs</a>{/snippet}
+      {#snippet action()}<a class="btn btn-sm" href="#/history?view=runs">Back to runs</a>{/snippet}
     </ErrorState>
   </Panel>
 {:else if error && !run}
