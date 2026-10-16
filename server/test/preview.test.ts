@@ -6,10 +6,56 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { Db, DEFAULT_PROJECT } from '../src/db.ts';
 import { Hub } from '../src/hub.ts';
-import { Previewer, findUrl, stripAnsi } from '../src/autopilot/preview.ts';
+import { Previewer, findUrl, stripAnsi, runMode } from '../src/autopilot/preview.ts';
 import type { Preview, PushEvent } from '../../shared/types.ts';
 
 const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+test('desktop detection respects explicit web and desktop settings and addresses', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clauto-run-mode-'));
+  const p = { runMode: 'auto' as const, runUrl: '' };
+  assert.equal(runMode(p, dir), 'web');
+  assert.equal(runMode({ ...p, runMode: 'desktop' }, dir), 'desktop');
+  mkdirSync(join(dir, 'src-tauri'));
+  writeFileSync(join(dir, 'src-tauri', 'tauri.conf.json'), '{}');
+  assert.equal(runMode(p, dir), 'desktop');
+  assert.equal(runMode({ ...p, runMode: 'web' }, dir), 'web');
+  assert.equal(runMode({ ...p, runUrl: 'http://localhost:1420' }, dir), 'web');
+  assert.equal(runMode({ ...p, runMode: 'desktop', runUrl: 'http://localhost:1420' }, dir), 'desktop');
+  const electron = mkdtempSync(join(tmpdir(), 'clauto-electron-'));
+  writeFileSync(join(electron, 'package.json'), JSON.stringify({ devDependencies: { electron: '*' } }));
+  assert.equal(runMode(p, electron), 'desktop');
+});
+
+test('desktop runs stay running without exposing the internal frontend URL', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'clauto-desktop-'));
+  const repo = join(base, 'repo');
+  mkdirSync(repo);
+  sh(repo, 'init', '-q', '-b', 'main');
+  sh(repo, 'config', 'user.email', 't@t');
+  sh(repo, 'config', 'user.name', 't');
+  writeFileSync(join(repo, 'package.json'), JSON.stringify({ devDependencies: { '@tauri-apps/cli': '*' } }));
+  writeFileSync(join(repo, 'app.cjs'), `require('fs').writeFileSync('started', 'yes'); console.log('http://localhost:1420'); setInterval(() => {}, 1000);`);
+  sh(repo, 'add', '-A');
+  sh(repo, 'commit', '-qm', 'init');
+  const db = new Db(join(base, 'c.db'));
+  const p = db.createProject({ ...DEFAULT_PROJECT, name: 'Desktop', dir: repo, runCommands: ['node app.cjs'] });
+  const previews = new Previewer(db, new Hub(), join(base, 'previews'));
+  try {
+    const preview = await previews.start(p, { branch: 'main' });
+    const deadline = Date.now() + 20_000;
+    while (!existsSync(join(preview.dir, 'started')) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(existsSync(join(preview.dir, 'started')), preview.error ?? 'desktop command never started');
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(preview.mode, 'desktop');
+    assert.equal(preview.state, 'running');
+    assert.equal(preview.url, null);
+    assert.equal(previews.stop(p.id), true);
+    assert.deepEqual(previews.list(), []);
+  } finally {
+    previews.stopAll();
+  }
+});
 
 test('the address a dev server prints is found, local ones first', () => {
   const vite = stripAnsi('\x1b[32m  VITE v7.0.0\x1b[39m  ready\n  ➜  Local:   \x1b[36mhttp://localhost:\x1b[1m5174\x1b[22m/\x1b[39m\n  ➜  Network: http://192.168.1.4:5174/\n');

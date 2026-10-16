@@ -77,6 +77,8 @@
       <button type="button" class="btn btn-secondary" class:btn-sm={small} onclick={() => openPreview(preview)} title="Open {preview.url}" aria-label="Open {project.name} ({preview.branch})">
         <Icon name="external" size={15} />Open
       </button>
+    {:else if preview.mode === 'desktop' && preview.state === 'running'}
+      <span class="status" title="The app runs on the computer running Clauto"><Icon name="play" size={14} />Running on desktop</span>
     {:else}
       <span class="status" title={preview.state === 'preparing' ? `Checking out ${preview.branch}` : `Running in ${preview.dir}`}>
         <Spinner size={13} label={preview.state === 'preparing' ? 'Checking out' : 'Starting'} /><span aria-hidden="true">{preview.state === 'preparing' ? 'Checking out…' : 'Starting…'}</span>

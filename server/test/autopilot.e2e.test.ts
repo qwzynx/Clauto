@@ -99,6 +99,7 @@ function addProject(f: ReturnType<typeof fixture>, extra: Partial<Project> = {})
     kanbanPath: f.boardFile,
     testCommand: `node -e "process.exit(require('node:fs').existsSync('FAIL') ? 1 : 0)"`,
     runCommands: [],
+    runMode: 'auto',
     runUrl: '',
     dial: 0.5,
     allowedTools: [],

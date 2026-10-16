@@ -83,6 +83,20 @@ async function addProject(inst: Inst, name = 'Proj') {
   return (await res.json()) as { id: number; kanbanPath: string; dir: string };
 }
 
+test('project run mode defaults to auto and validates desktop/web overrides', async () => {
+  const inst = fixture();
+  const p = await addProject(inst);
+  assert.equal(inst.db.getProject(p.id)!.runMode, 'auto');
+  for (const runMode of ['desktop', 'web', 'auto']) {
+    const res = await call(inst, `/api/projects/${p.id}`, { method: 'PUT', json: { ...inst.db.getProject(p.id), runMode } });
+    assert.equal(res.status, 200);
+    assert.equal(inst.db.getProject(p.id)!.runMode, runMode);
+  }
+  const invalid = await call(inst, `/api/projects/${p.id}`, { method: 'PUT', json: { ...inst.db.getProject(p.id), runMode: 'unknown' } });
+  assert.equal(invalid.status, 400);
+  assert.equal(inst.db.getProject(p.id)!.runMode, 'auto');
+});
+
 test('project terminal opens the saved directory and rejects missing projects and folders', async () => {
   const opened: string[] = [];
   const inst = fixture({ openTerminal: async (dir) => { opened.push(dir); } });

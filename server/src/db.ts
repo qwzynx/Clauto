@@ -171,6 +171,7 @@ export const DEFAULT_PROJECT: ProjectConfig = {
   kanbanPath: '',
   testCommand: '',
   runCommands: [],
+  runMode: 'auto',
   runUrl: '',
   dial: 0.5,
   allowedTools: [],

@@ -1188,6 +1188,7 @@ function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {
   if (effort && !EFFORTS.includes(effort as Effort)) throw new BadRequest(`effort must be one of ${EFFORTS.join(', ')}`);
   if (raw.allowedTools !== undefined && raw.allowedTools !== null && !Array.isArray(raw.allowedTools)) throw new BadRequest('allowedTools must be a list');
   if (raw.runCommands !== null && !Array.isArray(raw.runCommands)) throw new BadRequest('runCommands must be a list');
+  if (!['auto', 'web', 'desktop'].includes(String(raw.runMode))) throw new BadRequest('Choose Auto, Web or Desktop for the run mode');
   const cfg: ProjectConfig = {
     provider: provider as ProviderMode,
     leadProvider: leadProvider as Provider,
@@ -1197,6 +1198,7 @@ function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {
     testCommand: textField(raw.testCommand, 'testCommand'),
     runCommands: ((raw.runCommands as unknown[] | null) ?? []).map((t) => textField(t, 'runCommands')).filter(Boolean),
     runUrl: textField(raw.runUrl, 'runUrl'),
+    runMode: raw.runMode as ProjectConfig['runMode'],
     dial: Number.isFinite(Number(raw.dial)) && raw.dial !== null && raw.dial !== '' ? clamp(Number(raw.dial), 0, 1) : DEFAULT_PROJECT.dial,
     allowedTools: ((raw.allowedTools as unknown[] | null | undefined) ?? []).map((t) => (typeof t === 'string' ? t.trim() : '')).filter(Boolean),
     autoPermissions: boolField(raw.autoPermissions, true),

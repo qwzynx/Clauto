@@ -37,6 +37,7 @@
     kanbanPath: '',
     testCommand: '',
     runCommands: [],
+    runMode: 'auto',
     runUrl: '',
     dial: 0.5,
     allowedTools: [],
@@ -456,6 +457,9 @@
           Press <em>Run</em> on the project to start the app from any of its branches, or <em>Try it</em> on a card in Testing, here or in Review &amp; push, to start that version. The branch is checked out on its own, outside your project folder, so autopilot and your own changes are left alone. Only one runs at a time.
         </p>
         <div class="fields">
+          <Field label="App type" for="f-run-mode" layout="row" hint="Auto detects Tauri and Electron. Desktop apps open on the computer running Clauto, including when you start them from a phone.">
+            <Select id="f-run-mode" label="App type" bind:value={form.runMode} options={[{ value: 'auto', label: 'Auto' }, { value: 'web', label: 'Web' }, { value: 'desktop', label: 'Desktop' }]} />
+          </Field>
           <Field label="Run commands" for="f-run-0" layout="row" hint="Start the app. Several run side by side, such as a backend and a frontend. Dependencies aren't shared with your project folder, so install them here too.">
             <div class="cmds">
               {#each runRows as cmd, i (i)}
@@ -483,7 +487,7 @@
             label="App address"
             for="f-run-url"
             layout="row"
-            hint={runRows.length > 1 ? 'Opened once it answers. With several commands, set it so the right one opens; empty opens the first address any of them prints.' : 'Opened once it answers. Leave empty to open the first address the run command prints.'}
+            hint={form.runMode === 'desktop' ? 'Not used for desktop apps.' : 'An address selects Web in Auto mode. Leave empty to detect the app type and use the first web address printed.'}
           >
             <input id="f-run-url" class="input input-mono" type="url" bind:value={form.runUrl} placeholder="http://localhost:5173" spellcheck="false" autocapitalize="off" autocomplete="off" />
           </Field>

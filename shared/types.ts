@@ -79,6 +79,8 @@ export interface ProjectConfig {
    * checkout are left alone.
    */
   runCommands: string[];
+  /** Auto detects Tauri/Electron projects; desktop apps open on the server's computer. */
+  runMode: 'auto' | 'web' | 'desktop';
   /** Where the app opens once it runs. Empty: the first web address the run commands print. */
   runUrl: string;
   /** Dial position (0..1) used for autopilot runs. */
@@ -446,6 +448,7 @@ export interface WidgetStatus {
 
 /** A branch (a card's, or any other) checked out on its own and started with the project's run commands, so you can try it. */
 export interface Preview {
+  mode?: 'web' | 'desktop';
   projectId: number;
   branch: string;
   title: string;

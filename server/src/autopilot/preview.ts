@@ -1,10 +1,10 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { Preview, Project, RunBranches } from '../../../shared/types.ts';
 import type { Db } from '../db.ts';
 import type { Hub } from '../hub.ts';
-import { isWin } from '../platform.ts';
+import { isWin, npmEnv } from '../platform.ts';
 import { canonical } from '../paths.ts';
 import * as g from './git.ts';
 
@@ -149,14 +149,18 @@ export class Previewer {
     }
     if (!this.current(pid, gen)) return;
 
+    l.preview.mode = runMode(p, l.preview.dir);
+    this.changed(l);
+
     if (!this.hooked) {
       // The app goes when Clauto does, instead of holding its port with nobody to stop it.
       this.hooked = true;
       process.once('exit', () => this.stopAll());
     }
     // Clauto's own settings (data folder, port) are for this server, not the app being run.
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('CLAUTO_')));
-    const wanted = p.runUrl.trim();
+    const env = npmEnv(Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith('CLAUTO_') && k.toUpperCase() !== 'ELECTRON_RUN_AS_NODE')));
+    const desktop = l.preview.mode === 'desktop';
+    const wanted = desktop ? '' : p.runUrl.trim();
     const several = l.procs.length > 1;
     const mine = () => this.current(pid, gen) && this.live.get(pid) === l;
     let pending = '';
@@ -166,7 +170,8 @@ export class Previewer {
         cwd: l.preview.dir,
         env: { ...env, CLAUTO_PREVIEW: '1', FORCE_COLOR: '0' },
         stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true,
+        // SW_HIDE can be inherited by a native app launched through the shell.
+        windowsHide: !desktop,
         // Its own process group, so stopping it also stops what the shell started.
         detached: !isWin,
       });
@@ -174,7 +179,7 @@ export class Previewer {
       const read = (d: Buffer) => {
         const text = stripAnsi(d.toString());
         pr.out = (pr.out + text).slice(-TAIL);
-        if (wanted || l.preview.url) return;
+        if (desktop || wanted || l.preview.url) return;
         pending = (pending + text).slice(-2000);
         const url = findUrl(pending);
         if (url) {
@@ -215,6 +220,21 @@ export class Previewer {
       }
     }
   }
+}
+
+/** Inspect the selected checkout, so branch-specific desktop scaffolding is respected. */
+export function runMode(p: Pick<Project, 'runMode' | 'runUrl'>, dir: string): 'web' | 'desktop' {
+  if (p.runMode === 'desktop' || p.runMode === 'web') return p.runMode;
+  // An explicit browser address keeps existing web previews working in mixed projects.
+  if (p.runUrl.trim()) return 'web';
+  if (['tauri.conf.json', 'tauri.conf.json5', 'Tauri.toml'].some((name) => existsSync(join(dir, 'src-tauri', name)))) return 'desktop';
+  try {
+    const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+    if (pkg.dependencies?.electron || pkg.devDependencies?.electron || pkg.dependencies?.['@tauri-apps/cli'] || pkg.devDependencies?.['@tauri-apps/cli']) return 'desktop';
+  } catch {
+    // Non-JavaScript projects can choose Desktop explicitly.
+  }
+  return 'web';
 }
 
 /** The ref to check out for `branch`: the local branch, or else its copy on a remote (origin first). Null when there is neither. */

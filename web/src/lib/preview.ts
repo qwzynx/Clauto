@@ -31,7 +31,7 @@ export function openPreview(p: Preview) {
 export async function tryCard(project: Project, ref: { branch?: string; cardId?: string }, title: string) {
   waiting.get(project.id)?.close();
   waiting.delete(project.id);
-  const tab = window.open('', '_blank');
+  const tab = project.runMode === 'desktop' ? null : window.open('', '_blank');
   const cmds = project.runCommands;
   if (tab) say(tab, `Starting ${title}…`, `Checking the branch out and running ${cmds.length > 1 ? `its ${cmds.length} run commands` : cmds[0]}.`);
   try {
@@ -58,7 +58,7 @@ export async function stopPreview(projectId: number) {
 previewWatchers.add((projectId, p) => {
   const tab = waiting.get(projectId);
   if (!tab) return;
-  if (tab.closed || !p || p.state === 'error' || p.state === 'exited') {
+  if (tab.closed || !p || p.mode === 'desktop' || p.state === 'error' || p.state === 'exited') {
     if (!tab.closed) tab.close();
     waiting.delete(projectId);
   } else if (p.url) {
