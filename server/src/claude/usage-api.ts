@@ -2,11 +2,17 @@ import { readFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import spawn from 'cross-spawn';
+import { killTree } from '../platform.ts';
+import { claudeBin } from './claude.ts';
 import type { RateInfo } from './types.ts';
 
 /** What Claude Code's own /usage screen reads. Costs no usage, unlike a prompt. */
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
 const TIMEOUT_MS = 10_000;
+/** How long `claude auth status` may take to renew the login, and how soon after one it is tried again. */
+const RENEW_TIMEOUT_MS = 30_000;
+const RENEW_GAP_MS = 5 * 60_000;
 
 interface OAuth {
   accessToken?: string;
@@ -19,8 +25,8 @@ function keychain(): Promise<string | null> {
   );
 }
 
-/** The token Claude Code logged in with. Null when there is none or it has expired (the CLI renews it on its next run). */
-async function oauthToken(): Promise<string | null> {
+/** The login Claude Code saved, or null when there is none. */
+async function readLogin(): Promise<OAuth | null> {
   const custom = process.env.CLAUDE_CONFIG_DIR;
   let raw: string | null = null;
   try {
@@ -30,12 +36,49 @@ async function oauthToken(): Promise<string | null> {
   if (!raw) return null;
   try {
     const o: OAuth | undefined = JSON.parse(raw).claudeAiOauth;
-    if (!o?.accessToken) return null;
-    if (o.expiresAt && o.expiresAt < Date.now() + 60_000) return null;
-    return o.accessToken;
+    return o?.accessToken ? o : null;
   } catch {
     return null;
   }
+}
+
+const expired = (o: OAuth) => !!o.expiresAt && o.expiresAt < Date.now() + 60_000;
+
+/**
+ * Claude Code's access token lasts some hours and the CLI renews it only when it runs, so with no Claude Code
+ * session in a while the usage report can't be read. `claude auth status` renews it, for free (no prompt).
+ * Not more than once every few minutes, for a login that can't be renewed (signed out, offline).
+ */
+let renewing: Promise<void> | null = null;
+let renewedAt = 0;
+function renewLogin(): Promise<void> {
+  if (renewing) return renewing;
+  if (Date.now() - renewedAt < RENEW_GAP_MS) return Promise.resolve();
+  renewedAt = Date.now();
+  renewing = new Promise<void>((done) => {
+    // cross-spawn: `claude` is a .cmd shim on Windows.
+    const child = spawn(claudeBin(), ['auth', 'status', '--json'], { stdio: 'ignore', windowsHide: true, env: { ...process.env, CLAUTO: '1' } });
+    const timer = setTimeout(() => killTree(child), RENEW_TIMEOUT_MS);
+    const end = () => {
+      clearTimeout(timer);
+      done();
+    };
+    child.on('error', end);
+    child.on('close', end);
+  }).finally(() => (renewing = null));
+  return renewing;
+}
+
+/** A login that works: renewed first when it has expired (or Claude turned it away), or null when it can't be. */
+async function login(renew: boolean): Promise<string | null> {
+  let o = await readLogin();
+  if (o && (renew || expired(o))) {
+    const before = o.accessToken;
+    await renewLogin();
+    o = await readLogin();
+    if (renew && o?.accessToken === before) return null;
+  }
+  return o && !expired(o) ? o.accessToken! : null;
 }
 
 export function parseUsage(d: Record<string, any>): RateInfo | null {
@@ -55,18 +98,21 @@ export function parseUsage(d: Record<string, any>): RateInfo | null {
   };
 }
 
-/** Current plan usage straight from Claude, or null when it can't be read (no login, expired token, offline). */
+/** Current plan usage straight from Claude, or null when it can't be read (no login, one that can't be renewed, offline). */
 export async function fetchClaudeUsage(): Promise<RateInfo | null> {
-  const token = await oauthToken();
-  if (!token) return null;
   try {
-    const r = await fetch(USAGE_URL, {
-      headers: { Authorization: `Bearer ${token}`, 'anthropic-beta': 'oauth-2025-04-20', 'User-Agent': 'clauto' },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    if (!r.ok) return null;
-    return parseUsage((await r.json()) as Record<string, any>);
-  } catch {
-    return null;
-  }
+    for (const renew of [false, true]) {
+      const token = await login(renew);
+      if (!token) return null;
+      const r = await fetch(USAGE_URL, {
+        headers: { Authorization: `Bearer ${token}`, 'anthropic-beta': 'oauth-2025-04-20', 'User-Agent': 'clauto' },
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      // Turned away although it hasn't expired yet (signed in again elsewhere): renew it once and ask again.
+      if (r.status === 401 && !renew) continue;
+      if (!r.ok) return null;
+      return parseUsage((await r.json()) as Record<string, any>);
+    }
+  } catch {}
+  return null;
 }

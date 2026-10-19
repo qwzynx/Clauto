@@ -1,8 +1,8 @@
 // Clauto's desktop widget: a frameless, see-through window down one side of the screen, always on top.
 // It shows the web UI's #/widget page from the Clauto server on this computer, which starts and stops
 // this app (server/src/widget.ts) and passes it --clauto-url, --clauto-parent and --clauto-data.
-import { app, BrowserWindow, ipcMain, screen, session, shell } from 'electron';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { app, BrowserWindow, ipcMain, powerMonitor, screen, session, shell } from 'electron';
+import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -25,6 +25,14 @@ const STRIP = 340;
 const LEVEL = 'screen-saver';
 const KEEP_ON_TOP_MS = 2000;
 const linux = process.platform === 'linux';
+/** How often the mouse's place is checked against the widget, to bring the mouse back to a widget that lost it (see rearm). */
+const CURSOR_MS = 250;
+const REARM_GAP_MS = 2000;
+/** The page says it is alive every second; checked every WATCH_MS, a page quiet for STUCK_MS is reloaded if stuck. */
+const WATCH_MS = 10_000;
+const STUCK_MS = 30_000;
+/** What the page reported going wrong, kept next to its saved place to find out later why it stopped. */
+const LOG_MAX = 256 * 1024;
 
 app.setName('Clauto widget');
 // Its own profile and saved place next to Clauto's data, so a development copy never meets the installed one.
@@ -92,11 +100,88 @@ const sameOrigin = (to) => {
   }
 };
 
+/** Whether the mouse goes through to what is under the window right now. */
+let ignoring = true;
 /** Whether the mouse reaches the page here or goes through to what is under it. */
 function interactive(on) {
   if (!win) return;
+  ignoring = !on;
   // Linux can't forward the mouse while ignoring it; there the page sets the window's shape instead.
   if (!linux) win.setIgnoreMouseEvents(!on, { forward: true });
+}
+
+/**
+ * While the mouse goes through, the page still sees it move only because Electron watches the mouse with a
+ * system hook (on Windows), and Windows drops such a hook without a word when this app is slow to answer it
+ * once (a busy moment, the computer waking up). The page would never see the mouse again: no hover, no click,
+ * no drag, stuck showing whatever it showed. So when the mouse comes over the widget while it still goes
+ * through, the hook is set again: turning the passing-through off and on puts in a new one.
+ */
+let region = null;
+let over = false;
+let rearmedAt = 0;
+function rearm() {
+  if (!win || win.isDestroyed() || linux || loose) return;
+  const b = win.getBounds();
+  const p = screen.getCursorScreenPoint();
+  const x = p.x - b.x;
+  const y = p.y - b.y;
+  const now = region ? x >= region.x && y >= region.y && x < region.x + region.width && y < region.y + region.height : false;
+  const entered = now && !over;
+  over = now;
+  if (!now || !ignoring) return;
+  if (!entered && Date.now() - rearmedAt < REARM_GAP_MS) return;
+  rearmedAt = Date.now();
+  win.setIgnoreMouseEvents(false);
+  win.setIgnoreMouseEvents(true, { forward: true });
+}
+
+function log(line) {
+  try {
+    const file = join(app.getPath('userData'), 'widget.log');
+    let size = 0;
+    try {
+      size = statSync(file).size;
+    } catch {}
+    if (size > LOG_MAX) writeFileSync(file, '');
+    appendFileSync(file, `${new Date().toISOString()} ${line}\n`);
+  } catch {
+    // nowhere to keep it
+  }
+}
+
+/**
+ * A page that hangs, or whose script broke and stopped drawing, shows the same numbers forever and answers no
+ * click. It says it is alive every second while it draws (widget:alive); once it has, a long silence reloads it.
+ * A hidden page stops its clock on purpose and is left alone.
+ */
+let aliveAt = 0;
+let watching = false;
+let checking = false;
+function reload(why) {
+  if (!win || win.isDestroyed()) return;
+  log(`reloading: ${why}`);
+  watching = false;
+  // Not loadURL: the same address with its #/widget is only a jump within the page, and nothing would reload.
+  win.webContents.reload();
+}
+async function watch() {
+  if (!win || win.isDestroyed() || !watching || checking || Date.now() - aliveAt < STUCK_MS) return;
+  checking = true;
+  try {
+    const wc = win.webContents;
+    const hidden = await Promise.race([wc.executeJavaScript('document.hidden', true), new Promise((r) => setTimeout(() => r('hung'), 5000))]);
+    if (hidden === true) return;
+    if (hidden === 'hung') {
+      log('the page stopped answering');
+      // Gone, it is loaded again (render-process-gone).
+      wc.forcefullyCrashRenderer();
+    } else reload('the page stopped drawing');
+  } catch (e) {
+    reload(`the page couldn't be checked: ${e?.message ?? e}`);
+  } finally {
+    checking = false;
+  }
 }
 
 function create() {
@@ -150,9 +235,24 @@ function create() {
   wc.on('did-fail-load', (_e, code, _desc, _url, mainFrame) => {
     if (mainFrame && code !== -3) setTimeout(() => win?.loadURL(url), 3000);
   });
-  wc.on('render-process-gone', () => setTimeout(() => win?.loadURL(url), 1000));
-  // A page that reloads starts with the mouse going through again.
-  wc.on('did-start-loading', () => interactive(false));
+  wc.on('render-process-gone', (_e, d) => {
+    log(`the page's process ended: ${d?.reason ?? 'unknown'}`);
+    watching = false;
+    setTimeout(() => win?.loadURL(url), 1000);
+  });
+  wc.on('unresponsive', () => {
+    log('the page is not responding');
+    wc.forcefullyCrashRenderer();
+  });
+  wc.on('console-message', (e) => {
+    if (e.level === 'error') log(`page error: ${e.message}${e.sourceId ? ` (${e.sourceId}:${e.lineNumber})` : ''}`);
+  });
+  // A page that reloads starts with the mouse going through again, and is watched once it says it is alive.
+  wc.on('did-start-loading', () => {
+    interactive(false);
+    watching = false;
+    region = null;
+  });
   win.on('closed', () => (win = null));
   void win.loadURL(url);
 }
@@ -165,9 +265,18 @@ const handle = (channel, fn) =>
   });
 handle('widget:layout', layout);
 handle('widget:interactive', (on) => interactive(on === true));
-// Linux: the part of the strip the mouse reaches, in window coordinates.
+handle('widget:alive', () => {
+  aliveAt = Date.now();
+  watching = true;
+});
+// The part of the strip the mouse reaches, in window coordinates: on Linux the window's shape, elsewhere where
+// the mouse is watched for (rearm).
 handle('widget:region', (r) => {
-  if (!linux || !r || ![r.x, r.y, r.width, r.height].every(Number.isFinite)) return;
+  if (!r || ![r.x, r.y, r.width, r.height].every(Number.isFinite)) return;
+  if (!linux) {
+    region = { x: r.x, y: r.y, width: r.width, height: r.height };
+    return;
+  }
   const b = win.getBounds();
   const x = clamp(Math.floor(r.x), 0, b.width);
   const y = clamp(Math.floor(r.y), 0, b.height);
@@ -214,6 +323,14 @@ app.whenReady().then(async () => {
   create();
   for (const ev of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(ev, apply);
   setInterval(onTop, KEEP_ON_TOP_MS);
+  setInterval(rearm, CURSOR_MS);
+  setInterval(() => void watch(), WATCH_MS);
+  // The graphics process restarting, or the computer waking, can leave a see-through window showing an old
+  // picture: draw the page afresh.
+  app.on('child-process-gone', (_e, d) => {
+    if (d.type === 'GPU') reload(`the graphics process ended: ${d.reason}`);
+  });
+  powerMonitor.on('resume', () => reload('the computer woke up'));
 });
 app.on('window-all-closed', () => app.quit());
 

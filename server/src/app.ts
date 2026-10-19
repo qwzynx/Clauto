@@ -977,11 +977,11 @@ export function createApp(
   // Clauto as its own app window on this computer, the way `clauto open` and the launcher open it (the desktop
   // widget's "Open Clauto"). Only for a page on this computer: it opens a window here, not where the request came from.
   const openWindow = opts.openWindow ?? openAppWindow;
-  app.post('/api/open-window', (c) => {
+  app.post('/api/open-window', async (c) => {
     if (!isLoopback(clientAddr(c))) return c.json({ error: 'Clauto opens its window only for this computer' }, 403);
     // The address the page itself is on (in development, the Vite server), so the window shows the same UI.
     const host = c.req.header('host') ?? `localhost:${opts.port ?? 4711}`;
-    openWindow(`http://${host}`);
+    await openWindow(`http://${host}`);
     return c.json({ ok: true });
   });
 

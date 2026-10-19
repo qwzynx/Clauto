@@ -188,7 +188,7 @@ export async function supervise(port: number): Promise<void> {
 /** Start if needed, then open the dashboard as an app window (Chrome, Edge, Brave, Chromium) or in the default browser. */
 export async function open(port: number): Promise<void> {
   await start(port);
-  openAppWindow(`http://localhost:${port}`);
+  await openAppWindow(`http://localhost:${port}`);
 }
 
 // --- install / uninstall ---------------------------------------------------

@@ -9,7 +9,9 @@ contextBridge.exposeInMainWorld('clautoWidget', {
   onLayout: (fn) => ipcRenderer.on('widget:layout', (_e, layout) => fn(layout)),
   /** Whether the mouse reaches the page (over the widget) or goes through to what is under it. */
   setInteractive: (on) => ipcRenderer.invoke('widget:interactive', on === true),
-  /** Linux only: the rectangle the mouse reaches, as the window can't pass the rest through by itself. */
+  /** Said every second while the page draws; a page that goes quiet is reloaded. */
+  alive: () => ipcRenderer.invoke('widget:alive'),
+  /** The rectangle the mouse reaches: on Linux the window takes its shape, as it can't pass the rest through by itself. */
   setRegion: (r) => ipcRenderer.invoke('widget:region', r && { x: Number(r.x), y: Number(r.y), width: Number(r.width), height: Number(r.height) }),
   /** Slid along the edge: remember how far down (0..1). */
   place: (ratio) => ipcRenderer.invoke('widget:place', Number(ratio)),

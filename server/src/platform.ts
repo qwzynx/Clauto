@@ -1,5 +1,5 @@
 // Small OS helpers so the rest of the server doesn't branch on process.platform everywhere.
-import { spawn, spawnSync, execFileSync, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, spawnSync, execFileSync, type ChildProcess } from 'node:child_process';
 import { constants, homedir } from 'node:os';
 import { existsSync, statSync } from 'node:fs';
 import { delimiter, dirname, extname, join } from 'node:path';
@@ -185,8 +185,72 @@ export function browserCommand(url: string): [string, string[]] {
   return chrome ? [chrome, [`--app=${url}`, '--class=clauto']] : ['xdg-open', [url]];
 }
 
-/** Open Clauto at `url` as its own app window (see browserCommand), left running on its own. */
-export function openAppWindow(url: string) {
+/**
+ * Clauto's app window, found among the browsers' windows by its title ("Runs · Clauto", or "Clauto"): a browser
+ * tab's window title ends in the browser's name instead. Restored if minimized and brought to the front, ahead of
+ * the app it is behind (Windows lets only the app in front give the front away, so this joins that app's input).
+ */
+const FOCUS_PS = `Add-Type -TypeDefinition @'
+using System; using System.Text; using System.Diagnostics; using System.Runtime.InteropServices;
+public static class ClautoWindow {
+  delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool on);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  public static bool Focus() {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      if (!IsWindowVisible(h)) return true;
+      var t = new StringBuilder(512);
+      GetWindowText(h, t, 512);
+      string title = t.ToString();
+      if (title != "Clauto" && !title.EndsWith(" · Clauto")) return true;
+      uint pid;
+      GetWindowThreadProcessId(h, out pid);
+      string name = "";
+      try { name = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); } catch {}
+      if (name != "chrome" && name != "msedge" && name != "brave") return true;
+      found = h;
+      return false;
+    }, IntPtr.Zero);
+    if (found == IntPtr.Zero) return false;
+    uint other;
+    uint front = GetWindowThreadProcessId(GetForegroundWindow(), out other);
+    uint me = GetCurrentThreadId();
+    bool joined = front != 0 && front != me && AttachThreadInput(me, front, true);
+    // Only to restore it: started hidden (windowsHide), this process's first SW_SHOW would hide the window instead.
+    if (IsIconic(found)) ShowWindow(found, 9);
+    BringWindowToTop(found);
+    SetForegroundWindow(found);
+    if (joined) AttachThreadInput(me, front, false);
+    return true;
+  }
+}
+'@
+if ([ClautoWindow]::Focus()) { 'found' }`;
+
+/** Bring Clauto's app window to the front when one is open. Resolves to whether there was one (only looked for on Windows). */
+export function focusAppWindow(): Promise<boolean> {
+  if (!isWin) return Promise.resolve(false);
+  const encoded = Buffer.from(FOCUS_PS, 'utf16le').toString('base64');
+  return new Promise((res) =>
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true, timeout: 15_000 }, (err, out) =>
+      res(!err && String(out).trim() === 'found'),
+    ),
+  );
+}
+
+/** Open Clauto at `url` as its own app window (see browserCommand), left running on its own; one already open is brought to the front instead. */
+export async function openAppWindow(url: string) {
+  if (await focusAppWindow()) return;
   const [cmd, args] = browserCommand(url);
   spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true })
     .on('error', (e) => console.error('[open]', e))

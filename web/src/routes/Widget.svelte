@@ -11,6 +11,8 @@
     layout(): Promise<Layout>;
     onLayout(fn: (l: Layout) => void): void;
     setInteractive(on: boolean): Promise<void>;
+    /** Missing in a widget window started before it was added. */
+    alive?(): Promise<void>;
     setRegion(r: { x: number; y: number; width: number; height: number }): Promise<void>;
     place(ratio: number): Promise<void>;
     moveTo(x: number, y: number): Promise<void>;
@@ -255,15 +257,22 @@
     }
   }
 
-  // Linux can't pass the mouse through a window by itself: the window takes the shape of the widget instead.
+  // Where the widget is in the window. Linux can't pass the mouse through a window by itself: the window takes
+  // its shape instead. Elsewhere the window watches for the mouse coming over it (desktop/main.js).
   $effect(() => {
-    if (platform !== 'linux' || !bridge) return;
+    if (!placed || !bridge) return;
     const ps = [shape.start, ...shape.segs.flat()];
     const xs = ps.map((p) => (edge === 'right' ? p[0] : W - p[0]));
     const ys = ps.map((p) => p[1]);
     const x = Math.min(...xs) - 8;
     const y = Math.min(...ys) - 8;
     void bridge.setRegion({ x, y, width: Math.max(...xs) + 8 - x, height: Math.max(...ys) + 8 - y });
+  });
+
+  // Every second while the page draws: a window whose page has stopped (hung, or broken by an error) reloads it.
+  $effect(() => {
+    void app.now;
+    void bridge?.alive?.();
   });
 
   // ---- dragging: along the edge it slides; away from it, it comes loose and joins the side it is let go nearer ----

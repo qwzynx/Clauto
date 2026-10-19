@@ -237,15 +237,34 @@ function seedEvents() {
 let source: EventSource | null = null;
 let retry: ReturnType<typeof setTimeout> | null = null;
 
+/**
+ * The server pings every 25s. A stream silent for much longer is dead without having said so (the computer
+ * slept, the network changed): the page would keep showing what it last heard. Open it again.
+ */
+const QUIET_MS = 70_000;
+let quiet: ReturnType<typeof setTimeout> | null = null;
+function heard() {
+  if (quiet) clearTimeout(quiet);
+  quiet = setTimeout(() => {
+    quiet = null;
+    app.connected = false;
+    connect();
+  }, QUIET_MS);
+}
+
 export function connect() {
   source?.close();
   if (!app.connected) linkDown();
   source = new EventSource('/api/events');
+  heard();
   source.onopen = () => {
     app.connected = true;
     linkUp();
+    heard();
   };
+  source.addEventListener('ping', heard);
   source.onmessage = (msg) => {
+    heard();
     app.lastMessageAt = Date.now();
     if (app.link !== 'live') linkUp();
     let e: PushEvent;
@@ -285,6 +304,8 @@ export function connect() {
     }
   };
   source.onerror = () => {
+    if (quiet) clearTimeout(quiet);
+    quiet = null;
     app.connected = false;
     linkDown();
     source?.close();
