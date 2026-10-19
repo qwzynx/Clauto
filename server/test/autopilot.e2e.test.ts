@@ -33,8 +33,14 @@ const live: { inst: { autopilot: { pause(): void }; close(): void } }[] = [];
 afterEach(() => {
   delete process.env.FAKE_NO_RESOLVE;
   // Always stop timers and watchers, even when a test failed half way.
+  // A pause that throws (a test that stubbed the task store) must not keep the board watcher open,
+  // or the test process never exits.
   for (const f of live.splice(0)) {
-    f.inst.autopilot.pause();
+    try {
+      f.inst.autopilot.pause();
+    } catch (e) {
+      console.error('[afterEach] pause failed', e);
+    }
     f.inst.close();
   }
 });
@@ -1861,9 +1867,10 @@ test("a pass that fails unexpectedly is logged and tried again, instead of leavi
   const list = toasts(f);
   f.inst.boot();
   const tasks = f.inst.autopilot.tasks;
-  const real = tasks.pending.bind(tasks);
+  // Every pass starts by reading the unfinished tasks.
+  const real = tasks.waiting.bind(tasks);
   let failures = 1;
-  tasks.pending = () => {
+  tasks.waiting = () => {
     if (failures-- > 0) throw new Error('database is locked');
     return real();
   };
