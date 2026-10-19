@@ -12,7 +12,7 @@ import { Auth, COOKIE, HostAllowlist, csrfProblem, forwardedClient, isLoopback, 
 import { pickPath } from './pick.ts';
 import { openTerminal } from './terminal.ts';
 import { PathGuard, resolveBoardFile, isDir } from './paths.ts';
-import { BoardStore } from './kanban/board.ts';
+import { BoardStore, hash } from './kanban/board.ts';
 import { BoardWatcher } from './kanban/watcher.ts';
 import { UsageTracker } from './usage/limits.ts';
 import { LocalSpend } from './usage/spend.ts';
@@ -785,17 +785,65 @@ export function createApp(
     if (!file || !existsSync(file)) return c.json({ error: 'board file not found' }, 404);
     return c.json(store.view(file));
   });
-  app.post('/api/projects/:id/board/init', (c) => {
+  // `format: 'list'` starts a missing board as a plain Markdown list instead of an Obsidian Kanban board.
+  app.post('/api/projects/:id/board/init', async (c) => {
     const p = db.getProject(Number(c.req.param('id')));
     if (!p) return c.json({ error: 'not found' }, 404);
+    const { format } = await c.req.json<{ format?: string }>().catch(() => ({ format: undefined }));
     let file = resolveBoardFile(p.kanbanPath, guard);
     if (!file && isDir(p.kanbanPath)) file = join(p.kanbanPath, `${safeFileName(p.name)}.md`);
     if (!file) return c.json({ error: 'kanban path must be a .md file or a folder' }, 400);
     if (existsSync(file)) store.addMissingLanes(file);
-    else store.create(file);
+    else store.create(file, format === 'list' ? 'list' : 'kanban');
     watcher.acknowledge(p.id, file);
     refreshProjects();
     return c.json(store.view(file));
+  });
+  // The board file as text, to edit in the app. `version` is what a save must name, so it can't overwrite a change made since.
+  app.get('/api/projects/:id/board/file', (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    const file = resolveBoardFile(p.kanbanPath, guard);
+    if (!file || !existsSync(file)) return c.json({ error: 'board file not found' }, 404);
+    const text = readFileSync(file, 'utf8');
+    return c.json({ path: file, text, version: hash(text) });
+  });
+  app.put('/api/projects/:id/board/file', async (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    const { text, version } = await c.req.json<{ text: unknown; version?: unknown }>();
+    if (typeof text !== 'string') return c.json({ error: 'text must be a string' }, 400);
+    if (text.length > MAX_BOARD_CHARS) return c.json({ error: 'The file is too big for a board (2 MB at most).' }, 413);
+    const file = resolveBoardFile(p.kanbanPath, guard);
+    if (!file || !existsSync(file)) return c.json({ error: 'board file not found' }, 404);
+    if (hash(readFileSync(file, 'utf8')) !== version) {
+      return c.json({ error: 'The board changed since you opened it (autopilot or another editor). Reload it to see the change, then edit again.' }, 409);
+    }
+    store.replace(file, text);
+    pushState();
+    return c.json({ path: file, text, version: hash(text) });
+  });
+  // A Markdown file dropped on the project: saved in the board's folder (or the project folder) and made the project's board.
+  // An existing file of that name is only replaced with `replace: true`; the previous board file is left as it is.
+  app.post('/api/projects/:id/board/import', async (c) => {
+    const id = Number(c.req.param('id'));
+    const p = db.getProject(id);
+    if (!p) return c.json({ error: 'not found' }, 404);
+    const { name, text, replace } = await c.req.json<{ name: unknown; text: unknown; replace?: boolean }>();
+    if (typeof name !== 'string' || typeof text !== 'string') return c.json({ error: 'name and text are required' }, 400);
+    if (!/\.(md|markdown)$/i.test(name)) return c.json({ error: 'Only Markdown (.md) files can be a board.' }, 400);
+    if (text.length > MAX_BOARD_CHARS) return c.json({ error: 'The file is too big for a board (2 MB at most).' }, 413);
+    const folder = isDir(p.kanbanPath) ? p.kanbanPath : p.dir;
+    if (!folder || !isDir(folder)) return c.json({ error: 'The project folder does not exist, so the file has nowhere to go.' }, 400);
+    const file = join(folder, `${safeFileName(parse(name.split(/[\\/]/).pop() ?? name).name)}.md`);
+    guard.assert(file);
+    if (existsSync(file) && !replace && readFileSync(file, 'utf8') !== text) return c.json({ error: `${file} already exists.`, path: file }, 409);
+    store.replace(file, text);
+    db.updateProject(id, normalizeProject({ ...p, kanbanPath: file }));
+    guard.update(db.listProjects(), [dataDir()]);
+    connectBoard(db.getProject(id)!);
+    refreshProjects();
+    return c.json(db.getProject(id));
   });
   // review and push: works like a pull request for the project's finished task branches
   app.get('/api/projects/:id/report', (c) => {
@@ -1102,7 +1150,8 @@ export function createApp(
       problems.push((e as Error).message);
     }
     let missing: string[] = [];
-    if (!board || !existsSync(board)) problems.push('No kanban board found at the kanban path.');
+    if (board && !existsSync(board)) board = null;
+    if (!board) problems.push('No kanban board found at the kanban path.');
     else missing = store.view(board).missingLanes;
     if (missing.length) problems.push(`Board is missing lanes: ${missing.join(', ')}`);
     return { ok: problems.length === 0, problems, board, missingLanes: missing };
@@ -1366,6 +1415,9 @@ function publicPort(c: Context): number {
   const proto = c.req.header('x-forwarded-proto')?.split(',')[0].trim() ?? new URL(c.req.url).protocol.replace(':', '');
   return proto === 'https' ? 443 : 80;
 }
+
+/** The longest board the editor or a dropped file may write. */
+const MAX_BOARD_CHARS = 2_000_000;
 
 /** A project name as a file name: nothing a file system or a path would take for something else. */
 function safeFileName(name: string): string {

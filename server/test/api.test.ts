@@ -672,6 +672,61 @@ test('a new board is named after the project, without anything a file name canno
   }
 });
 
+test('a new board can start as a plain task list, without the Kanban front matter or settings', async () => {
+  const inst = fixture();
+  const p = await addProject(inst);
+  const res = await call(inst, `/api/projects/${p.id}/board/init`, { method: 'POST', json: { format: 'list' } });
+  assert.equal(res.status, 200);
+  assert.equal(((await res.json()) as { format: string }).format, 'list');
+  const text = readFileSync(p.kanbanPath, 'utf8');
+  assert.doesNotMatch(text, /kanban-plugin|kanban:settings/);
+  assert.match(text, /^## To do$/m);
+  assert.equal(text, readFileSync(join(import.meta.dirname, '../../templates/Project Tasks.md'), 'utf8').replace(/\r\n/g, '\n'));
+});
+
+test('the board file is edited as text, and a save never overwrites a change made since it was read', async () => {
+  const inst = fixture();
+  const p = await addProject(inst);
+  await call(inst, `/api/projects/${p.id}/board/init`, { method: 'POST', json: { format: 'list' } });
+  const file = (await (await call(inst, `/api/projects/${p.id}/board/file`)).json()) as { path: string; text: string; version: string };
+  assert.equal(file.path, p.kanbanPath);
+
+  const edited = `${file.text}- Rate limit the API\n`;
+  const saved = await call(inst, `/api/projects/${p.id}/board/file`, { method: 'PUT', json: { text: edited, version: file.version } });
+  assert.equal(saved.status, 200);
+  assert.equal(readFileSync(p.kanbanPath, 'utf8'), edited);
+  const board = (await (await call(inst, `/api/projects/${p.id}/board`)).json()) as { lanes: { name: string; cards: { title: string }[] }[] };
+  assert.deepEqual(board.lanes.find((l) => l.name === 'This week')!.cards.map((c) => c.title), ['Rate limit the API']);
+
+  // Read before that save: refused, and the file keeps the newer text.
+  const stale = await call(inst, `/api/projects/${p.id}/board/file`, { method: 'PUT', json: { text: 'old', version: file.version } });
+  assert.equal(stale.status, 409);
+  assert.equal(readFileSync(p.kanbanPath, 'utf8'), edited);
+  assert.equal((await call(inst, `/api/projects/${p.id}/board/file`, { method: 'PUT', json: { text: 5, version: file.version } })).status, 400);
+});
+
+test('a dropped Markdown file is saved in the project folder and becomes the board', async () => {
+  const inst = fixture();
+  const p = await addProject(inst);
+  writeFileSync(p.kanbanPath, '## Old\n\n- keep me\n');
+  const text = '## Auth\n\n- Rate limit the API\n';
+
+  assert.equal((await call(inst, `/api/projects/${p.id}/board/import`, { json: { name: 'notes.txt', text } })).status, 400);
+  const res = await call(inst, `/api/projects/${p.id}/board/import`, { json: { name: '../../evil/TODO.md', text } });
+  assert.equal(res.status, 200);
+  const moved = (await res.json()) as { kanbanPath: string };
+  assert.equal(moved.kanbanPath, join(p.dir, 'TODO.md'));
+  assert.equal(readFileSync(join(p.dir, 'TODO.md'), 'utf8'), text);
+  assert.equal(readFileSync(p.kanbanPath, 'utf8'), '## Old\n\n- keep me\n', 'the previous board is left alone');
+
+  // Another file by that name is only replaced when asked.
+  const clash = await call(inst, `/api/projects/${p.id}/board/import`, { json: { name: 'TODO.md', text: '## Other\n' } });
+  assert.equal(clash.status, 409);
+  assert.equal(readFileSync(join(p.dir, 'TODO.md'), 'utf8'), text);
+  assert.equal((await call(inst, `/api/projects/${p.id}/board/import`, { json: { name: 'TODO.md', text: '## Other\n', replace: true } })).status, 200);
+  assert.equal(readFileSync(join(p.dir, 'TODO.md'), 'utf8'), '## Other\n');
+});
+
 // --- reading data ---
 
 test('live state awaits review counts and keeps run events received while loading', { timeout: 5000 }, async () => {

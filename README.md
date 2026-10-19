@@ -312,7 +312,7 @@ In **Projects → Add project**, set:
 | Field | What it's for |
 | :-- | :-- |
 | **Project folder** | The git repo the AI works in. |
-| **Kanban board** | The Obsidian Kanban `.md` file, a [plain Markdown task list](#plain-markdown-lists), or the folder it's in (a folder with no Kanban board falls back to its `TODO.md`, `TASKS.md`, `ROADMAP.md` or `BACKLOG.md`). Clauto reads and writes only this file in your vault, plus it reads the notes a card links to (see [Linked notes](#linked-notes)). Use *Create board / Add missing lanes* to get the standard lanes. You can also copy [`templates/Project Board.md`](templates/Project%20Board.md) into your vault's templates folder and make boards from it in Obsidian. |
+| **Kanban board** | The Obsidian Kanban `.md` file, a [plain Markdown task list](#plain-markdown-lists), or the folder it's in (a folder with no Kanban board falls back to its `TODO.md`, `TASKS.md`, `ROADMAP.md` or `BACKLOG.md`). Clauto reads and writes only this file in your vault, plus it reads the notes a card links to (see [Linked notes](#linked-notes)). Use *Create board / Add missing lanes* to get the standard lanes. You can also copy [`templates/Project Board.md`](templates/Project%20Board.md) into your vault's templates folder and make boards from it in Obsidian, or start from [`templates/Project Tasks.md`](templates/Project%20Tasks.md), a plain task list without the Kanban front matter and settings. Drop a `.md` file on the project's page to make it the board, and use *Edit* on the Board panel to change the file in Clauto. |
 | **Test command** | Run after every card. A failure gets one fix attempt, then the card is blocked. |
 | **Base branch** | Every new card's `clauto/<slug>` branch starts here. |
 | **Model & effort** | The **dial** (Low / Auto / Max), or a pinned model and effort, plus the autopilot provider. |
@@ -1108,7 +1108,7 @@ Clauto/
 │       └── ui/              # gauges, meters, dialogs, menus, …
 ├── desktop/                 # Electron desktop widget (main.js, preload.cjs)
 ├── shared/                  # types.ts, limits.ts, review.ts
-├── templates/               # Project Board.md for Obsidian
+├── templates/               # Project Board.md (Obsidian Kanban), Project Tasks.md (plain list)
 └── docs/                    # screenshots, provider notes, design prompts
 ```
 

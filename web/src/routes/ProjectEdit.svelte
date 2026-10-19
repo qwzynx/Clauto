@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { PROVIDERS, PROVIDER_NAMES, type BoardView, type Effort, type Project, type ProjectConfig, type Provider, type ProviderMode } from '../../../shared/types.ts';
-  import { api } from '../lib/api.ts';
+  import { api, ApiError } from '../lib/api.ts';
   import { app, providers, toast } from '../lib/store.svelte.ts';
   import { plural } from '../lib/format.ts';
   import { go, guardNavigation, route } from '../lib/router.svelte.ts';
@@ -18,6 +18,8 @@
   import RunMenu from '../components/projects/RunMenu.svelte';
   import TerminalButton from '../components/projects/TerminalButton.svelte';
   import ProjectReport from '../components/projects/ProjectReport.svelte';
+  import BoardEditor from '../components/projects/BoardEditor.svelte';
+  import Dialog from '../ui/Dialog.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
   import Panel from '../ui/Panel.svelte';
   import PanelHeader from '../ui/PanelHeader.svelte';
@@ -68,7 +70,16 @@
   let browsing = $state<'dir' | 'kanbanPath' | null>(null);
   let touched = $state<Record<string, boolean>>({});
   let submitted = $state(false);
-  let initing = $state(false);
+  let initing = $state<'kanban' | 'list' | null>(null);
+  let editing = $state(false);
+  // A Markdown file dropped on the page. A new project saves it in its folder and uses it as the board once added;
+  // an existing one asks first (dropAsk), then switches its board to it.
+  let pending = $state<{ name: string; text: string } | null>(null);
+  let dropAsk = $state(false);
+  let dropped = $state<{ name: string; text: string } | null>(null);
+  let dropConflict = $state<string | null>(null);
+  let importing = $state(false);
+  let dragDepth = $state(0);
 
   const project = $derived(id === null ? undefined : app.state?.projects.find((p) => p.id === id));
   const ready = $derived(app.state?.boards.find((b) => b.projectId === id)?.ready ?? 0);
@@ -83,6 +94,7 @@
       if (want === loadedFor) return;
       if (want === null) {
         loadedFor = null;
+        pending = null;
         form = { ...blank };
         pinModel = false;
         baseline = norm(form, false);
@@ -122,7 +134,7 @@
   );
 
   // ---- unsaved changes: closing the tab or opening another page asks first ----
-  const dirty = $derived(id === null ? JSON.stringify(current) !== JSON.stringify(norm(blank, false)) : changed.length > 0);
+  const dirty = $derived(id === null ? !!pending || JSON.stringify(current) !== JSON.stringify(norm(blank, false)) : changed.length > 0);
   let leaving = false; // saved, added or removed: the navigation that follows is ours, not a loss
   $effect(() => {
     if (!dirty) return;
@@ -141,7 +153,7 @@
   const errors = $derived({
     name: form.name.trim() ? '' : 'Give the project a name.',
     dir: !form.dir.trim() ? 'Enter the path to the git repository.' : !isAbs(form.dir) ? 'Use an absolute path, like /home/you/code/my-app.' : '',
-    kanbanPath: !form.kanbanPath.trim() ? 'Enter the Kanban board file, or the folder it is in.' : !isAbs(form.kanbanPath) ? 'Use an absolute path, like /home/you/Vault/Board.md.' : '',
+    kanbanPath: pending ? '' : !form.kanbanPath.trim() ? 'Enter the Kanban board file, or the folder it is in, or drop a .md file on this page.' : !isAbs(form.kanbanPath) ? 'Use an absolute path, like /home/you/Vault/Board.md.' : '',
   });
   const valid = $derived(!errors.name && !errors.dir && !errors.kanbanPath);
   const shown = (k: keyof typeof errors) => (touched[k] || submitted ? errors[k] : '');
@@ -196,7 +208,15 @@
     const body = norm(form, pinModel);
     try {
       if (id === null) {
-        const p = await api.post<Project>('/projects', body);
+        // A dropped file goes into the project folder: the project starts out pointing there and the import makes it the board.
+        const p = await api.post<Project>('/projects', pending ? { ...body, kanbanPath: body.dir } : body);
+        if (pending) {
+          try {
+            await api.post<Project>(`/projects/${p.id}/board/import`, pending);
+          } catch (e) {
+            toast('error', `${pending.name} isn't the board yet`, `${(e as Error).message} Drop the file on the project again to choose what to do.`);
+          }
+        }
         toast('info', 'Project added', p.name);
         leaving = true;
         go(`/projects/${p.id}`);
@@ -219,16 +239,73 @@
     submitted = false;
   }
 
-  async function initBoard() {
-    initing = true;
+  async function initBoard(format: 'kanban' | 'list' = 'kanban') {
+    initing = format;
     try {
-      board = await api.post<BoardView>(`/projects/${id}/board/init`);
-      toast('info', 'Board ready', 'The standard lanes are on the board.');
+      board = await api.post<BoardView>(`/projects/${id}/board/init`, { format });
+      toast('info', 'Board ready', board.format === 'list' ? 'A plain task list: add tasks under its sections.' : 'The standard lanes are on the board.');
       refresh();
     } catch (e) {
       toast('error', 'Could not set up the board', (e as Error).message);
     } finally {
-      initing = false;
+      initing = null;
+    }
+  }
+
+  // ---- a Markdown file dropped anywhere on the page becomes the board ----
+  const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files');
+  // Not while a dialog is up: the board editor takes its own drops, and the others have nothing to do with a file.
+  const dropReady = $derived(!editing && !dropAsk && !reviewing && !browsing && !(id !== null && !project));
+  function ondragenter(e: DragEvent) {
+    if (!hasFiles(e) || !dropReady) return;
+    e.preventDefault();
+    dragDepth++;
+  }
+  function ondragover(e: DragEvent) {
+    if (!hasFiles(e) || !dropReady) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  }
+  function ondragleave(e: DragEvent) {
+    if (!hasFiles(e) || !dragDepth) return;
+    dragDepth--;
+  }
+  async function ondrop(e: DragEvent) {
+    if (!hasFiles(e)) return;
+    // A file let go anywhere on the page would otherwise open in the tab, losing the form.
+    e.preventDefault();
+    dragDepth = 0;
+    const f = e.dataTransfer?.files[0];
+    if (!f || !dropReady) return;
+    if (!/\.(md|markdown)$/i.test(f.name)) return toast('error', 'Not a Markdown file', `${f.name}: drop a .md file to use it as the board.`);
+    if (f.size > 2_000_000) return toast('error', 'File too big', `${f.name} is over 2 MB, too big for a board.`);
+    const file = { name: f.name, text: await f.text() };
+    if (id === null) {
+      pending = file;
+      touched.kanbanPath = true;
+      return;
+    }
+    dropped = file;
+    dropConflict = null;
+    dropAsk = true;
+  }
+  // Where the server saves a dropped file: the board's folder when the kanban path is one, else the project folder.
+  const dropFolder = $derived(project && !/\.(md|markdown)$/i.test(project.kanbanPath) ? project.kanbanPath : (project?.dir ?? ''));
+  async function importDropped(replace = false) {
+    if (!dropped || id === null) return;
+    importing = true;
+    try {
+      const p = await api.post<Project>(`/projects/${id}/board/import`, { ...dropped, replace });
+      form.kanbanPath = p.kanbanPath;
+      baseline = { ...baseline, kanbanPath: p.kanbanPath };
+      toast('info', 'Board switched', p.kanbanPath);
+      dropAsk = false;
+      refresh();
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) dropConflict = e.message;
+      else toast('error', `Could not use ${dropped.name}`, (e as Error).message);
+    } finally {
+      importing = false;
     }
   }
 
@@ -349,13 +426,22 @@
             label="Kanban board"
             for="f-kanban"
             layout="row"
-            hint="An Obsidian Kanban board, or any Markdown task list (## sections with - bullets, like a TODO.md), or the folder it's in. Clauto reads and writes only this file."
+            hint={pending
+              ? 'Saved in the project folder when you add the project, and used as its board. Clauto reads and writes only this file.'
+              : "An Obsidian Kanban board, or any Markdown task list (## sections with - bullets, like a TODO.md), or the folder it's in. Or drop a .md file on this page. Clauto reads and writes only this file."}
             error={shown('kanbanPath')}
           >
+            {#if pending}
+              <div class="pathrow">
+                <div class="input dropped" id="f-kanban" role="status"><Icon name="file-text" size={16} /><span class="dn" title={pending.name}>{pending.name}</span><span class="dl">dropped</span></div>
+                <button type="button" class="btn btn-secondary" onclick={() => (pending = null)}><Icon name="close" size={16} />Remove</button>
+              </div>
+            {:else}
             <div class="pathrow">
               <input id="f-kanban" class="input input-mono" bind:value={form.kanbanPath} onblur={blur('kanbanPath')} placeholder="/home/you/Vault/Projects/My app/Board.md" spellcheck="false" autocapitalize="off" autocomplete="off" required />
               <button type="button" class="btn btn-secondary" onclick={() => browse('kanbanPath')}><Icon name="folder" size={16} />Browse</button>
             </div>
+            {/if}
           </Field>
         </div>
         {#if check}
@@ -366,9 +452,19 @@
               <Icon name="alert" size={16} />
               <div class="probs">
                 {#each check.problems as p (p)}<p>{p}</p>{/each}
-                {#if check.missingLanes.length || !check.board}
-                  <button type="button" class="btn btn-secondary btn-sm" onclick={initBoard} disabled={initing} aria-busy={initing || undefined}>
-                    {#if initing}<Spinner size={16} />{:else}<Icon name="board" size={16} />{/if}{check.board ? 'Add missing lanes' : 'Create board'}
+                {#if !check.board}
+                  <div class="create">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick={() => initBoard('kanban')} disabled={!!initing} aria-busy={initing === 'kanban' || undefined}>
+                      {#if initing === 'kanban'}<Spinner size={16} />{:else}<Icon name="board" size={16} />{/if}Create Kanban board
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick={() => initBoard('list')} disabled={!!initing} aria-busy={initing === 'list' || undefined}>
+                      {#if initing === 'list'}<Spinner size={16} />{:else}<Icon name="file-text" size={16} />{/if}Create task list
+                    </button>
+                  </div>
+                  <p class="create-note">A Kanban board is for Obsidian's Kanban plugin; a task list is plain Markdown with no plugin settings. Or drop a .md file on this page.</p>
+                {:else if check.missingLanes.length}
+                  <button type="button" class="btn btn-secondary btn-sm" onclick={() => initBoard()} disabled={!!initing} aria-busy={!!initing || undefined}>
+                    {#if initing}<Spinner size={16} />{:else}<Icon name="board" size={16} />{/if}Add missing lanes
                   </button>
                 {/if}
               </div>
@@ -530,6 +626,9 @@
         <Panel labelledby="s-board">
           <PanelHeader title="Board" id="s-board">
             {#snippet actions()}
+              <button type="button" class="btn btn-ghost btn-icon btn-sm" onclick={() => (editing = true)} aria-label="Edit board file" title="Edit the Markdown file" disabled={!board}>
+                <Icon name="pencil" size={16} />
+              </button>
               <button type="button" class="btn btn-ghost btn-icon btn-sm" onclick={refresh} aria-label="Refresh board" aria-busy={boardLoading || undefined} disabled={boardLoading}>
                 {#if boardLoading}<Spinner size={16} />{:else}<Icon name="refresh" size={16} />{/if}
               </button>
@@ -559,13 +658,14 @@
                 {/if}
               {/each}
             </ul>
+            <p class="desc list-note">Edit the file with <Icon name="pencil" size={12} />, or drop a .md file on this page to use it as the board.</p>
             {#if board.format === 'list'}
               <p class="desc list-note">A plain task list: every section's open tasks count as This week, top to bottom. Clauto adds Doing, Testing and Done sections at the end of the file as tasks get there, and moved tasks you had already ticked into Done when the list was connected.</p>
             {/if}
           {:else if boardLoading}
             <div class="stack-s"><Skeleton h={22} w="60%" /><Skeleton h={22} w="45%" /><Skeleton h={22} w="55%" /></div>
           {:else}
-            <EmptyState compact icon="board" title="No board yet" description="Fix the board path above, or create one, to see its lanes here." />
+            <EmptyState compact icon="board" title="No board yet" description="Fix the board path above, create one, or drop a .md file on this page to see its lanes here." />
           {/if}
         </Panel>
 
@@ -604,6 +704,32 @@
 
 {#if reviewing && project}<ShipDialog {project} onclose={() => (reviewing = false)} />{/if}
 
+{#if editing && project}<BoardEditor {project} onsaved={refresh} onclose={() => (editing = false)} />{/if}
+
+<svelte:window {ondragenter} {ondragover} {ondragleave} {ondrop} />
+
+{#if dragDepth > 0 && dropReady}
+  <div class="dropzone" aria-hidden="true">
+    <div class="dz-card"><Icon name="file-text" size={22} /><span>Drop a Markdown file to make it {id === null ? 'the new project' : (project?.name ?? 'this project')}'s board</span></div>
+  </div>
+{/if}
+
+<Dialog bind:open={dropAsk} title={dropConflict ? 'Replace the file?' : `Use ${dropped?.name ?? 'this file'} as the board?`} size="sm" dismissible={!importing} onclose={() => ((dropped = null), (dropConflict = null))}>
+  {#if dropConflict}
+    <p class="note">{dropConflict} Replace it with the dropped {dropped?.name}? Clauto then uses it as the board.</p>
+  {:else}
+    <p class="note">Clauto saves it in <code>{dropFolder}</code> and reads and writes that file from now on. The current board file isn't changed or deleted.</p>
+  {/if}
+  {#snippet footer()}
+    <button type="button" class="btn btn-ghost" onclick={() => (dropAsk = false)} disabled={importing}>Cancel</button>
+    {#if dropConflict}
+      <button type="button" class="btn btn-danger-solid" onclick={() => importDropped(true)} disabled={importing} aria-busy={importing || undefined}>{#if importing}<Spinner size={16} />{/if}Replace</button>
+    {:else}
+      <button type="button" class="btn btn-primary" onclick={() => importDropped()} disabled={importing} aria-busy={importing || undefined}>{#if importing}<Spinner size={16} />{/if}Use as board</button>
+    {/if}
+  {/snippet}
+</Dialog>
+
 {#if browsing}
   <FolderPicker
     files={browsing === 'kanbanPath'}
@@ -620,6 +746,87 @@
 {/if}
 
 <style>
+  .dropzone {
+    position: fixed;
+    inset: 12px;
+    z-index: 55;
+    display: grid;
+    place-items: center;
+    border: 2px dashed var(--usage);
+    border-radius: var(--r-2xl);
+    background: color-mix(in srgb, var(--usage-wash) 85%, transparent);
+    backdrop-filter: var(--glass-blur-sm, blur(2px));
+    pointer-events: none;
+    animation: fade-in 120ms var(--ease-out);
+  }
+  .dz-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: calc(100% - 32px);
+    padding: 14px 18px;
+    border-radius: var(--r-xl);
+    background: var(--surface-raised);
+    box-shadow: var(--e2);
+    color: var(--usage-ink);
+    font-weight: 600;
+    text-align: center;
+  }
+  .dz-card :global(svg) {
+    flex: none;
+  }
+  .note {
+    font-size: calc(14px * var(--fs, 1));
+    line-height: calc(21px * var(--fs, 1));
+    overflow-wrap: anywhere;
+  }
+  .note code {
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+    color: var(--ink-2);
+  }
+  .dropped {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    color: var(--ink-1);
+  }
+  .dropped :global(svg) {
+    flex: none;
+    color: var(--usage-ink);
+  }
+  .dn {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+  }
+  .dl {
+    margin-left: auto;
+    flex: none;
+    font-size: calc(12px * var(--fs, 1));
+    color: var(--ink-3);
+  }
+  .create {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 6px;
+  }
+  .create .btn {
+    color: var(--ink-1);
+  }
+  .create-note {
+    margin-top: 2px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(17px * var(--fs, 1));
+  }
+  .list-note :global(svg) {
+    display: inline;
+    vertical-align: -1px;
+  }
   .hint.override {
     display: flex;
     align-items: flex-start;

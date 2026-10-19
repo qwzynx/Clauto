@@ -19,6 +19,7 @@ import {
   addMissingLanes,
   collectDone,
   newBoardText,
+  newListText,
   newCard,
   cardView,
   cardLane,
@@ -127,18 +128,29 @@ export class BoardStore {
     }
   }
 
-  create(file: string) {
+  /** A new board file: an Obsidian Kanban board, or a plain Markdown list without the plugin's front matter and settings. */
+  create(file: string, format: 'kanban' | 'list' = 'kanban') {
     this.guard.assert(file);
     if (existsSync(file)) throw new Error(`${file} already exists`);
-    this.writeAtomic(file, newBoardText());
+    this.writeAtomic(file, format === 'list' ? newListText() : newBoardText());
   }
 
-  private writeAtomic(file: string, text: string) {
+  /**
+   * Write text the person typed or dropped in, as a whole file. Not one of our own writes: the watcher records the
+   * cards it moved, as it does for an edit made in Obsidian.
+   */
+  replace(file: string, text: string) {
+    this.guard.assert(file);
+    this.writeAtomic(file, text, false);
+  }
+
+  private writeAtomic(file: string, text: string, own = true) {
     // Syncthing ignores ".syncthing.*.tmp" files and Obsidian ignores dotfiles, so the temp file never syncs or shows up.
     const tmp = join(dirname(file), `.syncthing.${basename(file)}.${process.pid}.tmp`);
     try {
       writeFileSync(tmp, text, 'utf8');
-      this.ownWrites.set(file, hash(text));
+      if (own) this.ownWrites.set(file, hash(text));
+      else this.ownWrites.delete(file);
       renameRetry(tmp, file);
     } catch (e) {
       try {

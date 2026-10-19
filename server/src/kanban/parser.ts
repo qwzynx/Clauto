@@ -470,6 +470,11 @@ export function newBoardText(): string {
   return `---\n\nkanban-plugin: board\n\n---\n\n${lanes}\n%% kanban:settings\n\`\`\`\n${JSON.stringify(BOARD_SETTINGS)}\n\`\`\`\n%%`;
 }
 
+/** A plain Markdown task list for new projects that don't use Obsidian Kanban: no front matter or plugin settings. */
+export function newListText(): string {
+  return '# Tasks\n\n<!-- Add tasks as "- task" bullets under a ## section. Indented lines under a task are its details. -->\n\n## To do\n\n';
+}
+
 /** Stable key for diffing: the Clauto id if present, otherwise the title. Lanes are cardLane()'s: tidying a plain list's sections isn't a move. */
 export function snapshot(b: Board): Map<string, { lane: string; title: string; id: string | null }> {
   const map = new Map<string, { lane: string; title: string; id: string | null }>();
