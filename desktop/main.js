@@ -31,10 +31,18 @@ const REARM_GAP_MS = 2000;
 /** The page says it is alive every second; checked every WATCH_MS, a page quiet for STUCK_MS is reloaded if stuck. */
 const WATCH_MS = 10_000;
 const STUCK_MS = 30_000;
+/** Drawing no frame this long while it says it is alive, the page is reloaded; not more often than REDRAW_GAP_MS. */
+const FRAMES_MS = 20_000;
+const REDRAW_GAP_MS = 2 * 60_000;
 /** What the page reported going wrong, kept next to its saved place to find out later why it stopped. */
 const LOG_MAX = 256 * 1024;
 
 app.setName('Clauto widget');
+// Windows: Chromium stops drawing a window it takes to be covered by others, and its guess goes wrong for a
+// see-through window that lets the mouse through: the widget kept running but its picture froze, and with no
+// frames its animations and drags never moved. It is always on top, so it is never covered: draw it always.
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 // Its own profile and saved place next to Clauto's data, so a development copy never meets the installed one.
 if (data) {
   mkdirSync(data, { recursive: true });
@@ -151,32 +159,45 @@ function log(line) {
 }
 
 /**
- * A page that hangs, or whose script broke and stopped drawing, shows the same numbers forever and answers no
- * click. It says it is alive every second while it draws (widget:alive); once it has, a long silence reloads it.
- * A hidden page stops its clock on purpose and is left alone.
+ * A page that hangs, or whose script broke, shows the same numbers forever and answers no click; so does one
+ * whose frames stopped (its script runs on, but nothing on screen moves). It says every second that it is alive,
+ * whether it is hidden, and when it last drew a frame (widget:alive); once it has, a long silence or no frames
+ * reload it. Only while someone is at the computer: with the screen locked or off, frames stop on purpose.
  */
 let aliveAt = 0;
+let beat = { hidden: false, frameAt: 0 };
 let watching = false;
 let checking = false;
+let reloadedAt = 0;
 function reload(why) {
   if (!win || win.isDestroyed()) return;
   log(`reloading: ${why}`);
   watching = false;
+  reloadedAt = Date.now();
   // Not loadURL: the same address with its #/widget is only a jump within the page, and nothing would reload.
   win.webContents.reload();
 }
 async function watch() {
-  if (!win || win.isDestroyed() || !watching || checking || Date.now() - aliveAt < STUCK_MS) return;
+  if (!win || win.isDestroyed() || !watching || checking) return;
+  const now = Date.now();
+  const present = powerMonitor.getSystemIdleState(60) === 'active';
+  // Shown on the screen but drawing nothing (or taken for hidden): at most every couple of minutes, in case reloading doesn't help.
+  if (now - aliveAt < STUCK_MS) {
+    if (present && now - reloadedAt > REDRAW_GAP_MS && (beat.hidden || (beat.frameAt && now - beat.frameAt > FRAMES_MS)))
+      reload(beat.hidden ? 'the page took itself for hidden' : `no frame drawn for ${Math.round((now - beat.frameAt) / 1000)}s`);
+    return;
+  }
   checking = true;
   try {
     const wc = win.webContents;
     const hidden = await Promise.race([wc.executeJavaScript('document.hidden', true), new Promise((r) => setTimeout(() => r('hung'), 5000))]);
-    if (hidden === true) return;
     if (hidden === 'hung') {
       log('the page stopped answering');
       // Gone, it is loaded again (render-process-gone).
       wc.forcefullyCrashRenderer();
-    } else reload('the page stopped drawing');
+    } else if (hidden !== true) reload('the page stopped drawing');
+    // A hidden page stops its clock on purpose; the widget is never hidden while someone uses the computer.
+    else if (present && now - reloadedAt > REDRAW_GAP_MS) reload('the page took itself for hidden');
   } catch (e) {
     reload(`the page couldn't be checked: ${e?.message ?? e}`);
   } finally {
@@ -251,6 +272,7 @@ function create() {
   wc.on('did-start-loading', () => {
     interactive(false);
     watching = false;
+    beat = { hidden: false, frameAt: 0 };
     region = null;
   });
   win.on('closed', () => (win = null));
@@ -265,9 +287,10 @@ const handle = (channel, fn) =>
   });
 handle('widget:layout', layout);
 handle('widget:interactive', (on) => interactive(on === true));
-handle('widget:alive', () => {
+handle('widget:alive', (b) => {
   aliveAt = Date.now();
   watching = true;
+  beat = { hidden: b?.hidden === true, frameAt: Number.isFinite(b?.frameAt) ? b.frameAt : 0 };
 });
 // The part of the strip the mouse reaches, in window coordinates: on Linux the window's shape, elsewhere where
 // the mouse is watched for (rearm).

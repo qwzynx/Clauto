@@ -4,15 +4,21 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import { killTree } from '../platform.ts';
+import { dataDir } from '../db.ts';
 import { claudeBin } from './claude.ts';
 import type { RateInfo } from './types.ts';
 
 /** What Claude Code's own /usage screen reads. Costs no usage, unlike a prompt. */
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
 const TIMEOUT_MS = 10_000;
-/** How long `claude auth status` may take to renew the login, and how soon after one it is tried again. */
+/**
+ * How long renewing the login may take, and how long after the CLI ends the renewed login may take to be saved.
+ * A renewal is tried at most once a minute, well inside the 5 minutes a failed usage read waits, so every retry
+ * also retries the renewal.
+ */
 const RENEW_TIMEOUT_MS = 30_000;
-const RENEW_GAP_MS = 5 * 60_000;
+const RENEW_SAVE_MS = 5_000;
+const RENEW_GAP_MS = 60_000;
 
 interface OAuth {
   accessToken?: string;
@@ -45,27 +51,43 @@ async function readLogin(): Promise<OAuth | null> {
 const expired = (o: OAuth) => !!o.expiresAt && o.expiresAt < Date.now() + 60_000;
 
 /**
- * Claude Code's access token lasts some hours and the CLI renews it only when it runs, so with no Claude Code
- * session in a while the usage report can't be read. `claude auth status` renews it, for free (no prompt).
- * Not more than once every few minutes, for a login that can't be renewed (signed out, offline).
+ * Claude Code's access token lasts some hours and the CLI renews it only when it talks to Claude, so with no
+ * Claude Code session in a while the usage report can't be read. Its own /usage screen, run in print mode, renews
+ * it and costs nothing: it is answered by the CLI, without a model turn (`claude auth status` only reads the
+ * saved login and renews nothing). Resolves once the saved login has changed from `old`, or when it doesn't in
+ * time (signed out, offline).
  */
+const RENEW_ARGS = ['-p', '/usage', '--no-session-persistence', '--output-format', 'json'];
 let renewing: Promise<void> | null = null;
 let renewedAt = 0;
-function renewLogin(): Promise<void> {
+let reported: string | null = null;
+function renewLogin(old: string): Promise<void> {
   if (renewing) return renewing;
   if (Date.now() - renewedAt < RENEW_GAP_MS) return Promise.resolve();
   renewedAt = Date.now();
-  renewing = new Promise<void>((done) => {
-    // cross-spawn: `claude` is a .cmd shim on Windows.
-    const child = spawn(claudeBin(), ['auth', 'status', '--json'], { stdio: 'ignore', windowsHide: true, env: { ...process.env, CLAUTO: '1' } });
-    const timer = setTimeout(() => killTree(child), RENEW_TIMEOUT_MS);
-    const end = () => {
-      clearTimeout(timer);
-      done();
-    };
-    child.on('error', end);
-    child.on('close', end);
-  }).finally(() => (renewing = null));
+  renewing = (async () => {
+    await new Promise<void>((done) => {
+      // cross-spawn: `claude` is a .cmd shim on Windows. Run from Clauto's own folder, like its other checks.
+      const child = spawn(claudeBin(), RENEW_ARGS, { cwd: dataDir(), stdio: 'ignore', windowsHide: true, env: { ...process.env, CLAUTO: '1' } });
+      const timer = setTimeout(() => killTree(child), RENEW_TIMEOUT_MS);
+      const end = () => {
+        clearTimeout(timer);
+        done();
+      };
+      child.on('error', end);
+      child.on('close', end);
+    });
+    const until = Date.now() + RENEW_SAVE_MS;
+    while ((await readLogin())?.accessToken === old) {
+      if (Date.now() >= until) {
+        // Once per login that won't renew, not every minute.
+        if (reported !== old) console.error("[usage] Claude's login has expired and Claude Code didn't renew it; usage is read again once it is renewed.");
+        reported = old;
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  })().finally(() => (renewing = null));
   return renewing;
 }
 
@@ -73,8 +95,8 @@ function renewLogin(): Promise<void> {
 async function login(renew: boolean): Promise<string | null> {
   let o = await readLogin();
   if (o && (renew || expired(o))) {
-    const before = o.accessToken;
-    await renewLogin();
+    const before = o.accessToken!;
+    await renewLogin(before);
     o = await readLogin();
     if (renew && o?.accessToken === before) return null;
   }

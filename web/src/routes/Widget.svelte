@@ -12,7 +12,7 @@
     onLayout(fn: (l: Layout) => void): void;
     setInteractive(on: boolean): Promise<void>;
     /** Missing in a widget window started before it was added. */
-    alive?(): Promise<void>;
+    alive?(beat: { hidden: boolean; frameAt: number }): Promise<void>;
     setRegion(r: { x: number; y: number; width: number; height: number }): Promise<void>;
     place(ratio: number): Promise<void>;
     moveTo(x: number, y: number): Promise<void>;
@@ -269,10 +269,13 @@
     void bridge.setRegion({ x, y, width: Math.max(...xs) + 8 - x, height: Math.max(...ys) + 8 - y });
   });
 
-  // Every second while the page draws: a window whose page has stopped (hung, or broken by an error) reloads it.
+  // Every second while the page runs: a window whose page has stopped (hung, broken by an error, or drawing no
+  // frames) reloads it. A frame asked for each second says when the last one was drawn.
+  let frameAt = 0;
   $effect(() => {
     void app.now;
-    void bridge?.alive?.();
+    requestAnimationFrame(() => (frameAt = Date.now()));
+    void bridge?.alive?.({ hidden: document.hidden, frameAt });
   });
 
   // ---- dragging: along the edge it slides; away from it, it comes loose and joins the side it is let go nearer ----
@@ -427,6 +430,7 @@
     onpointermove={move}
     onpointerup={up}
     onpointercancel={up}
+    onlostpointercapture={up}
     onclick={click}
   >
     <svg class="wg-dial" width={2 * R} height={2 * R} viewBox="0 0 {2 * R} {2 * R}" aria-hidden="true">
