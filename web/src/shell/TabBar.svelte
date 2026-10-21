@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
   import Spinner from '../ui/Spinner.svelte';
-  import { NAV, activeIndex } from './nav.ts';
+  import { DOCK, activeIndex } from './nav.ts';
   import { runsBusy, totalReady } from './status.svelte.ts';
   import { hasUnseenEvents } from './seen.svelte.ts';
   import { route } from '../lib/router.svelte.ts';
@@ -12,7 +12,7 @@
   // centered. It slides away while a text field has focus (see the :global rule), so it never sits on the keyboard.
   let { wide = false }: { wide?: boolean } = $props();
 
-  const idx = $derived(activeIndex(route.parts[0]));
+  const idx = $derived(activeIndex(route.parts[0], DOCK));
   const busy = $derived(runsBusy());
   const ready = $derived(totalReady());
   const unseen = $derived(hasUnseenEvents());
@@ -27,7 +27,7 @@
 <nav class="tabbar" class:wide class:settled aria-label="Main" style="--idx: {Math.max(0, idx)}">
   <div class="track">
     <span class="pill-col" class:off={idx < 0} aria-hidden="true"><span class="pill"></span></span>
-    {#each NAV as item, i (item.id)}
+    {#each DOCK as item, i (item.id)}
       {@const active = i === idx}
       <a href={item.href} class="tab" class:active aria-current={active ? 'page' : undefined}>
         <span class="ico">
@@ -88,7 +88,7 @@
   .pill-col {
     position: absolute;
     inset: 0 auto 0 0;
-    width: 16%;
+    width: 20%;
     padding: 0 2px;
     transform: translateX(calc(var(--idx) * 100%));
     pointer-events: none;

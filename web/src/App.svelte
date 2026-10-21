@@ -15,6 +15,8 @@
   import ProjectEdit from './routes/ProjectEdit.svelte';
   import Settings from './routes/Settings.svelte';
   import Insights from './routes/Insights.svelte';
+  import Queue from './routes/Queue.svelte';
+  import Project from './routes/Project.svelte';
   import Privacy from './routes/Privacy.svelte';
   import Widget from './routes/Widget.svelte';
   import { announceUpdate, checkUpdates, observeUpdate } from './lib/updates.svelte.ts';
@@ -80,8 +82,12 @@
       <RunDetail id={Number(arg)} />
     {:else if page === 'projects' && arg === undefined}
       <Projects />
-    {:else if page === 'projects' && (arg === 'new' || isId(arg))}
-      <ProjectEdit id={arg === 'new' ? null : Number(arg)} />
+    {:else if page === 'projects' && arg === 'new'}
+      <ProjectEdit id={null} />
+    {:else if page === 'projects' && isId(arg)}
+      <Project id={Number(arg)} />
+    {:else if page === 'queue' && arg === undefined}
+      <Queue />
     {:else if page === 'insights' && arg === undefined}
       <Insights />
     {:else if page === 'settings'}

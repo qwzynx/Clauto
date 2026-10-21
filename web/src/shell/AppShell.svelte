@@ -37,7 +37,8 @@
 
   const mode = $derived(media.phone ? 'phone' : 'wide');
   const page = $derived(route.parts[0] ?? '');
-  const wide = $derived(page === '' || page === '_kit' || page === 'insights');
+  // Pages that lay panels side by side take the wide page; forms (Settings, a new project) stay narrower.
+  const wide = $derived(['', '_kit', 'insights', 'queue', 'history', 'runs'].includes(page) || (page === 'projects' && route.parts[1] !== 'new'));
   // Remount (and replay the page entrance) when the page changes; Settings keeps its state across sections.
   const pageKey = $derived(routeKey(route.parts));
   // Where the page sits: its place in the navigation, then one step deeper for a run or a project.
@@ -91,7 +92,7 @@
       shortcut({ keys: '/', when: noModal, label: 'Focus the prompt', group: 'General', run: () => void newPrompt() }),
       shortcut({ keys: '?', when: noModal, label: 'Keyboard shortcuts', group: 'General', run: () => (ui.shortcutsOpen = true) }),
       ...(
-        [['d', '/', 'Home'], ['p', '/projects', 'Projects'], ['h', '/history', 'History'], ['r', '/history?view=runs', 'History: Runs'], ['i', '/insights', 'Insights'], ['s', '/settings', 'Settings']] as const
+        [['d', '/', 'Cockpit'], ['q', '/queue', 'Queue'], ['p', '/projects', 'Projects'], ['h', '/history', 'Activity'], ['r', '/history?view=runs', 'Activity: runs'], ['i', '/insights', 'Insights'], ['s', '/settings', 'Settings']] as const
       ).map(([k, path, label]) => shortcut({ keys: `g ${k}`, when: noModal, label, group: 'Go to', run: () => go(path) })),
     ]);
     return () => offs.forEach((off) => off());

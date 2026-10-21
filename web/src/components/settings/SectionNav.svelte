@@ -7,7 +7,7 @@
     active,
     onselect,
   }: {
-    items: readonly { id: string; label: string }[];
+    items: readonly { id: string; label: string; group?: string }[];
     active: string;
     onselect: (id: string) => void;
   } = $props();
@@ -42,7 +42,8 @@
 <nav class="snav" aria-label="Settings sections">
   <ul bind:this={list}>
     <li class="ind-li" aria-hidden="true"><span class="ind" style="height: {bar.h}px; transform: translateY({bar.y}px)"></span></li>
-    {#each items as it (it.id)}
+    {#each items as it, i (it.id)}
+      {#if it.group && it.group !== items[i - 1]?.group}<li class="grp" aria-hidden="true">{it.group}</li>{/if}
       <li>
         <a href="#/settings/{it.id}" data-id={it.id} aria-current={active === it.id ? 'location' : undefined} onclick={(e) => click(e, it.id)}>{it.label}</a>
       </li>
@@ -83,6 +84,10 @@
     pointer-events: none;
   }
   .ind {
+    display: none;
+  }
+  /* Group names head the column on a wide window; the chip strip below that goes without them. */
+  .grp {
     display: none;
   }
   a {
@@ -136,8 +141,20 @@
       overflow: visible;
       padding-left: 0;
     }
-    .ind {
+    .grp {
       display: block;
+      padding: 14px 12px 4px;
+      font-size: calc(11px * var(--fs, 1));
+      font-weight: 650;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--ink-3);
+    }
+    .ind-li + .grp {
+      padding-top: 0;
+    }
+    .ind {
+      display: none;
       position: absolute;
       left: 0;
       top: 0;
@@ -153,7 +170,7 @@
       min-height: 34px;
       padding: 6px 12px 6px 16px;
       border: 0;
-      border-radius: var(--r-xs);
+      border-radius: var(--r-md);
       background: none;
       font-size: calc(14px * var(--fs, 1));
     }
@@ -161,7 +178,7 @@
       background: var(--hover);
     }
     a[aria-current='location'] {
-      background: none;
+      background: var(--surface-3);
       color: var(--ink-1);
       font-weight: 600;
     }

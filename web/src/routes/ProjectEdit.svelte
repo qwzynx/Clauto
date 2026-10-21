@@ -29,7 +29,8 @@
   import Skeleton from '../ui/Skeleton.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
 
-  let { id }: { id: number | null } = $props();
+  // `embedded`: the Settings tab of a project's page, which has the header, the report and the board already.
+  let { id, embedded = false }: { id: number | null; embedded?: boolean } = $props();
 
   const blank: ProjectConfig = {
     provider: app.state?.settings.defaultProvider ?? 'claude',
@@ -382,6 +383,7 @@
   const notFound = $derived(id !== null && !project && !!app.state && loadedFor === undefined);
 </script>
 
+{#if !embedded}
 <PageHeader title={heading} back={{ href: '#/projects', label: 'Projects' }}>
   {#snippet actions()}
     {#if project}
@@ -393,6 +395,7 @@
     {/if}
   {/snippet}
 </PageHeader>
+{/if}
 
 {#if notFound}
   <Panel><EmptyState icon="folder" title="Project not found" description="It may have been removed.">{#snippet action()}<a href="#/projects" class="btn btn-secondary">Back to projects</a>{/snippet}</EmptyState></Panel>
@@ -409,7 +412,7 @@
     }}
   >
     <div class="stack">
-      {#if project}<ProjectReport projectId={project.id} />{/if}
+      {#if project && !embedded}<ProjectReport projectId={project.id} />{/if}
       <Panel labelledby="s-where">
         <PanelHeader title="Where" id="s-where" />
         <div class="fields">
@@ -623,6 +626,7 @@
 
     {#if id !== null}
       <aside class="aside" aria-label="Board and danger zone">
+        {#if !embedded}
         <Panel labelledby="s-board">
           <PanelHeader title="Board" id="s-board">
             {#snippet actions()}
@@ -668,6 +672,7 @@
             <EmptyState compact icon="board" title="No board yet" description="Fix the board path above, create one, or drop a .md file on this page to see its lanes here." />
           {/if}
         </Panel>
+        {/if}
 
         <Panel labelledby="s-danger">
           <PanelHeader title="Danger zone" id="s-danger" eyebrow />

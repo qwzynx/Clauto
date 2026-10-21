@@ -38,19 +38,19 @@
   import { install } from '../lib/install.svelte.ts';
 
   const SECTIONS = [
-    { id: 'account', label: 'Providers & billing' },
-    { id: 'limits', label: 'Autopilot limits' },
-    { id: 'schedule', label: 'Active hours' },
-    { id: 'models', label: 'Models' },
-    { id: 'picks', label: 'Smart picks' },
-    { id: 'usage-data', label: 'Usage data' },
-    { id: 'notifications', label: 'Notifications' },
-    { id: 'access', label: 'Access' },
-    { id: 'service', label: 'Running 24/7' },
-    { id: 'appearance', label: 'Appearance' },
-    { id: 'accessibility', label: 'Accessibility' },
-    { id: 'privacy', label: 'Privacy & data' },
-    { id: 'about', label: 'About' },
+    { id: 'account', label: 'Providers & billing', group: 'Accounts' },
+    { id: 'limits', label: 'Limits', group: 'Autopilot' },
+    { id: 'schedule', label: 'Active hours', group: 'Autopilot' },
+    { id: 'models', label: 'Models', group: 'Autopilot' },
+    { id: 'picks', label: 'Smart picks', group: 'Autopilot' },
+    { id: 'usage-data', label: 'Usage data', group: 'Usage and alerts' },
+    { id: 'notifications', label: 'Notifications', group: 'Usage and alerts' },
+    { id: 'access', label: 'Access', group: 'System' },
+    { id: 'service', label: 'Running 24/7', group: 'System' },
+    { id: 'appearance', label: 'Appearance', group: 'This device' },
+    { id: 'accessibility', label: 'Accessibility', group: 'This device' },
+    { id: 'privacy', label: 'Privacy & data', group: 'Data' },
+    { id: 'about', label: 'About', group: 'Data' },
   ] as const;
   // retentionDays, as the server allows it (0 keeps everything).
   const RETENTION = [[0, 'Forever'], [7, '7 days'], [30, '30 days'], [90, '90 days'], [180, '6 months'], [365, '1 year']] as const;
