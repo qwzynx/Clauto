@@ -6,7 +6,6 @@ import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { VERSION } from './version.ts';
 import { homedir, networkInterfaces } from 'node:os';
 import { join, resolve, dirname, isAbsolute, parse } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { Db, DEFAULT_PROJECT, dataDir } from './db.ts';
 import { Auth, COOKIE, HostAllowlist, csrfProblem, forwardedClient, isLoopback, isTrustedAddress } from './auth.ts';
 import { pickPath } from './pick.ts';
@@ -38,7 +37,8 @@ import { MODELS, MODEL_OPTIONS } from './claude/claude.ts';
 import { fetchCodexModels } from './codex/models.ts';
 import { computeStats } from './stats.ts';
 import { apiKeyHint, billsApi, setApiKey } from './billing.ts';
-import { setStartOnBoot, serviceInstalled, serviceInfo } from './service.ts';
+import { repoRoot, setStartOnBoot, serviceInstalled, serviceInfo } from './service.ts';
+import { inShell, shellService, shellWidget, showShellWindow } from './shell.ts';
 import { checkForUpdates, UpdateConflict, Updates, type UpdateDriver } from './updates.ts';
 import { update } from './launcher.ts';
 import { Tailscale } from './tailscale.ts';
@@ -65,7 +65,7 @@ import type {
 import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, CODEX_EFFORTS, EFFORTS, PROVIDERS, PROVIDER_SHORT } from '../../shared/types.ts';
 import { planDays } from '../../shared/limits.ts';
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const ROOT = repoRoot();
 /** How often usage is read: every minute while someone is looking (a Clauto page or the desktop widget is open), else every 5. */
 const USAGE_POLL_MS = 5 * 60_000;
 const USAGE_WATCHED_MS = 60_000;
@@ -134,7 +134,7 @@ export function createApp(
   const previews = new Previewer(db, hub, join(dataDir(), 'previews'));
   // In development the API doesn't serve the UI, so scripts/dev.mjs points the widget at the Vite server.
   const widgetUrl = () => process.env.CLAUTO_WIDGET_URL || `http://localhost:${opts.port ?? 4711}/#/widget`;
-  const widget = new DesktopWidget(hub, widgetUrl, () => pushState(), opts.widget ?? electronLauncher(undefined, join(dataDir(), 'widget')));
+  const widget = new DesktopWidget(hub, widgetUrl, () => pushState(), opts.widget ?? (inShell ? shellWidget() : electronLauncher(undefined, join(dataDir(), 'widget'))));
   const idle = () => autopilot.idle && !shipper.running && runner.activeCount === 0;
   const updates = new Updates(opts.updates ?? {
     check: () => checkForUpdates(ROOT),
@@ -468,8 +468,8 @@ export function createApp(
         .map((a) => ({ address: a.address, tailnet: name.startsWith('tailscale') || isTrustedAddress(a.address) })),
     );
     return c.json({
-      serviceInstalled: serviceInstalled(),
-      service: serviceInfo(),
+      serviceInstalled: inShell || serviceInstalled(),
+      service: inShell ? shellService : serviceInfo(),
       dataDir: dataDir(),
       addresses,
       // The addresses are plain HTTP. Opened through tailscale serve the browser is on HTTPS (443), so give this server's own port.
@@ -1024,7 +1024,7 @@ export function createApp(
 
   // Clauto as its own app window on this computer, the way `clauto open` and the launcher open it (the desktop
   // widget's "Open Clauto"). Only for a page on this computer: it opens a window here, not where the request came from.
-  const openWindow = opts.openWindow ?? openAppWindow;
+  const openWindow = opts.openWindow ?? (inShell ? showShellWindow : openAppWindow);
   app.post('/api/open-window', async (c) => {
     if (!isLoopback(clientAddr(c))) return c.json({ error: 'Clauto opens its window only for this computer' }, 403);
     // The address the page itself is on (in development, the Vite server), so the window shows the same UI.

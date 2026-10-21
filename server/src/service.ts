@@ -13,7 +13,8 @@ import { isMac, isWin, sleepSync, which } from './platform.ts';
 
 export const UNIT = 'clauto.service';
 export const LABEL = 'com.clauto.server';
-export const repoRoot = () => resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+/** Where Clauto's files are: this checkout, or the desktop app's resources folder (CLAUTO_ROOT), where the server is a bundle. */
+export const repoRoot = () => process.env.CLAUTO_ROOT || resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const cliPath = () => join(repoRoot(), 'server/src/cli.ts');
 export const pidFile = () => join(dataDir(), 'clauto.pid');
 export const logFile = () => join(dataDir(), 'clauto.log');

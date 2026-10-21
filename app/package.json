@@ -1,0 +1,22 @@
+{
+  "name": "clauto-app",
+  "productName": "Clauto",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Clauto's desktop app: runs the Clauto server, shows Clauto in its own window and the desktop widget, and stays in the tray so phones can reach it.",
+  "type": "module",
+  "main": "build/main.mjs",
+  "license": "UNLICENSED",
+  "author": "qwzynx",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node build.mjs && electron .",
+    "pack": "node build.mjs && electron-builder --config electron-builder.config.cjs --dir",
+    "dist": "npm --prefix .. run build && node build.mjs && electron-builder --config electron-builder.config.cjs"
+  },
+  "devDependencies": {
+    "electron": "44.4.5",
+    "electron-builder": "^26.15.3",
+    "esbuild": "^0.28.2"
+  }
+}

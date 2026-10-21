@@ -1,5 +1,7 @@
 node_modules/
 web/dist/
+app/build/
+app/dist/
 *.log
 .clauto-dev/
 .runtime/

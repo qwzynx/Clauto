@@ -11,6 +11,7 @@ import { installService, uninstallService, clearPidFile, pidFile } from './servi
 import * as launcher from './launcher.ts';
 import { exitOnCodeChange } from './reload.ts';
 import { Tailscale } from './tailscale.ts';
+import { inShell, onShell } from './shell.ts';
 import { renderUnicodeCompact } from 'uqr';
 import type { AppState } from '../../shared/types.ts';
 
@@ -79,9 +80,9 @@ async function main() {
       const server = createApp({ installed, port, restart: async () => {
         server.close();
         httpServer.close();
-        // Service managers relaunch a supervised server. A standalone server replaces itself
+        // Service managers and the desktop app relaunch a supervised server. A standalone server replaces itself
         // with the same arguments and environment, including its port, host and data folder.
-        if (!supervised) {
+        if (!supervised && !inShell) {
           const child = spawn(process.execPath, process.argv.slice(1), {
             cwd: process.cwd(), env: process.env, detached: true, stdio: 'inherit', windowsHide: true,
           });
@@ -105,6 +106,8 @@ async function main() {
       const exit = () => void Promise.race([server.live.goodbye(), new Promise((r) => setTimeout(r, 2000))]).finally(() => process.exit(0));
       process.on('SIGTERM', exit);
       process.on('SIGINT', exit);
+      // The desktop app quitting: a utility process gets no signal it could catch on Windows.
+      onShell('quit', exit);
       process.on('exit', () => clearPidFile());
       break;
     }
@@ -209,7 +212,14 @@ async function main() {
   }
 }
 
-main().catch((e) => {
-  console.error(e instanceof Error ? e.message : e);
-  process.exit(1);
-});
+main().then(
+  () => {
+    // In the desktop app's utility process the message port keeps the process alive: a one-off command ends here,
+    // once what it printed has reached the app.
+    if (inShell && process.argv[2] !== 'serve') process.stdout.write('', () => process.exit());
+  },
+  (e) => {
+    console.error(e instanceof Error ? e.message : e);
+    process.exit(1);
+  },
+);
