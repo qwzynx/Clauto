@@ -57,6 +57,9 @@ export const ui = $state({
   followUp: null as number | null,
   /** Bump to ask the composer to focus itself: ui.focusComposer++ */
   focusComposer: 0,
+  /** The floating prompt window: open, and folded down to its title bar. */
+  composerOpen: false,
+  composerMin: false,
   paletteOpen: false,
   shortcutsOpen: false,
   /** The status popover (desktop) / sheet (phone). */

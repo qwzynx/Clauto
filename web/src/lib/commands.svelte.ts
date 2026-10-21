@@ -50,11 +50,10 @@ export const SETTINGS_SECTIONS: [string, string][] = [
 /** Go to the dashboard and focus the composer (the `/` key, the New prompt buttons). */
 export async function newPrompt() {
   ui.paletteOpen = false;
-  if (route.parts.length) {
-    go('/');
-    await tick();
-    await new Promise((r) => setTimeout(r, 140));
-  }
+  // The prompt window floats over whatever page is open: no need to go anywhere first.
+  ui.composerOpen = true;
+  ui.composerMin = false;
+  await tick();
   ui.focusComposer++;
 }
 

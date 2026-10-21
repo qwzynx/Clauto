@@ -5,6 +5,9 @@
   import Toasts from '../components/Toasts.svelte';
   import RouteSkeleton from '../ui/RouteSkeleton.svelte';
   import TopBar from './TopBar.svelte';
+  import Sidebar from './Sidebar.svelte';
+  import PlayerBar from './PlayerBar.svelte';
+  import ComposeWindow from './ComposeWindow.svelte';
   import TabBar from './TabBar.svelte';
   import OfflineBanner from './OfflineBanner.svelte';
   import CommandPalette from './CommandPalette.svelte';
@@ -29,11 +32,12 @@
   let { children }: { children: Snippet } = $props();
 
   let main = $state<HTMLElement>();
+  // The status panel opens from the player bar's gauges, on every layout.
   let statusEl = $state<HTMLButtonElement>();
 
   const mode = $derived(media.phone ? 'phone' : 'wide');
   const page = $derived(route.parts[0] ?? '');
-  const wide = $derived(page === '' || page === '_kit');
+  const wide = $derived(page === '' || page === '_kit' || page === 'insights');
   // Remount (and replay the page entrance) when the page changes; Settings keeps its state across sections.
   const pageKey = $derived(routeKey(route.parts));
   // Where the page sits: its place in the navigation, then one step deeper for a run or a project.
@@ -52,7 +56,7 @@
   );
 
   // ---- title: focus the h1 on navigation, keep the top bar's copy ----------
-  onMount(() => (main ? watchTitle(main, () => (media.phone ? 52 : 56)) : undefined));
+  onMount(() => (main ? watchTitle(main, () => (layout.sidebar ? 0 : media.phone ? 52 : 56)) : undefined));
   let firstRoute = true;
   let announce = $state('');
   $effect(() => {
@@ -87,7 +91,7 @@
       shortcut({ keys: '/', when: noModal, label: 'Focus the prompt', group: 'General', run: () => void newPrompt() }),
       shortcut({ keys: '?', when: noModal, label: 'Keyboard shortcuts', group: 'General', run: () => (ui.shortcutsOpen = true) }),
       ...(
-        [['d', '/', 'Home'], ['p', '/projects', 'Projects'], ['h', '/history', 'History'], ['r', '/history?view=runs', 'History: Runs'], ['s', '/settings', 'Settings']] as const
+        [['d', '/', 'Home'], ['p', '/projects', 'Projects'], ['h', '/history', 'History'], ['r', '/history?view=runs', 'History: Runs'], ['i', '/insights', 'Insights'], ['s', '/settings', 'Settings']] as const
       ).map(([k, path, label]) => shortcut({ keys: `g ${k}`, when: noModal, label, group: 'Go to', run: () => go(path) })),
     ]);
     return () => offs.forEach((off) => off());
@@ -99,12 +103,13 @@
   }
 </script>
 
-<div class="shell {mode}" class:dock={layout.dock} class:dashboard={page === ''}>
+<div class="shell {mode}" class:dock={layout.dock} class:side={layout.sidebar} class:dashboard={page === ''}>
   <a class="skip" href="#main-content" onclick={skipToMain}>Skip to content</a>
   <div class="backdrop" aria-hidden="true"></div>
 
+  {#if layout.sidebar}<Sidebar />{/if}
   <div class="col">
-    <TopBar bind:statusEl />
+    {#if !layout.sidebar}<TopBar />{/if}
     <OfflineBanner />
     <main id="main-content" bind:this={main} tabindex="-1" class="main" aria-label="Page content">
       <!-- The loading skeleton and the first real page share one grid cell, so the skeleton fades out as the page fades in. -->
@@ -136,6 +141,8 @@
   {#if layout.dock}
     <TabBar wide={!media.phone} />
   {/if}
+  <PlayerBar bind:el={statusEl} />
+  <ComposeWindow />
 
   <div class="sr-only" role="status" aria-live="polite">{announce}</div>
 
@@ -148,11 +155,22 @@
 </div>
 
 <style>
+  /* The player bar is on every layout: at the foot of the window, or over the tab bar where there is one.
+     --player-h is the room it takes; --tabbar-h is everything at the bottom that content and toasts keep clear of. */
   .shell {
     --gutter: max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
     --topbar-h: calc(56px + env(safe-area-inset-top));
-    --tabbar-h: 0px;
+    --player-size: 72px;
+    --player-bottom: 0px;
+    --player-h: calc(var(--player-size) + env(safe-area-inset-bottom));
+    --tabbar-h: var(--player-h);
     min-height: 100dvh;
+  }
+  .shell.side {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    --topbar-h: 0px;
   }
   .shell.phone {
     --topbar-h: calc(52px + env(safe-area-inset-top));
@@ -163,7 +181,10 @@
   .shell.dock {
     --tabbar-size: 64px;
     --tabbar-gap: max(12px, calc(env(safe-area-inset-bottom) - 6px));
-    --tabbar-h: calc(var(--tabbar-size) + var(--tabbar-gap));
+    --player-size: 60px;
+    --player-bottom: calc(var(--tabbar-size) + var(--tabbar-gap) + 8px);
+    --player-h: calc(var(--player-size) + 8px);
+    --tabbar-h: calc(var(--tabbar-size) + var(--tabbar-gap) + var(--player-h));
   }
   .shell.dock.wide {
     --tabbar-gap: max(16px, calc(env(safe-area-inset-bottom) - 4px));
@@ -188,10 +209,12 @@
     min-width: 0;
   }
   .main {
-    padding: 20px var(--gutter) 64px;
+    padding: 20px var(--gutter) calc(var(--tabbar-h) + 40px);
     outline: none;
   }
-  .dashboard .main { padding-top: 12px; padding-bottom: 12px; }
+  .side .main {
+    padding-top: 26px;
+  }
   .swap {
     display: grid;
   }
@@ -226,6 +249,9 @@
   @media (pointer: coarse) {
     :global(body:has(:is(textarea, select, input:not([type='checkbox']):not([type='radio']):not([type='range'])):focus)) .shell.dock {
       --tabbar-h: 0px;
+    }
+    :global(body:has(:is(textarea, select, input:not([type='checkbox']):not([type='radio']):not([type='range'])):focus)) .shell.dock :global(.player) {
+      visibility: hidden;
     }
   }
 </style>

@@ -31,7 +31,14 @@
   import { pct } from '../../lib/format.ts';
   import { tooltip } from '../../lib/tooltip.ts';
 
-  let { s, class: cls = '', style = undefined }: { s: AppState; class?: string; style?: string } = $props();
+  // In the floating prompt window it also gets the window's own buttons: fold down to the title bar, and close.
+  let {
+    s,
+    class: cls = '',
+    style = undefined,
+    onminimize = undefined,
+    onclose = undefined,
+  }: { s: AppState; class?: string; style?: string; onminimize?: () => void; onclose?: () => void } = $props();
 
   // Existing storage keys: clauto-draft, clauto-dial, clauto-project (+ clauto.ui.manual).
   const draft = persisted<string>(PREF.draft, '');
@@ -250,6 +257,8 @@
           <Select id="prompt-provider" label="Prompt provider" size="sm" inline bind:value={provider.value} disabled={running || ui.followUp !== null} options={s.settings.providers.map((p) => ({ value: p, label: PROVIDER_SHORT[p] }))} onchange={() => { manual = {}; est = null; }} />
         {/if}
         <ProjectPicker projects={s.projects} bind:value={project.value} />
+        {#if onminimize}<button type="button" class="btn btn-ghost btn-icon btn-sm" aria-label="Fold the prompt window" onclick={onminimize}><Icon name="minus" size={16} /></button>{/if}
+        {#if onclose}<button type="button" class="btn btn-ghost btn-icon btn-sm" aria-label="Close the prompt window" onclick={onclose}><Icon name="close" size={16} /></button>{/if}
       {/snippet}
     </PanelHeader>
 

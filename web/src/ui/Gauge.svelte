@@ -21,7 +21,7 @@
     /** e.g. "autopilot budget" → aria "…; autopilot budget 60%" */
     limitLabel?: string;
     estimate?: { lo: number; hi: number } | null;
-    size?: 'xs' | 'sm' | 'md' | 'lg';
+    size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
     /** What is measured, e.g. "5-hour window". */
     label: string;
     /** Caption under the number; default "of 60%" / "over 60%" from the limit. */
@@ -29,7 +29,7 @@
     center?: Snippet;
   } = $props();
 
-  const dims = { xs: [20, 2.5], sm: [56, 4], md: [92, 6], lg: [110, 7] } as const;
+  const dims = { xs: [20, 2.5], sm: [56, 4], md: [92, 6], lg: [112, 7], xl: [164, 9] } as const;
   const px = $derived(dims[size][0]);
   const sw = $derived(dims[size][1]);
   const dotR = $derived(size === 'xs' ? 2 : sw / 2 + 1);
@@ -41,7 +41,7 @@
   const ticks = $derived(Array.from({ length: 25 }, (_, i) => {
     const a = (135 + i * 270 / 24) * Math.PI / 180;
     const outer = r - sw - 1;
-    const inner = outer - (i % 4 === 0 ? 4 : 2);
+    const inner = outer - (i % 4 === 0 ? 4 : 2) * (px > 140 ? 1.4 : 1);
     return { x1: c + outer * Math.cos(a), y1: c + outer * Math.sin(a), x2: c + inner * Math.cos(a), y2: c + inner * Math.sin(a), major: i % 4 === 0 };
   }));
 
@@ -79,7 +79,7 @@
   aria-valuetext={valueText}
 >
   <svg width={px} height={px} viewBox="0 0 {px} {px}" fill="none" aria-hidden="true">
-    {#if size === 'md' || size === 'lg'}
+    {#if size === 'md' || size === 'lg' || size === 'xl'}
       <circle cx={c} cy={c} r={r - sw - 9} class="gauge-face" />
       {#each ticks as t}<line x1={t.x1} y1={t.y1} x2={t.x2} y2={t.y2} class="gauge-tick" class:major={t.major} />{/each}
     {/if}
@@ -113,7 +113,7 @@
       {#if center}
         {@render center()}
       {:else}
-        <span class={size === 'lg' ? 't-num-lg' : size === 'md' ? 't-num-md' : 'gauge-num-sm'}>
+        <span class={size === 'xl' ? 'gauge-num-xl' : size === 'lg' ? 't-num-lg' : size === 'md' ? 't-num-md' : 'gauge-num-sm'}>
           {#if v === null}–{:else}<NumberTicker value={value} />{/if}
         </span>
         {#if subText && size !== 'sm'}<span class="gauge-sub" class:over>{subText}</span>{/if}
@@ -180,6 +180,17 @@
     font-weight: 650;
     letter-spacing: -0.01em;
     font-variant-numeric: tabular-nums;
+  }
+  .gauge-num-xl {
+    font-size: calc(32px * min(var(--fs, 1), 1.25));
+    line-height: calc(36px * min(var(--fs, 1), 1.25));
+    font-weight: 650;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
+  }
+  .gauge-xl .gauge-sub {
+    font-size: calc(11.5px * min(var(--fs, 1), 1.25));
+    line-height: calc(16px * min(var(--fs, 1), 1.25));
   }
   .gauge-sub {
     margin-top: 0;

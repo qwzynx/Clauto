@@ -27,9 +27,13 @@ export const layout = {
   get dock(): boolean {
     return media.phone || (media.coarse && !media.desktop);
   },
-  /** In the top bar: a window 768px or wider with a mouse or trackpad (icons alone below 1280px). */
+  /** In a sidebar beside the page: a window 1024px or wider with a mouse or trackpad. */
+  get sidebar(): boolean {
+    return !layout.dock && media.lg;
+  },
+  /** In the top bar: a window 768–1023px wide with a mouse or trackpad (icons alone). */
   get topnav(): boolean {
-    return !layout.dock;
+    return !layout.dock && !media.lg;
   },
 };
 

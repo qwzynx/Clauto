@@ -7,16 +7,16 @@
   .panel-compact { padding: 6px 14px; }
   .panel-flush { padding: 0; }
   .panel, .card {
-    box-shadow: inset 0 1px 0 var(--highlight), 0 5px 18px -12px rgb(0 0 0 / .25);
+    box-shadow: 0 1px 2px rgb(0 0 0 / .04), 0 8px 24px -18px rgb(0 0 0 / .3);
   }
   .btn-primary {
-    background: linear-gradient(180deg, var(--usage-solid), color-mix(in srgb, var(--usage-solid) 88%, black));
+    background: var(--usage-solid);
     color: white;
-    border: 1px solid color-mix(in srgb, var(--usage) 70%, var(--line));
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / .15), 0 3px 10px -5px var(--usage);
+    border: 1px solid var(--usage-solid);
+    box-shadow: 0 1px 2px rgb(0 0 0 / .12), inset 0 1px 0 rgb(255 255 255 / .12);
   }
   /* Hover brightens and deepens the glow; pressing dips it like every other control (components.css .btn:active). */
-  .btn-primary:hover:not(:disabled) { background: linear-gradient(180deg, color-mix(in srgb, var(--usage-solid) 92%, white), var(--usage-solid)); border-color: color-mix(in srgb, var(--usage) 85%, var(--line)); box-shadow: inset 0 1px 0 rgb(255 255 255 / .18), 0 4px 14px -5px var(--usage); }
+  .btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--usage-solid) 90%, white); border-color: color-mix(in srgb, var(--usage-solid) 90%, white); }
   .btn-primary:disabled { opacity: .45; box-shadow: none; }
   .input { border-radius: var(--r-md); }
   .t-section { font-weight: 600; letter-spacing: -.025em; }
@@ -26,8 +26,8 @@
     display: inline-flex; align-items: center; justify-content: space-between; gap: 12px;
     width: 100%; min-width: 0; min-height: var(--ctl-md); padding: 4px 12px 4px 15px;
     border: 1px solid var(--line); border-radius: var(--r-full);
-    background: linear-gradient(180deg, var(--surface-1-top), var(--surface-2));
-    box-shadow: inset 0 1px 0 var(--highlight), 0 1px 2px rgb(0 0 0 / .06);
+    background: var(--surface-1-top);
+    box-shadow: 0 1px 2px rgb(0 0 0 / .05);
     color: var(--ink-2); text-align: left;
     font-size: calc(13px * var(--fs)); line-height: calc(18px * var(--fs)); font-weight: 500;
     transition: border-color var(--dur-2), background-color var(--dur-2), box-shadow var(--dur-2), color var(--dur-2);
@@ -51,28 +51,9 @@
 
 .backdrop::before { height: 100%; background-size: 24px 24px; opacity: .5; }
 
-@media (min-width: 1024px) {
-  .dash .ph { margin-bottom: 10px; }
-  .dash .overview-panel { min-height: 238px; }
-}
-/* Laptop-height viewports keep the everyday controls in one view. Expanded details,
-   long run output and larger accessibility text still grow naturally. */
+/* Laptop-height viewports: a compact top bar on every page, so it never changes height between pages. */
 @media (min-width: 1024px) and (max-height: 800px) {
-  /* The compact top bar is on every page, not only the dashboard: it must not change height when you change page. */
   :root .shell.wide { --topbar-h: calc(48px + env(safe-area-inset-top)); }
-  :root .shell.dashboard main.main { padding-top: 8px; padding-bottom: 8px; }
-  :root .shell.dashboard .dash { gap: 8px; }
-  :root .shell.dashboard .dash .dash-heading h1 { font-size: calc(24px * var(--fs)); }
-  :root .shell.dashboard .dash .dash-footer { line-height: 13px; }
-  :root .shell.dashboard .dash .panel { padding: 12px 14px; }
-  :root .shell.dashboard .dash .panel-compact { padding: 4px 12px; }
-  :root .shell.dashboard .dash .ph { margin-bottom: 6px; }
-  :root .shell.dashboard .dash .workspace-panel { padding: 6px 14px 10px; }
-  :root .shell.dashboard .dash .workspace-body .panel { padding: 0; }
-  :root .shell.dashboard .dash .workspace-body .activity-panel { padding-top: 8px; }
-  :root .shell.dashboard .dash .standby { margin-top: 8px; padding: 6px 8px; }
-  :root .shell.dashboard .dash .dial-label { margin-bottom: 8px; }
-  :root .shell.dashboard .dash .instrument { --gauge-size: 84px; }
 }
 @media (prefers-reduced-transparency: reduce) {
   .backdrop::before { display: none; }

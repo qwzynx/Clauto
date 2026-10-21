@@ -127,11 +127,11 @@
     border-top: 0;
     padding-top: 2px;
   }
-  @media (min-width: 1024px) {
-    /* beside the prompt: the list scrolls inside the row height the prompt sets */
-    .body {
-      min-height: 150px;
-    }
+  /* The panel always has a set height (the Cockpit gives it one): the list scrolls inside it. */
+  .body {
+    min-height: 150px;
+  }
+  @media all {
     .scroll {
       position: absolute;
       inset: 0;

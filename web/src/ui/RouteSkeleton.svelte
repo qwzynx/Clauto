@@ -27,15 +27,17 @@
 
 <div class="rs" aria-busy="true" aria-label="Loading">
   {#if route === 'dashboard'}
+    <!-- The Cockpit's frame: the briefing, the card beside the gauges, then Up next beside Activity. -->
     <div class="dash">
-      <div class="panel now">
-        <Skeleton w={120} h={11} />
-        <div class="gauges">{@render track(84, 8)}{@render track(84, 8)}</div>
-        <div class="lanes"><Skeleton h={8} r={999} /><Skeleton w="80%" h={8} r={999} /><Skeleton w="60%" h={8} r={999} /></div>
+      <div class="brief"><Skeleton w={200} h={12} /><Skeleton w="70%" h={22} class="mt-s" /></div>
+      <div class="row">
+        <div class="panel main"><Skeleton w={110} h={11} /><Skeleton w="60%" h={26} class="mt" /><Skeleton h={4} r={2} class="mt" /><Skeleton h={150} r={12} class="mt" /></div>
+        <div class="panel side">{#each [0, 1] as k (k)}<div class="gauges">{@render track(164, 9)}{@render track(112, 7)}</div>{/each}</div>
       </div>
-      <div class="panel"><Skeleton w={90} h={11} /><Skeleton h={88} r={10} class="mt" /><div class="btnrow"><Skeleton w={96} h={36} r={10} /></div></div>
-      <div class="panel">{@render listRows(5)}</div>
-      <div class="panel"><Skeleton w={110} h={11} /><Skeleton h={120} r={10} class="mt" /></div>
+      <div class="row">
+        <div class="panel panel-flush main">{@render listRows(5)}</div>
+        <div class="panel panel-flush side">{@render listRows(4)}</div>
+      </div>
     </div>
   {:else if route === 'project' || route === 'settings'}
     <div class="form">
@@ -72,31 +74,32 @@
     margin-bottom: 10px;
   }
   .dash {
-    display: grid;
-    gap: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
   }
-  @media (min-width: 768px) {
-    .dash {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 16px;
-    }
-    .now {
-      grid-column: 1 / -1;
-    }
+  .brief {
+    min-height: 56px;
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 20px;
+  }
+  .main {
+    flex: 999 1 560px;
+    min-width: 0;
+  }
+  .side {
+    flex: 1 1 360px;
+    min-width: 0;
   }
   .gauges {
     display: flex;
-    gap: 24px;
-    margin: 16px 0;
-  }
-  .lanes {
-    display: grid;
-    gap: 10px;
-  }
-  .btnrow {
-    display: flex;
-    justify-content: flex-end;
-    margin-top: 12px;
+    align-items: flex-end;
+    justify-content: space-evenly;
+    gap: 16px;
+    margin: 22px 0;
   }
   .sk-row {
     display: grid;

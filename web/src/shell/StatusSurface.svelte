@@ -4,13 +4,11 @@
   import Popover from '../ui/Popover.svelte';
   import StatusPanel from './StatusPanel.svelte';
   import { ui } from '../lib/store.svelte.ts';
-  import { route } from '../lib/router.svelte.ts';
   import { media } from '../lib/media.svelte.ts';
 
-  // The status popover (≥768, anchored to the top-bar cluster) or the status sheet (phone).
-  // While the cluster is hidden (dashboard, Now in view) there is nothing to anchor to: a dialog.
+  // The status popover (≥768, opening up from the player bar's gauges) or the status sheet (phone).
   let { anchor }: { anchor: HTMLElement | undefined } = $props();
-  const fits = $derived(media.phone || !anchor || (route.parts.length === 0 && ui.nowVisible));
+  const fits = $derived(media.phone || !anchor);
   // Decided when it opens, so scrolling Now in and out never swaps the surface under the person.
   let frozen = $state<boolean | null>(null);
   $effect.pre(() => {
@@ -26,7 +24,7 @@
     <StatusPanel onclose={close} />
   </Dialog>
 {:else}
-  <Popover bind:open={ui.statusOpen} {anchor} placement="bottom-end" width={368} label="Autopilot and usage">
+  <Popover bind:open={ui.statusOpen} {anchor} placement="top-end" width={368} label="Autopilot and usage">
     <StatusPanel onclose={close} />
   </Popover>
 {/if}

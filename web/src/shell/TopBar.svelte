@@ -1,7 +1,6 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
   import Keys from './Keys.svelte';
-  import StatusCluster from './StatusCluster.svelte';
   import TopNav from './TopNav.svelte';
   import AppMenu from './AppMenu.svelte';
   import { app, ui } from '../lib/store.svelte.ts';
@@ -12,7 +11,7 @@
   import { pageTitle } from './pagetitle.svelte.ts';
   import { keyLabels } from '../lib/shortcuts.svelte.ts';
 
-  let { statusEl = $bindable<HTMLButtonElement | undefined>(undefined) }: { statusEl?: HTMLButtonElement } = $props();
+  // Status and usage live in the player bar at the foot of the window.
 
   const onDash = $derived(route.parts.length === 0);
   const now = $derived(new Date(app.now));
@@ -22,8 +21,6 @@
   });
   const dateLong = $derived(now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }));
   const dateShort = $derived(now.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }));
-  // The dashboard's Now panel carries the status itself while it is on screen.
-  const statusHidden = $derived(onDash && ui.nowVisible);
   const showTitle = $derived(!onDash && !pageTitle.visible && !!pageTitle.text);
 
   let scrolled = $state(false);
@@ -57,9 +54,6 @@
         <Icon name="pencil" size={18} />
       </button>
     {/if}
-    <div class="status" class:hidden={statusHidden} inert={statusHidden}>
-      <StatusCluster compact={media.phone} bind:el={statusEl} />
-    </div>
     {#if !media.phone}
       <button class="btn btn-ghost palette-btn" type="button" onclick={() => (ui.paletteOpen = true)} aria-label="Search and commands" use:tooltip={`Search and commands · ${keyLabels('mod+k').join(' ')}`}>
         <Icon name="search" size={16} /><Keys keys="mod+k" />
@@ -169,21 +163,6 @@
     align-items: center;
     gap: 6px;
     flex-shrink: 0;
-  }
-  .status {
-    transition:
-      opacity var(--dur-3) var(--ease-out),
-      transform var(--dur-3) var(--ease-out),
-      visibility 0s;
-  }
-  .status.hidden {
-    opacity: 0;
-    transform: translateY(4px);
-    visibility: hidden;
-    transition:
-      opacity var(--dur-3) var(--ease-out),
-      transform var(--dur-3) var(--ease-out),
-      visibility 0s var(--dur-3);
   }
   .palette-btn {
     gap: 8px;

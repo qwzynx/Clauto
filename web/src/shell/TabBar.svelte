@@ -81,14 +81,14 @@
   .track {
     position: relative;
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     height: 100%;
   }
   /* The current page's pill: one column wide, moved by transform, so it glides from tab to tab with a little overshoot. */
   .pill-col {
     position: absolute;
     inset: 0 auto 0 0;
-    width: 20%;
+    width: 16%;
     padding: 0 2px;
     transform: translateX(calc(var(--idx) * 100%));
     pointer-events: none;

@@ -1,6 +1,6 @@
-/** The four destinations, in the same order everywhere. */
+/** The destinations, in the same order everywhere. */
 export interface NavItem {
-  id: 'dashboard' | 'history' | 'projects' | 'settings';
+  id: 'dashboard' | 'history' | 'projects' | 'insights' | 'settings';
   href: string;
   /** route.parts[0] */
   match: string;
@@ -12,9 +12,10 @@ export interface NavItem {
 }
 
 export const NAV: NavItem[] = [
-  { id: 'dashboard', href: '#/', match: '', icon: 'home', label: 'Home', short: 'Home' },
+  { id: 'dashboard', href: '#/', match: '', icon: 'gauge', label: 'Cockpit', short: 'Cockpit' },
   { id: 'projects', href: '#/projects', match: 'projects', icon: 'folder', label: 'Projects', short: 'Projects' },
   { id: 'history', href: '#/history', match: 'history', icon: 'history', label: 'History', short: 'History' },
+  { id: 'insights', href: '#/insights', match: 'insights', icon: 'chart', label: 'Insights', short: 'Insights' },
   { id: 'settings', href: '#/settings', match: 'settings', icon: 'settings', label: 'Settings', short: 'Settings' },
 ];
 

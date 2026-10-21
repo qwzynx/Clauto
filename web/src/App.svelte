@@ -14,6 +14,7 @@
   import Projects from './routes/Projects.svelte';
   import ProjectEdit from './routes/ProjectEdit.svelte';
   import Settings from './routes/Settings.svelte';
+  import Insights from './routes/Insights.svelte';
   import Privacy from './routes/Privacy.svelte';
   import Widget from './routes/Widget.svelte';
   import { announceUpdate, checkUpdates, observeUpdate } from './lib/updates.svelte.ts';
@@ -81,6 +82,8 @@
       <Projects />
     {:else if page === 'projects' && (arg === 'new' || isId(arg))}
       <ProjectEdit id={arg === 'new' ? null : Number(arg)} />
+    {:else if page === 'insights' && arg === undefined}
+      <Insights />
     {:else if page === 'settings'}
       <Settings />
     {:else if page === 'privacy' && arg === undefined}
