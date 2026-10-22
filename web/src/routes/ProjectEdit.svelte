@@ -81,6 +81,15 @@
   let dropConflict = $state<string | null>(null);
   let importing = $state(false);
   let dragDepth = $state(0);
+  // A new board in Clauto's own folder: made at once for a project, or once a new project is added (fresh).
+  let newAsk = $state(false);
+  let creating = $state<'kanban' | 'list' | null>(null);
+  let fresh = $state<'kanban' | 'list' | null>(null);
+  let dataDir = $state('');
+  // Deleting the board file leaves the project without a board, which autopilot skips.
+  let deleteAsk = $state(false);
+  let deleting = $state(false);
+  let deleteError = $state('');
 
   const project = $derived(id === null ? undefined : app.state?.projects.find((p) => p.id === id));
   const ready = $derived(app.state?.boards.find((b) => b.projectId === id)?.ready ?? 0);
@@ -96,6 +105,7 @@
       if (want === null) {
         loadedFor = null;
         pending = null;
+        fresh = null;
         form = { ...blank };
         pinModel = false;
         baseline = norm(form, false);
@@ -114,7 +124,7 @@
   });
 
   onMount(() => {
-    api.get<{ defaultTools: string[] }>('/system').then((s) => (defaults = s.defaultTools)).catch(() => {});
+    api.get<{ defaultTools: string[]; dataDir: string }>('/system').then((s) => ((defaults = s.defaultTools), (dataDir = s.dataDir))).catch(() => {});
     api.get<string[]>('/models').then((m) => (models = m)).catch(() => {});
   });
 
@@ -135,7 +145,7 @@
   );
 
   // ---- unsaved changes: closing the tab or opening another page asks first ----
-  const dirty = $derived(id === null ? !!pending || JSON.stringify(current) !== JSON.stringify(norm(blank, false)) : changed.length > 0);
+  const dirty = $derived(id === null ? !!pending || !!fresh || JSON.stringify(current) !== JSON.stringify(norm(blank, false)) : changed.length > 0);
   let leaving = false; // saved, added or removed: the navigation that follows is ours, not a loss
   $effect(() => {
     if (!dirty) return;
@@ -154,7 +164,17 @@
   const errors = $derived({
     name: form.name.trim() ? '' : 'Give the project a name.',
     dir: !form.dir.trim() ? 'Enter the path to the git repository.' : !isAbs(form.dir) ? 'Use an absolute path, like /home/you/code/my-app.' : '',
-    kanbanPath: pending ? '' : !form.kanbanPath.trim() ? 'Enter the Kanban board file, or the folder it is in, or drop a .md file on this page.' : !isAbs(form.kanbanPath) ? 'Use an absolute path, like /home/you/Vault/Board.md.' : '',
+    // An existing project may be left without a board (its file deleted): the check below warns that autopilot skips it.
+    kanbanPath:
+      pending || fresh
+        ? ''
+        : !form.kanbanPath.trim()
+          ? id === null
+            ? 'Enter the Kanban board file or the folder it is in, drop a .md file on this page, or create a new board.'
+            : ''
+          : !isAbs(form.kanbanPath)
+            ? 'Use an absolute path, like /home/you/Vault/Board.md.'
+            : '',
   });
   const valid = $derived(!errors.name && !errors.dir && !errors.kanbanPath);
   const shown = (k: keyof typeof errors) => (touched[k] || submitted ? errors[k] : '');
@@ -210,12 +230,19 @@
     try {
       if (id === null) {
         // A dropped file goes into the project folder: the project starts out pointing there and the import makes it the board.
-        const p = await api.post<Project>('/projects', pending ? { ...body, kanbanPath: body.dir } : body);
+        // A new board starts in Clauto's folder once the project exists, named after it.
+        const p = await api.post<Project>('/projects', pending ? { ...body, kanbanPath: body.dir } : fresh ? { ...body, kanbanPath: '' } : body);
         if (pending) {
           try {
             await api.post<Project>(`/projects/${p.id}/board/import`, pending);
           } catch (e) {
             toast('error', `${pending.name} isn't the board yet`, `${(e as Error).message} Drop the file on the project again to choose what to do.`);
+          }
+        } else if (fresh) {
+          try {
+            await api.post<Project>(`/projects/${p.id}/board/create`, { format: fresh });
+          } catch (e) {
+            toast('error', "The board wasn't created", `${(e as Error).message} Create it from the project's settings.`);
           }
         }
         toast('info', 'Project added', p.name);
@@ -244,6 +271,11 @@
     initing = format;
     try {
       board = await api.post<BoardView>(`/projects/${id}/board/init`, { format });
+      // A project without a board gets one in Clauto's folder, which is now its kanban path.
+      if (!baseline.kanbanPath) {
+        form.kanbanPath = board.path;
+        baseline = { ...baseline, kanbanPath: board.path };
+      }
       toast('info', 'Board ready', board.format === 'list' ? 'A plain task list: add tasks under its sections.' : 'The standard lanes are on the board.');
       refresh();
     } catch (e) {
@@ -253,10 +285,57 @@
     }
   }
 
+  // ---- a new board in Clauto's own folder ----
+  const sep = $derived(dataDir.includes('\\') ? '\\' : '/');
+  const appFolder = $derived(dataDir ? `${dataDir}${sep}boards` : "Clauto's data folder");
+  const inApp = (path: string | null | undefined) => !!path && !!dataDir && path.toLowerCase().startsWith(`${appFolder}${sep}`.toLowerCase());
+  async function newBoard(format: 'kanban' | 'list') {
+    if (id === null) {
+      fresh = format;
+      pending = null;
+      touched.kanbanPath = true;
+      newAsk = false;
+      return;
+    }
+    creating = format;
+    try {
+      const p = await api.post<Project>(`/projects/${id}/board/create`, { format });
+      form.kanbanPath = p.kanbanPath;
+      baseline = { ...baseline, kanbanPath: p.kanbanPath };
+      toast('info', 'Board created', p.kanbanPath);
+      newAsk = false;
+      refresh();
+    } catch (e) {
+      toast('error', 'Could not create the board', (e as Error).message);
+    } finally {
+      creating = null;
+    }
+  }
+
+  // ---- deleting the board file ----
+  const cardCount = $derived(board?.lanes.reduce((n, l) => n + l.cards.length, 0) ?? 0);
+  async function deleteBoard() {
+    deleting = true;
+    deleteError = '';
+    try {
+      const r = await api.del<{ deleted: string }>(`/projects/${id}/board`);
+      form.kanbanPath = '';
+      baseline = { ...baseline, kanbanPath: '' };
+      toast('info', 'Board file deleted', `${r.deleted}. Autopilot skips ${form.name || 'this project'} until it has a board again.`);
+      deleteAsk = false;
+      refresh();
+    } catch (e) {
+      // 409: autopilot or a push is working on one of its cards. The server's text says what to do.
+      deleteError = (e as Error).message;
+    } finally {
+      deleting = false;
+    }
+  }
+
   // ---- a Markdown file dropped anywhere on the page becomes the board ----
   const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files');
   // Not while a dialog is up: the board editor takes its own drops, and the others have nothing to do with a file.
-  const dropReady = $derived(!editing && !dropAsk && !reviewing && !browsing && !(id !== null && !project));
+  const dropReady = $derived(!editing && !dropAsk && !newAsk && !deleteAsk && !reviewing && !browsing && !(id !== null && !project));
   function ondragenter(e: DragEvent) {
     if (!hasFiles(e) || !dropReady) return;
     e.preventDefault();
@@ -283,6 +362,7 @@
     const file = { name: f.name, text: await f.text() };
     if (id === null) {
       pending = file;
+      fresh = null;
       touched.kanbanPath = true;
       return;
     }
@@ -431,7 +511,9 @@
             layout="row"
             hint={pending
               ? 'Saved in the project folder when you add the project, and used as its board. Clauto reads and writes only this file.'
-              : "An Obsidian Kanban board, or any Markdown task list (## sections with - bullets, like a TODO.md), or the folder it's in. Or drop a .md file on this page. Clauto reads and writes only this file."}
+              : fresh
+                ? `Created in ${appFolder} when you add the project, and used as its board.`
+                : "An Obsidian Kanban board, or any Markdown task list (## sections with - bullets, like a TODO.md), or the folder it's in. Or drop a .md file on this page, or press New to start one in Clauto's folder. Clauto reads and writes only this file."}
             error={shown('kanbanPath')}
           >
             {#if pending}
@@ -439,10 +521,16 @@
                 <div class="input dropped" id="f-kanban" role="status"><Icon name="file-text" size={16} /><span class="dn" title={pending.name}>{pending.name}</span><span class="dl">dropped</span></div>
                 <button type="button" class="btn btn-secondary" onclick={() => (pending = null)}><Icon name="close" size={16} />Remove</button>
               </div>
+            {:else if fresh}
+              <div class="pathrow">
+                <div class="input dropped" id="f-kanban" role="status"><Icon name={fresh === 'list' ? 'file-text' : 'board'} size={16} /><span class="dn plain">{fresh === 'list' ? 'New task list' : 'New Kanban board'}</span><span class="dl">in Clauto's folder</span></div>
+                <button type="button" class="btn btn-secondary" onclick={() => (fresh = null)}><Icon name="close" size={16} />Remove</button>
+              </div>
             {:else}
             <div class="pathrow">
-              <input id="f-kanban" class="input input-mono" bind:value={form.kanbanPath} onblur={blur('kanbanPath')} placeholder="/home/you/Vault/Projects/My app/Board.md" spellcheck="false" autocapitalize="off" autocomplete="off" required />
+              <input id="f-kanban" class="input input-mono" bind:value={form.kanbanPath} onblur={blur('kanbanPath')} placeholder={id === null ? '/home/you/Vault/Projects/My app/Board.md' : 'No board'} spellcheck="false" autocapitalize="off" autocomplete="off" required={id === null} />
               <button type="button" class="btn btn-secondary" onclick={() => browse('kanbanPath')}><Icon name="folder" size={16} />Browse</button>
+              <button type="button" class="btn btn-secondary" onclick={() => (newAsk = true)} title="Start a new board in Clauto's folder"><Icon name="plus" size={16} />New</button>
             </div>
             {/if}
           </Field>
@@ -464,7 +552,7 @@
                       {#if initing === 'list'}<Spinner size={16} />{:else}<Icon name="file-text" size={16} />{/if}Create task list
                     </button>
                   </div>
-                  <p class="create-note">A Kanban board is for Obsidian's Kanban plugin; a task list is plain Markdown with no plugin settings. Or drop a .md file on this page.</p>
+                  <p class="create-note">A Kanban board is for Obsidian's Kanban plugin; a task list is plain Markdown with no plugin settings.{baseline.kanbanPath ? '' : ` Clauto keeps it in ${appFolder}.`} Or drop a .md file on this page.</p>
                 {:else if check.missingLanes.length}
                   <button type="button" class="btn btn-secondary btn-sm" onclick={() => initBoard()} disabled={!!initing} aria-busy={!!initing || undefined}>
                     {#if initing}<Spinner size={16} />{:else}<Icon name="board" size={16} />{/if}Add missing lanes
@@ -692,7 +780,11 @@
               <button type="button" class="btn btn-ghost" onclick={() => ((confirmDelete = false), (purge = false), (removeError = ''))} disabled={removing}>Cancel</button>
             </div>
           {:else}
-            <button type="button" class="btn btn-danger" onclick={() => (confirmDelete = true)}><Icon name="trash" size={16} />Remove project</button>
+            <div class="danger-acts">
+              <button type="button" class="btn btn-danger" onclick={() => (confirmDelete = true)}><Icon name="trash" size={16} />Remove project</button>
+              <!-- Always here, so nothing moves when the board check comes back. -->
+              <button type="button" class="btn btn-danger" onclick={() => ((deleteError = ''), (deleteAsk = true))} disabled={!check?.board} title={check?.board ? undefined : 'There is no board file to delete'}><Icon name="trash" size={16} />Delete board file</button>
+            </div>
           {/if}
         </Panel>
       </aside>
@@ -732,6 +824,30 @@
     {:else}
       <button type="button" class="btn btn-primary" onclick={() => importDropped()} disabled={importing} aria-busy={importing || undefined}>{#if importing}<Spinner size={16} />{/if}Use as board</button>
     {/if}
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={newAsk} title="New board" size="sm" dismissible={!creating}>
+  <p class="note">Clauto creates it in its own folder, <code>{appFolder}</code>, and uses it as {form.name.trim() || 'this project'}'s board.{id !== null && form.kanbanPath ? " The current board file isn't changed or deleted." : ''}</p>
+  <p class="note sub">A Kanban board is for Obsidian's Kanban plugin; a task list is plain Markdown. You can edit either one here.</p>
+  {#snippet footer()}
+    <button type="button" class="btn btn-ghost" onclick={() => (newAsk = false)} disabled={!!creating}>Cancel</button>
+    <button type="button" class="btn btn-secondary" onclick={() => newBoard('list')} disabled={!!creating} aria-busy={creating === 'list' || undefined}>{#if creating === 'list'}<Spinner size={16} />{:else}<Icon name="file-text" size={16} />{/if}Task list</button>
+    <button type="button" class="btn btn-primary" onclick={() => newBoard('kanban')} disabled={!!creating} aria-busy={creating === 'kanban' || undefined}>{#if creating === 'kanban'}<Spinner size={16} />{:else}<Icon name="board" size={16} />{/if}Kanban board</button>
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={deleteAsk} title="Delete the board file?" size="sm" dismissible={!deleting}>
+  <p class="note">
+    Clauto deletes <code>{check?.board}</code> from disk{cardCount ? `, with its ${plural(cardCount, 'card')}` : ''}. This can't be undone{inApp(check?.board) ? '' : ', and Obsidian and any synced copies lose the file too'}.
+  </p>
+  <div class="callout warn" role="note">
+    <Icon name="alert" size={16} /><span><strong>Autopilot stops taking cards from {form.name || 'this project'}.</strong> It is left without a board and skipped until you create or choose a new one.</span>
+  </div>
+  {#if deleteError}<p class="remove-err" role="alert"><Icon name="circle-x" size={16} /><span>{deleteError}</span></p>{/if}
+  {#snippet footer()}
+    <button type="button" class="btn btn-ghost" onclick={() => (deleteAsk = false)} disabled={deleting}>Cancel</button>
+    <button type="button" class="btn btn-danger-solid" onclick={deleteBoard} disabled={deleting} aria-busy={deleting || undefined}>{#if deleting}<Spinner size={16} />{/if}Delete board file</button>
   {/snippet}
 </Dialog>
 
@@ -790,6 +906,17 @@
     font-size: 0.9em;
     color: var(--ink-2);
   }
+  .note.sub {
+    margin-top: 8px;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(19px * var(--fs, 1));
+    color: var(--ink-3);
+  }
+  .danger-acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
   .dropped {
     display: flex;
     align-items: center;
@@ -807,6 +934,9 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-family: var(--font-mono);
+  }
+  .dn.plain {
+    font-family: inherit;
   }
   .dl {
     margin-left: auto;
@@ -890,13 +1020,15 @@
       gap: 16px;
     }
   }
+  /* Too narrow for the path and its buttons side by side (a project's Settings tab): the buttons go under the path. */
   .pathrow {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     min-width: 0;
   }
   .pathrow .input {
-    flex: 1;
+    flex: 1 1 220px;
     min-width: 0;
   }
   .pathrow .btn {

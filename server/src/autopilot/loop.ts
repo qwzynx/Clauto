@@ -456,7 +456,7 @@ export class Autopilot {
       if (!p.enabled || this.held.has(p.id)) continue;
       const file = this.boardFile(p);
       if (!file) {
-        reasons.push(`${p.name}: board not found`);
+        reasons.push(`${p.name}: ${p.kanbanPath ? 'board not found' : 'no board'}`);
         continue;
       }
       if (!isDir(p.dir)) {

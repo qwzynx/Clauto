@@ -11,11 +11,11 @@
     action = undefined,
     compact = false,
     tone = 'neutral',
-  }: { icon?: string; title: string; description?: string; action?: Snippet; compact?: boolean; tone?: 'neutral' | 'critical' } = $props();
+  }: { icon?: string; title: string; description?: string; action?: Snippet; compact?: boolean; tone?: 'neutral' | 'warning' | 'critical' } = $props();
 </script>
 
-<div class="empty" class:compact role={tone === 'critical' ? 'alert' : undefined}>
-  <span class="empty-icon" class:critical={tone === 'critical'} class:brand={icon === 'brand'}>
+<div class="empty" class:compact role={tone === 'critical' ? 'alert' : tone === 'warning' ? 'status' : undefined}>
+  <span class="empty-icon" class:critical={tone === 'critical'} class:warning={tone === 'warning'} class:brand={icon === 'brand'}>
     {#if icon === 'brand'}<BrandMark size={compact ? 24 : 30} animate />{:else}<Icon name={icon} size={compact ? 18 : 22} />{/if}
   </span>
   <p class="empty-title">{title}</p>
@@ -91,6 +91,15 @@
   .empty-icon.critical::before,
   .empty-icon.critical::after {
     border-color: color-mix(in srgb, var(--critical) 18%, transparent);
+  }
+  .empty-icon.warning {
+    background: var(--warning-wash);
+    color: var(--warning-ink);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 25%, transparent);
+  }
+  .empty-icon.warning::before,
+  .empty-icon.warning::after {
+    border-color: color-mix(in srgb, var(--warning) 18%, transparent);
   }
   .compact .empty-icon {
     width: 36px;

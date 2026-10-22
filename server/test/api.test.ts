@@ -727,6 +727,48 @@ test('a dropped Markdown file is saved in the project folder and becomes the boa
   assert.equal(readFileSync(join(p.dir, 'TODO.md'), 'utf8'), '## Other\n');
 });
 
+test("a board can be created in Clauto's own folder, and a name already there gets a number", async () => {
+  const inst = fixture();
+  const a = await addProject(inst, 'Shop');
+  writeFileSync(a.kanbanPath, '## Old\n\n- keep me\n');
+  const res = await call(inst, `/api/projects/${a.id}/board/create`, { json: { format: 'list' } });
+  assert.equal(res.status, 200);
+  const made = (await res.json()) as { kanbanPath: string };
+  assert.equal(made.kanbanPath, join(process.env.CLAUTO_DATA_DIR!, 'boards', 'Shop.md'));
+  assert.match(readFileSync(made.kanbanPath, 'utf8'), /^## To do$/m);
+  assert.equal(readFileSync(a.kanbanPath, 'utf8'), '## Old\n\n- keep me\n', 'the previous board is left alone');
+  assert.equal(((await (await call(inst, `/api/projects/${a.id}/board`)).json()) as { format: string }).format, 'list');
+
+  const b = await addProject(inst, 'Shop');
+  const again = (await (await call(inst, `/api/projects/${b.id}/board/create`, { json: {} })).json()) as { kanbanPath: string };
+  assert.equal(again.kanbanPath, join(process.env.CLAUTO_DATA_DIR!, 'boards', 'Shop 2.md'));
+  assert.match(readFileSync(again.kanbanPath, 'utf8'), /kanban-plugin/);
+  assert.match(readFileSync(made.kanbanPath, 'utf8'), /^## To do$/m, "the other project's board is untouched");
+});
+
+test('deleting the board file leaves the project without a board, which autopilot skips', async () => {
+  const inst = fixture();
+  const p = await addProject(inst);
+  await call(inst, `/api/projects/${p.id}/board/init`, { method: 'POST', json: { format: 'list' } });
+  const res = await call(inst, `/api/projects/${p.id}/board`, { method: 'DELETE', json: {} });
+  assert.equal(res.status, 200);
+  assert.equal(((await res.json()) as { deleted: string }).deleted, p.kanbanPath);
+  assert.equal(existsSync(p.kanbanPath), false);
+  assert.equal(inst.db.getProject(p.id)!.kanbanPath, '', 'a folder path would otherwise pick up another note');
+  assert.equal(inst.db.getProject(p.id)!.dir, p.dir);
+
+  const check = (await (await call(inst, `/api/projects/${p.id}/check`)).json()) as { ok: boolean; problems: string[] };
+  assert.equal(check.ok, false);
+  assert.match(check.problems.join(' '), /No board: autopilot skips this project/);
+  assert.equal((await call(inst, `/api/projects/${p.id}/board`)).status, 404);
+  assert.equal((await call(inst, `/api/projects/${p.id}/board`, { method: 'DELETE', json: {} })).status, 404);
+
+  // Setting the board up again starts one in Clauto's folder.
+  const init = await call(inst, `/api/projects/${p.id}/board/init`, { method: 'POST', json: {} });
+  assert.equal(init.status, 200);
+  assert.equal(inst.db.getProject(p.id)!.kanbanPath, join(process.env.CLAUTO_DATA_DIR!, 'boards', 'Proj.md'));
+});
+
 // --- reading data ---
 
 test('live state awaits review counts and keeps run events received while loading', { timeout: 5000 }, async () => {

@@ -2,7 +2,7 @@ import { Hono, type Context } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { VERSION } from './version.ts';
 import { homedir, networkInterfaces } from 'node:os';
 import { join, resolve, dirname, isAbsolute, parse } from 'node:path';
@@ -224,6 +224,21 @@ export function createApp(
     }
   }
 
+  /** A new board in Clauto's own folder, made the project's board. A name already taken there gets a number. */
+  function newAppBoard(p: Project, format?: string): Project {
+    const folder = boardsDir();
+    mkdirSync(folder, { recursive: true });
+    const base = safeFileName(p.name);
+    let file = join(folder, `${base}.md`);
+    for (let n = 2; existsSync(file); n++) file = join(folder, `${base} ${n}.md`);
+    store.create(file, format === 'list' ? 'list' : 'kanban');
+    db.updateProject(p.id, normalizeProject({ ...p, kanbanPath: file }));
+    guard.update(db.listProjects(), [dataDir()]);
+    watcher.acknowledge(p.id, file);
+    refreshProjects();
+    return db.getProject(p.id)!;
+  }
+
   function refreshProjects() {
     const projects = db.listProjects();
     guard.update(projects, [dataDir()]);
@@ -241,6 +256,7 @@ export function createApp(
   async function boards(): Promise<AppState['boards']> {
     return Promise.all(db.listProjects().map(async (p) => {
       const ready = await shipper.readyCount(p.id);
+      if (!p.kanbanPath) return { projectId: p.id, counts: {}, next: null, error: NO_BOARD, ready };
       try {
         const file = resolveBoardFile(p.kanbanPath, guard);
         if (!file || !existsSync(file)) return { projectId: p.id, counts: {}, next: null, error: 'board not found', ready };
@@ -781,7 +797,7 @@ export function createApp(
   app.get('/api/projects/:id/board', (c) => {
     const p = db.getProject(Number(c.req.param('id')));
     if (!p) return c.json({ error: 'not found' }, 404);
-    const file = resolveBoardFile(p.kanbanPath, guard);
+    const file = p.kanbanPath ? resolveBoardFile(p.kanbanPath, guard) : null;
     if (!file || !existsSync(file)) return c.json({ error: 'board file not found' }, 404);
     return c.json(store.view(file));
   });
@@ -790,6 +806,8 @@ export function createApp(
     const p = db.getProject(Number(c.req.param('id')));
     if (!p) return c.json({ error: 'not found' }, 404);
     const { format } = await c.req.json<{ format?: string }>().catch(() => ({ format: undefined }));
+    // No board at all (its file was deleted): start one in Clauto's folder.
+    if (!p.kanbanPath) return c.json(store.view(newAppBoard(p, format).kanbanPath));
     let file = resolveBoardFile(p.kanbanPath, guard);
     if (!file && isDir(p.kanbanPath)) file = join(p.kanbanPath, `${safeFileName(p.name)}.md`);
     if (!file) return c.json({ error: 'kanban path must be a .md file or a folder' }, 400);
@@ -803,7 +821,7 @@ export function createApp(
   app.get('/api/projects/:id/board/file', (c) => {
     const p = db.getProject(Number(c.req.param('id')));
     if (!p) return c.json({ error: 'not found' }, 404);
-    const file = resolveBoardFile(p.kanbanPath, guard);
+    const file = p.kanbanPath ? resolveBoardFile(p.kanbanPath, guard) : null;
     if (!file || !existsSync(file)) return c.json({ error: 'board file not found' }, 404);
     const text = readFileSync(file, 'utf8');
     return c.json({ path: file, text, version: hash(text) });
@@ -814,7 +832,7 @@ export function createApp(
     const { text, version } = await c.req.json<{ text: unknown; version?: unknown }>();
     if (typeof text !== 'string') return c.json({ error: 'text must be a string' }, 400);
     if (text.length > MAX_BOARD_CHARS) return c.json({ error: 'The file is too big for a board (2 MB at most).' }, 413);
-    const file = resolveBoardFile(p.kanbanPath, guard);
+    const file = p.kanbanPath ? resolveBoardFile(p.kanbanPath, guard) : null;
     if (!file || !existsSync(file)) return c.json({ error: 'board file not found' }, 404);
     if (hash(readFileSync(file, 'utf8')) !== version) {
       return c.json({ error: 'The board changed since you opened it (autopilot or another editor). Reload it to see the change, then edit again.' }, 409);
@@ -844,6 +862,37 @@ export function createApp(
     connectBoard(db.getProject(id)!);
     refreshProjects();
     return c.json(db.getProject(id));
+  });
+  // A new board kept in Clauto's own data folder, for a project with no vault or board of its own. The previous board
+  // file is left as it is.
+  app.post('/api/projects/:id/board/create', async (c) => {
+    const id = Number(c.req.param('id'));
+    const p = db.getProject(id);
+    if (!p) return c.json({ error: 'not found' }, 404);
+    const { format } = await c.req.json<{ format?: string }>().catch(() => ({ format: undefined }));
+    return c.json(newAppBoard(p, format));
+  });
+  // Delete the board file from disk. The project is left without a board, so autopilot skips it until it gets a new
+  // one; the kanban path is cleared too, or a folder path would quietly pick up another note in that folder.
+  app.delete('/api/projects/:id/board', (c) => {
+    const id = Number(c.req.param('id'));
+    const p = db.getProject(id);
+    if (!p) return c.json({ error: 'not found' }, 404);
+    if (autopilot.busyIn(id) || shipper.job(id)?.state === 'running') {
+      return c.json({ error: 'Autopilot or Review & push is working on a card from this board. Wait for it to finish, or stop it, then try again.' }, 409);
+    }
+    let file: string | null = null;
+    try {
+      file = p.kanbanPath ? resolveBoardFile(p.kanbanPath, guard) : null;
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, 400);
+    }
+    if (!file || !existsSync(file)) return c.json({ error: 'board file not found' }, 404);
+    unlinkSync(file);
+    store.ownWrites.delete(file);
+    db.updateProject(id, normalizeProject({ ...p, kanbanPath: '' }));
+    refreshProjects();
+    return c.json({ deleted: file, project: db.getProject(id) });
   });
   // review and push: works like a pull request for the project's finished task branches
   app.get('/api/projects/:id/report', (c) => {
@@ -1145,13 +1194,14 @@ export function createApp(
     else if (!(await isRepo(p.dir))) problems.push('Project folder is not a git repository.');
     let board: string | null = null;
     try {
-      board = resolveBoardFile(p.kanbanPath, guard);
+      board = p.kanbanPath ? resolveBoardFile(p.kanbanPath, guard) : null;
     } catch (e) {
       problems.push((e as Error).message);
     }
     let missing: string[] = [];
     if (board && !existsSync(board)) board = null;
-    if (!board) problems.push('No kanban board found at the kanban path.');
+    if (!p.kanbanPath) problems.push(`${NO_BOARD}: autopilot skips this project until it has one.`);
+    else if (!board) problems.push('No kanban board found at the kanban path.');
     else missing = store.view(board).missingLanes;
     if (missing.length) problems.push(`Board is missing lanes: ${missing.join(', ')}`);
     return { ok: problems.length === 0, problems, board, missingLanes: missing };
@@ -1415,6 +1465,12 @@ function publicPort(c: Context): number {
   const proto = c.req.header('x-forwarded-proto')?.split(',')[0].trim() ?? new URL(c.req.url).protocol.replace(':', '');
   return proto === 'https' ? 443 : 80;
 }
+
+/** What a project without a board shows (one whose board file was deleted, or never set). */
+const NO_BOARD = 'No board';
+
+/** Where boards created in the app are kept. */
+const boardsDir = () => join(dataDir(), 'boards');
 
 /** The longest board the editor or a dropped file may write. */
 const MAX_BOARD_CHARS = 2_000_000;

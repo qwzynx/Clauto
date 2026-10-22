@@ -67,6 +67,32 @@
     const e = app.lastBoardEvent;
     if (e && e.projectId === untrack(() => id)) untrack(loadBoard);
   });
+  // Another board chosen, created or deleted (in the Settings tab): show that one.
+  let shownPath: string | undefined;
+  $effect(() => {
+    const path = p?.kanbanPath;
+    if (shownPath !== undefined && path !== shownPath)
+      untrack(() => {
+        board = null;
+        boardError = '';
+        if (path) loadBoard();
+      });
+    shownPath = path;
+  });
+
+  // A project left without a board (its file deleted) starts a new one in Clauto's folder.
+  let creating = $state<'kanban' | 'list' | null>(null);
+  async function createBoard(format: 'kanban' | 'list') {
+    creating = format;
+    try {
+      const made = await api.post<{ kanbanPath: string }>(`/projects/${id}/board/create`, { format });
+      toast('info', 'Board created', made.kanbanPath);
+    } catch (e) {
+      toast('error', 'Could not create the board', (e as Error).message);
+    } finally {
+      creating = null;
+    }
+  }
 
   const lane = (name: string) => board?.lanes.find((l) => l.name.toLowerCase() === name.toLowerCase());
   const week = $derived(Date.now() - 7 * 864e5);
@@ -140,7 +166,19 @@
 
   <div role="tabpanel" id="project-panel-{tab}" aria-labelledby="project-tab-{tab}" class="tabpanel">
     {#if tab === 'board'}
-      {#if summary?.error || boardError}
+      {#if !p.kanbanPath}
+        <Panel>
+          <EmptyState icon="alert" tone="warning" title="No board, so autopilot skips {p.name}" description="Start a new board in Clauto's folder, or choose a board file in Settings. Autopilot takes this project's cards again once it has one.">
+            {#snippet action()}
+              <div class="nb-acts">
+                <button type="button" class="btn btn-primary btn-sm" onclick={() => createBoard('kanban')} disabled={!!creating} aria-busy={creating === 'kanban' || undefined}>{#if creating === 'kanban'}<Spinner size={15} />{:else}<Icon name="board" size={15} />{/if}New Kanban board</button>
+                <button type="button" class="btn btn-secondary btn-sm" onclick={() => createBoard('list')} disabled={!!creating} aria-busy={creating === 'list' || undefined}>{#if creating === 'list'}<Spinner size={15} />{:else}<Icon name="file-text" size={15} />{/if}New task list</button>
+                <a class="btn btn-ghost btn-sm" href="#/projects/{id}?tab=settings">Choose a file</a>
+              </div>
+            {/snippet}
+          </EmptyState>
+        </Panel>
+      {:else if summary?.error || boardError}
         <Panel><EmptyState icon="board" tone="critical" title="The board could not be read" description={summary?.error ?? boardError}>{#snippet action()}<a class="btn btn-secondary btn-sm" href="#/projects/{id}?tab=settings">Check the board path</a>{/snippet}</EmptyState></Panel>
       {:else if !board}
         <div class="lanes">{#each Array(6) as _, k (k)}<div class="lane"><Skeleton w={90} h={12} /><Skeleton h={56} r={10} /><Skeleton h={56} r={10} /></div>{/each}</div>
@@ -187,6 +225,12 @@
 {/if}
 
 <style>
+  .nb-acts {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+  }
   .phead {
     display: flex;
     flex-wrap: wrap;
