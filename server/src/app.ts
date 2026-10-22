@@ -67,8 +67,8 @@ import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, CODEX_EFFORTS, EFFORTS, PROVIDE
 import { planDays } from '../../shared/limits.ts';
 
 const ROOT = repoRoot();
-/** How often usage is read: every minute while someone is looking (a Clauto page or the desktop widget is open), else every 5. */
-const USAGE_POLL_MS = 5 * 60_000;
+/** How often usage is read: every minute. */
+const USAGE_POLL_MS = 60_000;
 const USAGE_WATCHED_MS = 60_000;
 /** How often to look whether a read is due. */
 const USAGE_TICK_MS = 15_000;
@@ -558,19 +558,32 @@ export function createApp(
       if (autopilot.status.provider === p) autopilot.setProvider('project');
     }
     const fresh = PROVIDERS.filter((p) => !added(prev, p) && added(next, p));
-    if (fresh.length) void Promise.allSettled(fresh.map((p) => autopilot.syncUsage(p))).then(pushState);
+    if (fresh.length) {
+      void Promise.allSettled(
+        fresh.map(async (p) => {
+          const ok = await autopilot.syncUsage(p);
+          lastRead.set(p, { at: Date.now(), ok });
+        }),
+      ).then(pushState);
+    }
     if (next.codexBilling !== prev.codexBilling && added(next, 'codex')) {
       runner.usageFor('codex').clearRateLimited();
       db.setMeta('limitHitUnknown:codex', null);
       db.setMeta('providerDown:codex', null);
       // Whether Codex can run now rests on the login or on the key, so check again.
-      void runner.syncCodexUsage().then(pushState);
+      void runner.syncCodexUsage().then((ok) => {
+        lastRead.set('codex', { at: Date.now(), ok });
+        pushState();
+      });
     }
     if (next.antigravityBilling !== prev.antigravityBilling && added(next, 'antigravity')) {
       runner.usageFor('antigravity').clearRateLimited();
       db.setMeta('limitHitUnknown:antigravity', null);
       db.setMeta('providerDown:antigravity', null);
-      void runner.syncAntigravityUsage().then(pushState);
+      void runner.syncAntigravityUsage().then((ok) => {
+        lastRead.set('antigravity', { at: Date.now(), ok });
+        pushState();
+      });
     }
     autopilot.wake(200);
     pushState();
@@ -591,17 +604,23 @@ export function createApp(
     if (!added(settings(), b.provider ?? 'claude')) return c.json({ error: notAdded(b.provider ?? 'claude') }, 400);
     if (b.provider === 'codex') {
       const ok = await runner.syncCodexUsage();
+      lastRead.set('codex', { at: Date.now(), ok });
       pushState();
       return c.json({ ok, usage: runner.usageFor('codex').state(), error: runner.providerErrors.codex });
     }
     if (b.provider === 'antigravity') {
       const ok = await runner.syncAntigravityUsage();
+      lastRead.set('antigravity', { at: Date.now(), ok });
       pushState();
       return c.json({ ok, usage: runner.usageFor('antigravity').state(), error: runner.providerErrors.antigravity });
     }
     // API spend is counted locally and always current; a check would only cost money.
     if (settings().billing === 'api') return c.json({ ok: true, usage: usage.state(), error: null });
-    if (await autopilot.syncUsage()) { pushState(); return c.json({ ok: true, usage: usage.state(), error: null }); }
+    if (await autopilot.syncUsage()) {
+      lastRead.set('claude', { at: Date.now(), ok: true });
+      pushState();
+      return c.json({ ok: true, usage: usage.state(), error: null });
+    }
     // Without a readable Claude login, the cheapest prompt still reports the limits.
     const rung = settings().ladder[0];
     const r = await runner.run({

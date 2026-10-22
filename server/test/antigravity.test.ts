@@ -186,6 +186,41 @@ test('Antigravity usage reads 5h and weekly quota buckets without inference and 
   assert.equal(full?.windowPct, 100);
   assert.equal(full?.weekPct, 60);
 
+  // Real multi-group output from `agy --output-format json -p /usage` (Gemini Models + Claude/GPT + Gemini 4 Argon).
+  const multiGroup = parseAntigravityRate({
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: {
+        groups: [
+          {
+            name: 'Gemini Models',
+            buckets: [
+              { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.966, reset_time: '2026-10-29T18:40:57Z' },
+              { id: 'gemini-5h', window: '5h', remaining_fraction: 0.88, reset_time: '2026-10-22T23:40:57Z' },
+            ],
+          },
+          {
+            name: 'Claude and GPT models',
+            buckets: [
+              { id: '3p-weekly', window: 'weekly', remaining_fraction: 1, reset_time: '2026-10-29T19:59:33Z' },
+              { id: '3p-5h', window: '5h', remaining_fraction: 1, reset_time: '2026-10-23T00:59:33Z' },
+            ],
+          },
+          {
+            name: 'Gemini 4 Argon',
+            buckets: [
+              { id: 'gemini-argon-wtu-weekly', window: 'weekly', remaining_fraction: 0.359, reset_time: '2026-10-29T18:38:54Z' },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  assert.equal(multiGroup?.status, 'allowed');
+  assert.equal(multiGroup?.windowPct, 12);
+  assert.equal(multiGroup?.weekPct, 64.1);
+
   process.env.FAKE_AGY_USAGE = 'closed';
   const closed = await fetchAntigravityUsage();
   assert.equal(closed.rate, null);
