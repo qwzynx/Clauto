@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { PROVIDERS, PROVIDER_NAMES, type BoardView, type Effort, type Project, type ProjectConfig, type Provider, type ProviderMode } from '../../../shared/types.ts';
+  import { PROVIDERS, PROVIDER_NAMES, PROVIDER_SHORT, type BoardView, type Effort, type Project, type ProjectConfig, type Provider, type ProviderMode } from '../../../shared/types.ts';
   import { api, ApiError } from '../lib/api.ts';
   import { app, providers, toast } from '../lib/store.svelte.ts';
   import { plural } from '../lib/format.ts';
@@ -419,9 +419,11 @@
   const lead = $derived(form.provider === 'both' ? form.leadProvider : form.provider);
   const claudeModels = $derived([...new Set([...(app.state?.settings.ladder.map((r) => r.model) ?? []), ...models])]);
   const codexModels = $derived([...new Set(['default', ...(app.state?.settings.codexLadder.map((r) => r.model) ?? [])])]);
+  const antigravityModels = $derived([...new Set(['default', ...(app.state?.settings.antigravityLadder.map((r) => r.model) ?? [])])]);
   const modelGroups = $derived<[string, string[]][]>([
     ...(lead === 'claude' || (lead === 'auto' && added.includes('claude')) ? [['Claude', claudeModels] as [string, string[]]] : []),
     ...(lead === 'codex' || (lead === 'auto' && added.includes('codex')) ? [['Codex', codexModels] as [string, string[]]] : []),
+    ...(lead === 'antigravity' || (lead === 'auto' && added.includes('antigravity')) ? [['Antigravity', antigravityModels] as [string, string[]]] : []),
   ]);
   // Codex takes no "max".
   const pinEfforts = $derived(lead === 'codex' ? effortOptions.filter(([e]) => e !== 'max') : effortOptions);
@@ -440,7 +442,8 @@
   );
   // Autopilot's own provider setting, when it overrides every project's.
   const override = $derived(app.state?.autopilot.provider ?? 'project');
-  const OVERRIDE: Record<string, string> = { auto: 'Auto', claude: 'Claude', codex: 'Codex' };
+  const OVERRIDE: Record<string, string> = { auto: 'Auto', claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
+  const leadChoices = $derived((added.length >= 2 ? added : (['claude', 'codex'] as Provider[])).map((p) => { const rev = added.find((x) => x !== p) ?? (p === 'claude' ? 'codex' : 'claude'); return { value: p, label: `${PROVIDER_SHORT[p]} implements → ${PROVIDER_SHORT[rev]} reviews` }; }));
   // The run commands as rows to type in: always at least one, empty to start with.
   const runRows = $derived(form.runCommands.length ? form.runCommands : ['']);
   function setRun(i: number, v: string) {
@@ -582,11 +585,11 @@
           </Field>
           {#if form.provider === 'both'}
             <Field label="Who implements first?" for="f-lead">
-              <Select id="f-lead" label="Who implements first?" bind:value={form.leadProvider} options={[{value: 'claude', label: 'Claude implements → Codex reviews'}, {value: 'codex', label: 'Codex implements → Claude reviews'}]} onchange={() => { form.model = undefined; form.effort = undefined; pinModel = false; }} />
+              <Select id="f-lead" label="Who implements first?" bind:value={form.leadProvider} options={leadChoices} onchange={() => { form.model = undefined; form.effort = undefined; pinModel = false; }} />
               <p class="hint">The second provider checks the card against the changes and fixes concrete issues. Tests run after review. Each provider uses its own account and budget.</p>
             </Field>
           {/if}
-          {#if form.provider !== 'claude'}<p class="hint">Codex uses your ChatGPT login and a workspace sandbox with network access off. Claude permission rules below apply to Claude only.</p>{/if}
+          {#if form.provider !== 'claude'}<p class="hint">{form.provider === 'antigravity' ? 'Antigravity runs with full workspace access via agy.' : 'Codex uses your ChatGPT login and a workspace sandbox with network access off.'} Claude permission rules below apply to Claude only.</p>{/if}
         </div>
         <div class="model">
           <div class="dial" class:dim={pinModel}>

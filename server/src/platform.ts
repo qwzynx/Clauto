@@ -33,6 +33,35 @@ export function which(cmd: string, path = process.env.PATH ?? ''): string | null
   return null;
 }
 
+/** False when `cmd` is missing or fails to resolves via `which` (or as a direct file path). */
+export function cliInstalled(cmd: string): boolean {
+  if (existsSync(cmd)) {
+    try {
+      return statSync(cmd).isFile();
+    } catch {
+      return false;
+    }
+  }
+  return which(cmd) !== null;
+}
+
+/**
+ * Spawn a CLI binary (`claude`, `codex`, `agy`, or a `.mjs` fake in tests).
+ * On Windows, `.cmd`/`.bat` shims cannot be spawned directly without a shell, and `.mjs`/`.js` test scripts
+ * run under `process.execPath`.
+ */
+export function spawnCli(cmd: string, args: string[], opts: Parameters<typeof spawn>[2] = {}): ChildProcess {
+  const resolved = existsSync(cmd) ? cmd : (which(cmd) ?? cmd);
+  const ext = extname(resolved).toLowerCase();
+  if (ext === '.mjs' || ext === '.js' || ext === '.cjs') {
+    return spawn(process.execPath, [resolved, ...args], { windowsHide: true, ...opts });
+  }
+  if (isWin && (ext === '.cmd' || ext === '.bat')) {
+    return spawn(resolved, args, { windowsHide: true, shell: true, ...opts });
+  }
+  return spawn(resolved, args, { windowsHide: true, ...opts });
+}
+
 /** Signal the process group a `detached` child leads. False when no such group exists (the child never led one). */
 function signalGroup(pid: number, signal: NodeJS.Signals): boolean {
   try {
@@ -49,7 +78,12 @@ function signalGroup(pid: number, signal: NodeJS.Signals): boolean {
  * spawned `detached` leads its own process group, which is signalled so its helpers
  * die too; one that doesn't lead a group (spawned without `detached`) gets a plain kill.
  */
-export function killTree(child: ChildProcess, signal: NodeJS.Signals = 'SIGTERM') {
+export function killTree(child: ChildProcess | number | undefined, signal: NodeJS.Signals = 'SIGTERM') {
+  if (typeof child === 'number') {
+    killPid(child, signal);
+    return;
+  }
+  if (!child) return;
   if (isWin && child.pid) {
     spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill());
   } else if (!child.pid || !signalGroup(child.pid, signal)) {
@@ -155,7 +189,7 @@ export function reapOrphans(recorded: LiveChild[]): number {
     const info = processInfo(r.pid);
     if (!info) continue;
     // A .cmd shim runs under cmd.exe, so on Windows only the kind of program can be told.
-    const looksRight = isWin ? /^(node|claude|codex|cmd|sh|bash)(\.exe)?$/i.test(info) : info.includes(r.what);
+    const looksRight = isWin ? /^(node|claude|codex|agy|antigravity|cmd|sh|bash)(\.exe)?$/i.test(info) : info.includes(r.what);
     if (!looksRight) continue;
     killPid(r.pid, 'SIGKILL', true);
     n++;

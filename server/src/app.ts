@@ -35,6 +35,7 @@ import { ACTIVE_STATES, allowedToolsFor, DEFAULT_CLAUDE_TOOLS } from './autopilo
 import { branchNameProblem, branchNames, isRepo } from './autopilot/git.ts';
 import { MODELS, MODEL_OPTIONS } from './claude/claude.ts';
 import { fetchCodexModels } from './codex/models.ts';
+import { fetchAntigravityModels } from './antigravity/models.ts';
 import { computeStats } from './stats.ts';
 import { apiKeyHint, billsApi, setApiKey } from './billing.ts';
 import { repoRoot, setStartOnBoot, serviceInstalled, serviceInfo } from './service.ts';
@@ -102,8 +103,9 @@ export function createApp(
   );
   const estimator = new Estimator(db, usage);
   const runner = new Runner(db, hub, usage, estimator);
-  // Codex's runs are estimated in token units and converted with its own tracker's ratio.
+  // Codex and Antigravity runs are estimated in token units and converted with their own tracker's ratio.
   estimator.attach('codex', runner.usageFor('codex'));
+  estimator.attach('antigravity', runner.usageFor('antigravity'));
   const calibrator = new Calibrator(db, settings);
   const notifier = new Notifier(hub, settings);
   const webPush = new WebPush(db, opts.pushFetch);
@@ -276,7 +278,14 @@ export function createApp(
     const now = Date.now();
     if (!forecastCache || now - forecastCache.at > FORECAST_TTL_MS) {
       const s = settings();
-      forecastCache = { at: now, data: { claude: forecast(db, 'claude', usage.state(), s, now), codex: forecast(db, 'codex', runner.usageFor('codex').state(), s, now) } };
+      forecastCache = {
+        at: now,
+        data: {
+          claude: forecast(db, 'claude', usage.state(), s, now),
+          codex: forecast(db, 'codex', runner.usageFor('codex').state(), s, now),
+          antigravity: forecast(db, 'antigravity', runner.usageFor('antigravity').state(), s, now),
+        },
+      };
     }
     return forecastCache.data;
   }
@@ -326,7 +335,11 @@ export function createApp(
       settings: settings(),
       boards: projectBoards,
       usage: usage.state(),
-      providerUsage: { claude: usage.state(), codex: runner.usageFor('codex').state() },
+      providerUsage: {
+        claude: usage.state(),
+        codex: runner.usageFor('codex').state(),
+        antigravity: runner.usageFor('antigravity').state(),
+      },
       forecast: forecasts(),
       // Only the providers you added can be missing something.
       providerErrors: Object.fromEntries(PROVIDERS.map((p) => [p, added(settings(), p) ? runner.providerErrors[p] : null])) as AppState['providerErrors'],
@@ -337,6 +350,7 @@ export function createApp(
       pinSet: auth.pinSet(),
       apiKeyHint: apiKeyHint(db),
       codexApiKeyHint: apiKeyHint(db, 'codex'),
+      antigravityApiKeyHint: apiKeyHint(db, 'antigravity'),
       version: VERSION,
       update: updates.status,
       previews: previews.list(),
@@ -446,7 +460,8 @@ export function createApp(
     if (!isProvider(provider)) return c.json({ error: `provider must be one of ${PROVIDERS.join(', ')}` }, 400);
     const k = key?.trim();
     const { keyVendor, keyLooksRight } = ADAPTERS[provider];
-    if (k && !keyLooksRight(k)) return c.json({ error: `That doesn't look like an ${keyVendor} API key (${provider === 'claude' ? 'sk-ant-' : 'sk-'}…).` }, 400);
+    const prefix = provider === 'claude' ? 'sk-ant-' : provider === 'codex' ? 'sk-' : 'AIza';
+    if (k && !keyLooksRight(k)) return c.json({ error: `That doesn't look like ${provider === 'antigravity' ? 'a' : 'an'} ${keyVendor} API key (${prefix}…).` }, 400);
     setApiKey(db, key, provider);
     pushState();
     return c.json({ apiKeyHint: apiKeyHint(db, provider) });
@@ -523,10 +538,14 @@ export function createApp(
     db.saveSettings(next);
     forecastCache = null;
     // Changing the limits is what lifts a reached weekly cap.
-    const limitsChanged = (['weeklyCapPct', 'weeklyRamp', 'weeklyDays', 'windowBudgetPct', 'perProviderLimits', 'codexLimits', 'billing', 'apiWindowUsd', 'apiWeekUsd', 'codexBilling', 'codexApiWindowUsd', 'codexApiWeekUsd'] as const).some(
+    const limitsChanged = (['weeklyCapPct', 'weeklyRamp', 'weeklyDays', 'windowBudgetPct', 'perProviderLimits', 'codexLimits', 'antigravityLimits', 'billing', 'apiWindowUsd', 'apiWeekUsd', 'codexBilling', 'codexApiWindowUsd', 'codexApiWeekUsd', 'antigravityBilling', 'antigravityApiWindowUsd', 'antigravityApiWeekUsd'] as const).some(
       (k) => JSON.stringify(next[k]) !== JSON.stringify(prev[k]),
     );
-    if (limitsChanged) { usage.setWeeklyCapHit(false); runner.usageFor('codex').setWeeklyCapHit(false); }
+    if (limitsChanged) {
+      usage.setWeeklyCapHit(false);
+      runner.usageFor('codex').setWeeklyCapHit(false);
+      runner.usageFor('antigravity').setWeeklyCapHit(false);
+    }
     // A limit hit on one kind of billing says nothing about the other.
     if (next.billing !== prev.billing) {
       usage.clearRateLimited();
@@ -546,6 +565,12 @@ export function createApp(
       db.setMeta('providerDown:codex', null);
       // Whether Codex can run now rests on the login or on the key, so check again.
       void runner.syncCodexUsage().then(pushState);
+    }
+    if (next.antigravityBilling !== prev.antigravityBilling && added(next, 'antigravity')) {
+      runner.usageFor('antigravity').clearRateLimited();
+      db.setMeta('limitHitUnknown:antigravity', null);
+      db.setMeta('providerDown:antigravity', null);
+      void runner.syncAntigravityUsage().then(pushState);
     }
     autopilot.wake(200);
     pushState();
@@ -569,6 +594,11 @@ export function createApp(
       pushState();
       return c.json({ ok, usage: runner.usageFor('codex').state(), error: runner.providerErrors.codex });
     }
+    if (b.provider === 'antigravity') {
+      const ok = await runner.syncAntigravityUsage();
+      pushState();
+      return c.json({ ok, usage: runner.usageFor('antigravity').state(), error: runner.providerErrors.antigravity });
+    }
     // API spend is counted locally and always current; a check would only cost money.
     if (settings().billing === 'api') return c.json({ ok: true, usage: usage.state(), error: null });
     if (await autopilot.syncUsage()) { pushState(); return c.json({ ok: true, usage: usage.state(), error: null }); }
@@ -589,19 +619,34 @@ export function createApp(
     return c.json({ ok: r.result.ok, usage: usage.state(), error: r.result.error });
   });
   app.get('/api/models', async (c) => {
-    return c.json(c.req.query('provider') === 'codex' ? [...new Set(['default', ...settings().codexLadder.map((r) => r.model)])] : MODELS);
+    const p = c.req.query('provider');
+    if (p === 'codex') return c.json([...new Set(['default', ...settings().codexLadder.map((r) => r.model)])]);
+    if (p === 'antigravity') return c.json([...new Set(['default', ...settings().antigravityLadder.map((r) => r.model)])]);
+    return c.json(MODELS);
   });
-  // Every model a provider offers, to choose from in Settings. Codex is asked for its list (a few seconds), at most
+  // Every model a provider offers, to choose from in Settings. Codex and Antigravity are asked for their lists (a few seconds), at most
   // every 10 minutes unless ?refresh=1; a failed read is tried again on the next request.
   let codexModels: { at: number; list: Promise<ModelOptions> } | null = null;
+  let antigravityModels: { at: number; list: Promise<ModelOptions> } | null = null;
   app.get('/api/models/options', async (c) => {
-    if (c.req.query('provider') !== 'codex') return c.json({ models: MODEL_OPTIONS, error: null } satisfies ModelOptions);
-    if (!codexModels || c.req.query('refresh') === '1' || Date.now() - codexModels.at > 10 * 60_000) {
-      const entry = { at: Date.now(), list: fetchCodexModels() };
-      codexModels = entry;
-      void entry.list.then((r) => { if (r.error) entry.at = 0; });
+    const p = c.req.query('provider');
+    if (p === 'codex') {
+      if (!codexModels || c.req.query('refresh') === '1' || Date.now() - codexModels.at > 10 * 60_000) {
+        const entry = { at: Date.now(), list: fetchCodexModels() };
+        codexModels = entry;
+        void entry.list.then((r) => { if (r.error) entry.at = 0; });
+      }
+      return c.json(await codexModels.list);
     }
-    return c.json(await codexModels.list);
+    if (p === 'antigravity') {
+      if (!antigravityModels || c.req.query('refresh') === '1' || Date.now() - antigravityModels.at > 10 * 60_000) {
+        const entry = { at: Date.now(), list: fetchAntigravityModels() };
+        antigravityModels = entry;
+        void entry.list.then((r) => { if (r.error) entry.at = 0; });
+      }
+      return c.json(await antigravityModels.list);
+    }
+    return c.json({ models: MODEL_OPTIONS, error: null } satisfies ModelOptions);
   });
 
   // prompt mode
@@ -1280,7 +1325,7 @@ function legacyRun(body: Partial<ProjectConfig> & { runCommand?: unknown }): Par
 function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {
   const raw = { ...DEFAULT_PROJECT, ...pick(input) } as Record<string, unknown>;
   const provider = textField(raw.provider, 'provider');
-  if (![...PROVIDERS, 'auto', 'both'].includes(provider)) throw new BadRequest('Choose Claude, Codex, Auto or both');
+  if (![...PROVIDERS, 'auto', 'both'].includes(provider)) throw new BadRequest('Choose Claude, Codex, Antigravity, Auto or both');
   const leadProvider = textField(raw.leadProvider, 'leadProvider');
   if (!isProvider(leadProvider)) throw new BadRequest('Choose a lead provider');
   const effort = textField(raw.effort, 'effort');
@@ -1383,10 +1428,17 @@ function parseSettings(body: unknown, prev: Settings): Settings {
     if (!c || typeof c !== 'object' || Array.isArray(c)) throw new BadRequest('codexLimits must be an object');
     limits(c as Record<string, unknown>, next.codexLimits, 'codexLimits.');
   }
+  if (has(b, 'antigravityLimits')) {
+    const a = b.antigravityLimits;
+    if (!a || typeof a !== 'object' || Array.isArray(a)) throw new BadRequest('antigravityLimits must be an object');
+    limits(a as Record<string, unknown>, next.antigravityLimits, 'antigravityLimits.');
+  }
   if (has(b, 'apiWindowUsd')) next.apiWindowUsd = clamp(number(b.apiWindowUsd, 'apiWindowUsd'), 0.1, 100_000);
   if (has(b, 'apiWeekUsd')) next.apiWeekUsd = clamp(number(b.apiWeekUsd, 'apiWeekUsd'), 0.1, 100_000);
   if (has(b, 'codexApiWindowUsd')) next.codexApiWindowUsd = clamp(number(b.codexApiWindowUsd, 'codexApiWindowUsd'), 0.1, 100_000);
   if (has(b, 'codexApiWeekUsd')) next.codexApiWeekUsd = clamp(number(b.codexApiWeekUsd, 'codexApiWeekUsd'), 0.1, 100_000);
+  if (has(b, 'antigravityApiWindowUsd')) next.antigravityApiWindowUsd = clamp(number(b.antigravityApiWindowUsd, 'antigravityApiWindowUsd'), 0.1, 100_000);
+  if (has(b, 'antigravityApiWeekUsd')) next.antigravityApiWeekUsd = clamp(number(b.antigravityApiWeekUsd, 'antigravityApiWeekUsd'), 0.1, 100_000);
   if (has(b, 'probeIntervalMin')) next.probeIntervalMin = clamp(Math.round(number(b.probeIntervalMin, 'probeIntervalMin')), 1, 120);
   if (has(b, 'retentionDays')) {
     const days = number(b.retentionDays, 'retentionDays');
@@ -1408,6 +1460,7 @@ function parseSettings(body: unknown, prev: Settings): Settings {
   }
   if (has(b, 'billing')) next.billing = oneOf(b.billing, 'billing', ['subscription', 'api']);
   if (has(b, 'codexBilling')) next.codexBilling = oneOf(b.codexBilling, 'codexBilling', ['subscription', 'api']);
+  if (has(b, 'antigravityBilling')) next.antigravityBilling = oneOf(b.antigravityBilling, 'antigravityBilling', ['subscription', 'api']);
   if (has(b, 'economyNote')) next.economyNote = string(b.economyNote, 'economyNote', 2000);
 
   if (has(b, 'activeHours')) {
@@ -1427,8 +1480,9 @@ function parseSettings(body: unknown, prev: Settings): Settings {
   }
   if (has(b, 'ladder')) next.ladder = ladder(b.ladder, 'ladder', EFFORTS);
   if (has(b, 'codexLadder')) next.codexLadder = ladder(b.codexLadder, 'codexLadder', CODEX_EFFORTS);
+  if (has(b, 'antigravityLadder')) next.antigravityLadder = ladder(b.antigravityLadder, 'antigravityLadder', EFFORTS);
   // Autopilot's range: either end may be open (null).
-  for (const [k, efforts] of [['range', EFFORTS], ['codexRange', CODEX_EFFORTS]] as const) {
+  for (const [k, efforts] of [['range', EFFORTS], ['codexRange', CODEX_EFFORTS], ['antigravityRange', EFFORTS]] as const) {
     if (!has(b, k)) continue;
     const o = b[k] as Record<string, unknown> | null;
     if (!o || typeof o !== 'object' || Array.isArray(o)) throw new BadRequest(`${k} must be an object with min and max`);
@@ -1442,7 +1496,7 @@ function parseSettings(body: unknown, prev: Settings): Settings {
       }
     }
   }
-  for (const [k, efforts] of [['ideas', EFFORTS], ['codexIdeas', CODEX_EFFORTS]] as const) {
+  for (const [k, efforts] of [['ideas', EFFORTS], ['codexIdeas', CODEX_EFFORTS], ['antigravityIdeas', EFFORTS]] as const) {
     if (!has(b, k)) continue;
     const r = rung({ ...prev[k], ...(b[k] as object) }, efforts);
     if (!r) throw new BadRequest(`${k} needs a model and an effort (${efforts.join(', ')})`);

@@ -66,8 +66,12 @@ export interface SpendSource {
 /** API rate limits are per minute; after a 429 wait about this long. */
 const API_BACKOFF_MS = 60_000;
 
-/** Starting guesses (percent per cost unit) until real data arrives. Codex's units are token units (see codexUnits), whose % per unit is a guess of its own. */
-const PRIOR_RATIO: Record<Provider, Record<Kind, number>> = { claude: { window: 2.5, week: 0.25 }, codex: { window: 1.5, week: 0.15 } };
+/** Starting guesses (percent per cost unit) until real data arrives. Codex's and Antigravity's units are token units, whose % per unit is a guess of its own. */
+const PRIOR_RATIO: Record<Provider, Record<Kind, number>> = {
+  claude: { window: 2.5, week: 0.25 },
+  codex: { window: 1.5, week: 0.15 },
+  antigravity: { window: 1.5, week: 0.15 },
+};
 
 /**
  * What a Codex run spent in units shaped like list prices ($1.25 per MTok of input, $0.125 cached, $10 output),
@@ -76,6 +80,9 @@ const PRIOR_RATIO: Record<Provider, Record<Kind, number>> = { claude: { window: 
  * since Codex reports tokens but not what they cost.
  */
 export const codexUnits = (t: Pick<Tokens, 'input' | 'cacheRead' | 'output'>) => (t.input * 1.25 + t.cacheRead * 0.125 + t.output * 10) / 1e6;
+/** What an Antigravity run spent in token units ($1.25 per MTok of input, $0.125 cached, $10 output + thinking). */
+export const antigravityUnits = (t: Pick<Tokens, 'input' | 'cacheRead' | 'output'> & { thinking?: number }) =>
+  (t.input * 1.25 + t.cacheRead * 0.125 + (t.output + (t.thinking ?? 0)) * 10) / 1e6;
 /** Plausible bounds, from a small plan (a few dollars per window) to the largest. */
 const RATIO_BOUNDS: Record<Kind, [number, number]> = { window: [0.1, 60], week: [0.01, 10] };
 /** A stretch is measured once enough was spent to move the limit about this many points. */

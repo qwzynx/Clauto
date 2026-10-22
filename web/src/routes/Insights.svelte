@@ -73,7 +73,7 @@
   ]);
 
   // ---- usage over time ----
-  const series = $derived((provider === 'codex' ? s.stats.codexUsageSeries : s.stats.usageSeries).filter((p) => p.t >= from));
+  const series = $derived((provider === 'codex' ? s.stats.codexUsageSeries : provider === 'antigravity' ? s.stats.antigravityUsageSeries : s.stats.usageSeries).filter((p) => p.t >= from));
   const lim = $derived(limitsFor(s.settings, provider));
   const usage = $derived(s.providerUsage[provider]);
   const budget = $derived(measure.value === 'window' ? lim.windowBudgetPct : weekCapToday(lim, new Date(app.now), usage.week.resetsAt));
@@ -149,9 +149,9 @@
         return { name, mark: id === null ? null : mk, share: pct(share, 0), w: `${share.toFixed(1)}%`, used: pct(v, 1) };
       });
   });
-  const FAMILY_COLOR: Record<string, string> = { Opus: '#a78bfa', Sonnet: 'var(--usage)', Haiku: '#2dd4bf', Codex: '#10a37f' };
+  const FAMILY_COLOR: Record<string, string> = { Opus: '#a78bfa', Sonnet: 'var(--usage)', Haiku: '#2dd4bf', Codex: '#10a37f', Flash: '#38bdf8', Argon: '#8b5cf6', 'GPT-OSS': '#f59e0b' };
   const models = $derived.by(() => {
-    const fam = (m: string) => (/opus/i.test(m) ? 'Opus' : /sonnet/i.test(m) ? 'Sonnet' : /haiku/i.test(m) ? 'Haiku' : provider === 'codex' ? 'Codex' : m || 'Default');
+    const fam = (m: string) => (/opus/i.test(m) ? 'Opus' : /sonnet/i.test(m) ? 'Sonnet' : /haiku/i.test(m) ? 'Haiku' : /flash/i.test(m) ? 'Flash' : /argon/i.test(m) ? 'Argon' : /gpt-oss/i.test(m) ? 'GPT-OSS' : provider === 'codex' ? 'Codex' : provider === 'antigravity' ? 'Antigravity' : m || 'Default');
     const by = new Map<string, { n: number; used: number; counted: number }>();
     for (const r of inPeriod) {
       const k = fam(r.model);

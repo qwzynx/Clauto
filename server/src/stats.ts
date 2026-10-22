@@ -23,6 +23,16 @@ function dayKey(ts: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+function seriesFor(db: Db, provider: string, since: number) {
+  const snapshots = db.sql
+    .prepare('SELECT ts, window_pct, week_pct FROM usage_snapshots WHERE provider = ? AND ts >= ? ORDER BY ts')
+    .all(provider, since) as { ts: number; window_pct: number | null; week_pct: number | null }[];
+  const step = Math.max(1, Math.ceil(snapshots.length / 300));
+  return snapshots
+    .filter((_, i) => i % step === 0 || i === snapshots.length - 1)
+    .map((r) => ({ t: r.ts, window: r.window_pct, week: r.week_pct }));
+}
+
 /** `windowRatio` converts cost units to % of the 5-hour window for the chart. */
 export function computeStats(db: Db, windowRatio: number, weekResetsAt?: number | null): Stats {
   const q = db.sql;
@@ -47,16 +57,9 @@ export function computeStats(db: Db, windowRatio: number, weekResetsAt?: number 
   const runsToday = (q.prepare(`SELECT COUNT(*) AS n FROM runs WHERE started_at >= ? AND kind != 'probe'`).get(startOfDay()) as { n: number }).n;
 
   const since = Date.now() - 7 * 24 * 3600_000;
-  const snapshots = q
-    .prepare("SELECT ts, window_pct, week_pct FROM usage_snapshots WHERE provider = 'claude' AND ts >= ? ORDER BY ts")
-    .all(since) as { ts: number; window_pct: number | null; week_pct: number | null }[];
-  const step = Math.max(1, Math.ceil(snapshots.length / 300));
-  const usageSeries = snapshots
-    .filter((_, i) => i % step === 0 || i === snapshots.length - 1)
-    .map((r) => ({ t: r.ts, window: r.window_pct, week: r.week_pct }));
-  const codexSnapshots = q.prepare("SELECT ts, window_pct, week_pct FROM usage_snapshots WHERE provider = 'codex' AND ts >= ? ORDER BY ts").all(since) as { ts: number; window_pct: number | null; week_pct: number | null }[];
-  const codexStep = Math.max(1, Math.ceil(codexSnapshots.length / 300));
-  const codexUsageSeries = codexSnapshots.filter((_, i) => i % codexStep === 0 || i === codexSnapshots.length - 1).map((r) => ({ t: r.ts, window: r.window_pct, week: r.week_pct }));
+  const usageSeries = seriesFor(db, 'claude', since);
+  const codexUsageSeries = seriesFor(db, 'codex', since);
+  const antigravityUsageSeries = seriesFor(db, 'antigravity', since);
 
   const days = 14;
   const firstDay = startOfDay(new Date(Date.now() - (days - 1) * 24 * 3600_000));
@@ -81,6 +84,7 @@ export function computeStats(db: Db, windowRatio: number, weekResetsAt?: number 
     runsToday,
     usageSeries,
     codexUsageSeries,
+    antigravityUsageSeries,
     estVsActual: pairs
       .map((r) => ({ est: r.e.mid * windowRatio, lo: r.e.lo * windowRatio, hi: r.e.hi * windowRatio, actual: r.actual * windowRatio, kind: r.kind }))
       .reverse(),

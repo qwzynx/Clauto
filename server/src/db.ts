@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { PROVIDERS, type Project, type ProjectConfig, type Provider, type Settings } from '../../shared/types.ts';
 import { evenWeek, planDays } from '../../shared/limits.ts';
-import { codexLadderOf } from './providers.ts';
+import { antigravityLadderOf, codexLadderOf } from './providers.ts';
 
 /** ~/.local/share/clauto on Linux, ~/Library/Application Support/Clauto on macOS, %LOCALAPPDATA%\Clauto on Windows. */
 export function defaultDataDir(): string {
@@ -120,12 +120,16 @@ export const DEFAULT_SETTINGS: Settings = {
   codexBilling: 'subscription',
   codexApiWindowUsd: 5,
   codexApiWeekUsd: 40,
+  antigravityBilling: 'subscription',
+  antigravityApiWindowUsd: 5,
+  antigravityApiWeekUsd: 40,
   windowBudgetPct: 60,
   weeklyCapPct: 80,
   weeklyRamp: false,
   weeklyDays: evenWeek(80),
   perProviderLimits: false,
   codexLimits: { windowBudgetPct: 60, weeklyCapPct: 80, weeklyRamp: false, weeklyDays: evenWeek(80) },
+  antigravityLimits: { windowBudgetPct: 60, weeklyCapPct: 80, weeklyRamp: false, weeklyDays: evenWeek(80) },
   resumeOnWeeklyReset: false,
   activeHours: { enabled: false, start: '23:00', end: '07:00' },
   notifications: { desktop: true, blocked: true, testing: true, done: false, limits: true, errors: true },
@@ -141,10 +145,13 @@ export const DEFAULT_SETTINGS: Settings = {
     { model: 'opus', effort: 'max' },
   ],
   codexLadder: codexLadderOf(),
+  antigravityLadder: antigravityLadderOf(),
   range: { min: null, max: null },
   codexRange: { min: null, max: null },
+  antigravityRange: { min: null, max: null },
   ideas: { model: 'sonnet', effort: 'medium' },
   codexIdeas: { model: 'default', effort: 'medium' },
+  antigravityIdeas: { model: 'default', effort: 'medium' },
   economyNote:
     'Work economically: read only the files you need, avoid re-reading files, skip optional exploration, and keep your final reply short.',
   probeIntervalMin: 12,
@@ -262,15 +269,19 @@ export class Db {
       notifications: { ...DEFAULT_SETTINGS.notifications, ...stored.notifications },
       ladder: stored.ladder?.length ? stored.ladder : DEFAULT_SETTINGS.ladder,
       codexLadder: stored.codexLadder?.length ? stored.codexLadder : codexLadderOf(codexModel),
+      antigravityLadder: stored.antigravityLadder?.length ? stored.antigravityLadder : antigravityLadderOf(),
       range: { ...DEFAULT_SETTINGS.range, ...stored.range },
       codexRange: { ...DEFAULT_SETTINGS.codexRange, ...stored.codexRange },
+      antigravityRange: { ...DEFAULT_SETTINGS.antigravityRange, ...stored.antigravityRange },
       ideas: { ...DEFAULT_SETTINGS.ideas, ...stored.ideas },
       codexIdeas: { ...DEFAULT_SETTINGS.codexIdeas, ...(codexModel ? { model: codexModel } : {}), ...stored.codexIdeas },
-      // Until Codex is limited on its own, its limits start as copies of the shared ones.
+      antigravityIdeas: { ...DEFAULT_SETTINGS.antigravityIdeas, ...stored.antigravityIdeas },
+      // Until each provider is limited on its own, its limits start as copies of the shared ones.
       codexLimits: { ...DEFAULT_SETTINGS.codexLimits, ...(stored.perProviderLimits ? {} : pickLimits(stored)), ...stored.codexLimits },
+      antigravityLimits: { ...DEFAULT_SETTINGS.antigravityLimits, ...(stored.perProviderLimits ? {} : pickLimits(stored)), ...stored.antigravityLimits },
     };
     // The days add up to the weekly cap. Days saved as shares of the cap (adding up to 100) keep their proportions.
-    for (const l of [out, out.codexLimits]) l.weeklyDays = planDays(Array.isArray(l.weeklyDays) ? l.weeklyDays : [], l.weeklyCapPct);
+    for (const l of [out, out.codexLimits, out.antigravityLimits]) l.weeklyDays = planDays(Array.isArray(l.weeklyDays) ? l.weeklyDays : [], l.weeklyCapPct);
     const providers = Array.isArray(stored.providers) ? PROVIDERS.filter((p) => stored.providers!.includes(p)) : [];
     out.providers = providers.length ? providers : DEFAULT_SETTINGS.providers;
     if (!out.providers.includes(out.defaultProvider)) out.defaultProvider = out.providers[0];
@@ -278,9 +289,9 @@ export class Db {
   }
 
   /**
-   * Settings saved before providers were added one by one keep the ones in use: Claude, and Codex if it ever
-   * ran, reported usage, holds a key or is a project's provider. A first start adds the first CLI `installed`
-   * finds (Claude before Codex), and you add the rest. Runs once; afterwards the saved list is yours.
+   * Settings saved before providers were added one by one keep the ones in use: Claude, and Codex/Antigravity if
+   * they ever ran, reported usage, hold a key or are a project's provider. A first start adds the first CLI `installed`
+   * finds (Claude before Codex before Antigravity), and you add the rest. Runs once; afterwards the saved list is yours.
    */
   settleProviders(installed: (p: Provider) => boolean) {
     const stored = this.getMeta<(Partial<Settings> & Record<string, unknown>) | null>('settings', null);

@@ -38,6 +38,12 @@
       placeholder: 'sk-…',
       cost: "Codex reports tokens, not dollars, so each run's cost is estimated at list prices; the OpenAI dashboard has the exact bill.",
     },
+    antigravity: {
+      env: 'GEMINI_API_KEY or GOOGLE_API_KEY',
+      console: 'Google AI Studio',
+      placeholder: 'AIza…',
+      cost: "Antigravity reports tokens, not dollars, so each run's cost is estimated at list prices; Google Cloud Billing has the exact bill.",
+    },
   } as const;
   const k = $derived(KIND[provider]);
   // The Claude fields keep the ids they always had; the settings page focuses them by id.

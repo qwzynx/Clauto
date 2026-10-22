@@ -107,7 +107,7 @@
   const done = $derived(runId !== null ? (app.finished[runId] ?? null) : null);
   const running = $derived(runId !== null && !done);
   const isManual = $derived(!!(manual.model || manual.effort));
-  const modelOptions = $derived([...new Set([...(provider.value === 'codex' ? s.settings.codexLadder : s.settings.ladder).map((r) => r.model), ...models])]);
+  const modelOptions = $derived([...new Set([...(provider.value === 'codex' ? s.settings.codexLadder : provider.value === 'antigravity' ? s.settings.antigravityLadder : s.settings.ladder).map((r) => r.model), ...models])]);
   const choice = $derived(est?.choice ?? null);
   const preset = $derived<PresetId>(choice?.preset ?? (dial.value < 0.34 ? 'low' : dial.value < 0.67 ? 'balanced' : 'max'));
   const AT: Record<PresetId, number> = { low: 0.15, balanced: 0.5, max: 0.9 };
@@ -279,8 +279,8 @@
         ></textarea>
 
         <div class="est">
-          {#if provider.value === 'codex'}
-            <p class="t-small">Codex reports tokens after a run. Account quotas are shown separately above.</p>
+          {#if provider.value === 'codex' || provider.value === 'antigravity'}
+            <p class="t-small">{PROVIDER_SHORT[provider.value]} reports tokens after a run. Account quotas are shown separately above.</p>
           {:else}
             <EstimateBar compact estimate={done ? (done.estimate ?? est?.estimate ?? null) : (est?.estimate ?? null)} {usage} actual={done ? done.actualWindow : null} {budget} />
           {/if}

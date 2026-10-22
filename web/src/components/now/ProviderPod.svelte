@@ -40,7 +40,7 @@
 
   const source = $derived.by(() => {
     if (s.providerErrors[provider] && (usage.source === 'none' || usage.source === 'api')) return { tone: 'off' as const, text: 'not set up', tip: s.providerErrors[provider]! };
-    if (usage.source === 'api') return { tone: 'idle' as const, text: 'API key', tip: `Billed to ${provider === 'claude' ? 'an Anthropic' : 'an OpenAI'} API key; % of the spending budgets set in Settings` };
+    if (usage.source === 'api') return { tone: 'idle' as const, text: 'API key', tip: `Billed to ${provider === 'claude' ? 'an Anthropic' : provider === 'codex' ? 'an OpenAI' : 'a Gemini'} API key; % of the spending budgets set in Settings` };
     if (usage.source === 'server') return { tone: 'good' as const, text: ago(usage.updatedAt, app.now), tip: `Reported by ${PROVIDER_NAMES[provider]}, including use outside Clauto` };
     if (usage.source === 'local') return { tone: 'warning' as const, text: 'estimated', tip: `${PROVIDER_NAMES[provider]} hasn't reported its limits yet, so Clauto counts usage itself` };
     return { tone: 'off' as const, text: 'no data', tip: 'Usage not reported yet. Refresh to check this account.' };
@@ -101,12 +101,12 @@
         estimate={composerState.estimate?.provider === provider ? composerState.estimate : null}
       />
       <span class="cap">{windowName}</span>
-      {@render lines(windowReset, windowPace, usage.spentUsd ? usd(usage.spentUsd.window, settings.apiWindowUsd) : null)}
+      {@render lines(windowReset, windowPace, usage.spentUsd ? usd(usage.spentUsd.window, provider === 'codex' ? settings.codexApiWindowUsd : provider === 'antigravity' ? settings.antigravityApiWindowUsd : settings.apiWindowUsd) : null)}
     </div>
     <div class="inst">
       <Gauge size="lg" label="This week" value={usage.week.usedPct} limit={weekLimit} limitLabel={weekLimitLabel.toLowerCase()} />
       <span class="cap" use:tooltip={weekLimitLabel}>Week</span>
-      {@render lines(weekReset, weekPace, usage.spentUsd ? usd(usage.spentUsd.week, settings.apiWeekUsd) : null)}
+      {@render lines(weekReset, weekPace, usage.spentUsd ? usd(usage.spentUsd.week, provider === 'codex' ? settings.codexApiWeekUsd : provider === 'antigravity' ? settings.antigravityApiWeekUsd : settings.apiWeekUsd) : null)}
     </div>
   </div>
 
@@ -147,6 +147,7 @@
   .mark.codex {
     background: var(--series-aqua);
   }
+  .mark.antigravity { background: var(--series-violet); }
   .src {
     display: inline-flex;
     align-items: center;

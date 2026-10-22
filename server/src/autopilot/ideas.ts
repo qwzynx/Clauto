@@ -136,7 +136,7 @@ export class IdeaKeeper {
       allowedTools: IDEA_TOOLS,
       disallowedTools: ['Edit', 'Write', 'NotebookEdit'],
       jsonSchema: ideasSchema(n),
-      estimate: provider === 'codex' ? unknownEstimate() : this.c.estimator.estimate(feats, choice.model),
+      estimate: provider !== 'claude' ? unknownEstimate() : this.c.estimator.estimate(feats, choice.model),
       features: feats,
       signal,
     });

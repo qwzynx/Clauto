@@ -18,7 +18,7 @@ import type { PathGuard } from '../paths.ts';
 import { resolveBoardFile } from '../paths.ts';
 import { linkedNotes, notesSection } from '../kanban/links.ts';
 import { isWin, killTree, trackChild } from '../platform.ts';
-import { AUTOPILOT_EFFORTS, EFFORTS, type AutopilotEffort, type BoardEvent, type CardView, type Choice, type Estimate, type ModelShare, type Project, type Provider, type ProviderMode, type Rung, type Settings } from '../../../shared/types.ts';
+import { AUTOPILOT_EFFORTS, EFFORTS, PROVIDER_SHORT, type AutopilotEffort, type BoardEvent, type CardView, type Choice, type Estimate, type ModelShare, type Project, type Provider, type ProviderMode, type Rung, type Settings } from '../../../shared/types.ts';
 import { CODEX_EFFORTS, otherProvider, providerSettings } from '../providers.ts';
 import { weekCapToday } from '../../../shared/limits.ts';
 import * as g from './git.ts';
@@ -82,8 +82,8 @@ export interface TaskRow {
 export type TaskState = 'picked' | 'running' | 'reviewing' | 'verifying' | 'committing' | 'testing' | 'done' | 'blocked' | 'abandoned' | 'merged' | 'discarded';
 export const ACTIVE_STATES: TaskState[] = ['picked', 'running', 'reviewing', 'verifying', 'committing'];
 
-export function taskProvider(t: TaskRow): Provider {
-  return t.state === 'reviewing' ? otherProvider(t.provider) : t.provider;
+export function taskProvider(t: TaskRow, providers?: Provider[]): Provider {
+  return t.state === 'reviewing' ? otherProvider(t.provider, providers) : t.provider;
 }
 
 export const RESULT_SCHEMA = {
@@ -340,11 +340,15 @@ export function runTests(dir: string, cmd: string, signal?: AbortSignal, timeout
 export class TaskRunner {
   private c: Ctx;
   onStep: (task: TaskRow, step: string) => void = () => {};
-  /** The error from the last run that found Claude unavailable. */
+  /** The error from the last run that found a provider unavailable. */
   unavailableError: string | null = null;
 
   constructor(ctx: Ctx) {
     this.c = ctx;
+  }
+
+  private reviewerOf(t: TaskRow): Provider {
+    return otherProvider(t.provider, this.c.settings().providers);
   }
 
   get(id: number): TaskRow {
@@ -749,7 +753,7 @@ export class TaskRunner {
         first = false;
         const r = exec.result;
         const t = this.get(task.id);
-        // Only Claude's runs are counted in % here: Codex's quota is another account's, never added to it.
+        // Only Claude's runs are counted in % here: Codex and Antigravity quotas belong to their own accounts.
         if ((choice.provider ?? 'claude') === 'claude') this.update(task.id, { usage_pct: t.usage_pct + (exec.actual.window || 0) });
 
         if (r.killed) return this.halt(p, file, task, signal);
@@ -771,7 +775,7 @@ export class TaskRunner {
           return 'rate-limited';
         }
         if (r.unavailable) {
-          // Not the task's fault: it stays unfinished, without using up an attempt, and resumes once Claude is back.
+          // Not the task's fault: it stays unfinished, without using up an attempt, and resumes once the provider is back.
           this.unavailableError = r.error;
           this.onStep(this.get(task.id), `waiting for ${choice.provider ?? 'claude'} to come back`);
           return 'unavailable';
@@ -819,7 +823,7 @@ export class TaskRunner {
       // never the implementer's session in a different CLI.
       const reviewTask = this.get(task.id);
       if (reviewTask.workflow === 'both' && !reviewTask.reviewed) {
-        this.step(reviewTask, 'reviewing', `${otherProvider(reviewTask.provider)} is reviewing and fixing`);
+        this.step(reviewTask, 'reviewing', `${this.reviewerOf(reviewTask)} is reviewing and fixing`);
         const outcome = await this.review(this.get(task.id), p, file, signal);
         if (outcome) return outcome;
       }
@@ -851,7 +855,6 @@ export class TaskRunner {
     return this.finish(p, file, t, t.tests_passed === 1);
   }
 
-  /** The card as it stands on the board, in the parts a task is built from (a resumed task doesn't keep them); null when it can't be read. */
   /** The ladder of the provider a task runs on, so a tag naming one of its models is read as a tag and kept out of the prompt. */
   private ladderOf(provider: Provider = 'claude'): Rung[] {
     return providerSettings(this.c.settings(), provider).ladder;
@@ -886,7 +889,7 @@ export class TaskRunner {
   }
 
   private async review(task: TaskRow, p: Project, file: string, signal: AbortSignal): Promise<Outcome | null> {
-    const provider = otherProvider(task.provider);
+    const provider = this.reviewerOf(task);
     const usage = this.c.runner.usageFor(provider).state();
     const settings = this.c.settings();
     // The reviewer's own account, under its own limits.
@@ -1016,7 +1019,7 @@ export class TaskRunner {
     const change = ahead > 0 ? `${task.branch}@${tip}${ahead > 1 ? ` (${ahead} commits)` : ''}` : 'no file changes';
     const tests = !p.testCommand ? '' : testsPassed ? ' · tests pass' : '';
     // The work is committed and recorded either way: a board without the lane, or a card the user removed, only costs the move.
-    const moved = this.tryMove(p, file, fresh, to, `${fresh.summary ?? 'done'} · ${this.usageLabel(fresh)} · ${change}${tests}${note}`, fresh.provider === 'codex' || fresh.workflow === 'both' ? null : fresh.usage_pct);
+    const moved = this.tryMove(p, file, fresh, to, `${fresh.summary ?? 'done'} · ${this.usageLabel(fresh)} · ${change}${tests}${note}`, fresh.provider !== 'claude' || fresh.workflow === 'both' ? null : fresh.usage_pct);
     this.step(fresh, to === 'Done' ? 'done' : 'testing', to, { pending_prompt: null });
     this.learn(() => this.c.calibrator.settle(fresh.id));
     this.c.db.setMeta('runErrorStreak', 0);
@@ -1030,9 +1033,11 @@ export class TaskRunner {
 
   private usageLabel(task: TaskRow): string {
     if (task.provider === 'claude' && task.workflow !== 'both') return `${fmtPct(task.usage_pct)} (est ${fmtRange(parseEst(task))})`;
-    const rows = this.c.db.sql.prepare("SELECT tokens FROM runs WHERE task_id = ? AND provider = 'codex' AND tokens IS NOT NULL").all(task.id) as { tokens: string }[];
+    const other = task.provider === 'claude' ? this.reviewerOf(task) : task.provider;
+    const label = PROVIDER_SHORT[other];
+    const rows = this.c.db.sql.prepare('SELECT tokens FROM runs WHERE task_id = ? AND provider = ? AND tokens IS NOT NULL').all(task.id, other) as { tokens: string }[];
     const count = rows.reduce((n, r) => { const t = JSON.parse(r.tokens); return n + t.input + t.output + t.cacheRead + t.cacheWrite; }, 0);
-    return `${task.workflow === 'both' ? `Claude ~${fmtPct(task.usage_pct)} · ` : ''}Codex ${count.toLocaleString()} tokens`;
+    return `${task.workflow === 'both' ? `Claude ~${fmtPct(task.usage_pct)} · ` : ''}${label} ${count.toLocaleString()} tokens`;
   }
 
   /** Move to Blocked with the reason on the card. WIP is committed to the task branch so the tree stays clean. */
@@ -1057,7 +1062,7 @@ export class TaskRunner {
     }
     const fresh = this.get(task.id);
     try {
-      const mixed = fresh.provider === 'codex' || fresh.workflow === 'both';
+      const mixed = fresh.provider !== 'claude' || fresh.workflow === 'both';
       this.move(p, file, fresh, 'Blocked', `⛔ ${reason}${mixed ? ` · ${this.usageLabel(fresh)}` : fresh.usage_pct ? ` · ${fmtPct(fresh.usage_pct)}` : ''}`, mixed ? null : fresh.usage_pct || null);
     } catch (e) {
       reason += ` (could not move card: ${(e as Error).message})`;

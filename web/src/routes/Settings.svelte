@@ -80,9 +80,9 @@
     usage: {
       name: 'Usage data',
       confirm: 'Delete usage data',
-      blurb: 'Delete the saved readings of your Claude and Codex usage that the charts draw.',
+      blurb: 'Delete the saved readings of your Claude, Codex and Antigravity usage that the charts draw.',
       title: 'Delete saved usage readings?',
-      deletes: ['Every saved reading of your Claude and Codex usage percentages.'],
+      deletes: ['Every saved reading of your Claude, Codex and Antigravity usage percentages.'],
       keeps: ['Live usage: Clauto reads it again within minutes.', 'Runs, tasks and history.'],
     },
     all: {
@@ -111,7 +111,7 @@
     installed: Provider[];
   } | null>(null);
   // Each provider's models, as /models/options lists them; null until it has answered.
-  let modelOptions = $state<Record<Provider, ModelOptions | null>>({ claude: null, codex: null });
+  let modelOptions = $state<Record<Provider, ModelOptions | null>>({ claude: null, codex: null, antigravity: null });
   let pin = $state('');
   let pinDialog = $state(false);
   let savingKey = $state(false);
@@ -133,7 +133,7 @@
   // What /system and /models/options answered; a failure is shown (with Retry) where the missing data would leave a blank.
   let systemError = $state('');
   let loadingSystem = $state(false);
-  let loadingModels = $state<Record<Provider, boolean>>({ claude: false, codex: false });
+  let loadingModels = $state<Record<Provider, boolean>>({ claude: false, codex: false, antigravity: false });
   async function loadSystem() {
     loadingSystem = true;
     try {
@@ -232,6 +232,10 @@
       if (!(Number(s.codexApiWindowUsd) >= 0.1)) out.push({ id: 'codex-usd-window', label: 'Codex per 5-hour window', msg: 'Enter at least $0.10.' });
       if (!(Number(s.codexApiWeekUsd) >= 0.1)) out.push({ id: 'codex-usd-week', label: 'Codex per week', msg: 'Enter at least $0.10.' });
     }
+    if (s.antigravityBilling === 'api') {
+      if (!(Number(s.antigravityApiWindowUsd) >= 0.1)) out.push({ id: 'antigravity-usd-window', label: 'Antigravity per 5-hour window', msg: 'Enter at least $0.10.' });
+      if (!(Number(s.antigravityApiWeekUsd) >= 0.1)) out.push({ id: 'antigravity-usd-week', label: 'Antigravity per week', msg: 'Enter at least $0.10.' });
+    }
     if (s.activeHours.enabled) {
       if (timeDraft.start !== null) out.push({ id: 'hours-start', label: 'Start', msg: 'Enter a time, like 23:00.' });
       if (timeDraft.end !== null) out.push({ id: 'hours-end', label: 'End', msg: 'Enter a time, like 23:00.' });
@@ -263,6 +267,10 @@
       if (body.codexBilling !== 'api') {
         if (!(Number(body.codexApiWindowUsd) >= 0.1)) body.codexApiWindowUsd = saved.codexApiWindowUsd;
         if (!(Number(body.codexApiWeekUsd) >= 0.1)) body.codexApiWeekUsd = saved.codexApiWeekUsd;
+      }
+      if (body.antigravityBilling !== 'api') {
+        if (!(Number(body.antigravityApiWindowUsd) >= 0.1)) body.antigravityApiWindowUsd = saved.antigravityApiWindowUsd;
+        if (!(Number(body.antigravityApiWeekUsd) >= 0.1)) body.antigravityApiWeekUsd = saved.antigravityApiWeekUsd;
       }
       const r = await api.put<{ settings: Settings; message: string | null }>('/settings', body);
       const next = r.settings ?? body;
@@ -453,6 +461,8 @@
     if (on === s.perProviderLimits) return;
     const from = !on || saved.perProviderLimits ? saved.codexLimits : s;
     s.codexLimits = { windowBudgetPct: from.windowBudgetPct, weeklyCapPct: from.weeklyCapPct, weeklyRamp: from.weeklyRamp, weeklyDays: [...from.weeklyDays] };
+    const fromAgy = !on || saved.perProviderLimits ? saved.antigravityLimits : s;
+    s.antigravityLimits = { windowBudgetPct: fromAgy.windowBudgetPct, weeklyCapPct: fromAgy.weeklyCapPct, weeklyRamp: fromAgy.weeklyRamp, weeklyDays: [...fromAgy.weeklyDays] };
     s.perProviderLimits = on;
   }
   /** A provider's models, then any other name its ladder already uses, to choose its Icebox model from. */
@@ -464,6 +474,8 @@
   const codexOptions = $derived(modelOptions.codex?.models.length ? modelOptions.codex.models : [{ id: 'default', label: 'Default' }]);
   // The strongest model on Codex's ladder that a tag can name ("default" is the CLI's own choice, not a name).
   const namedCodex = $derived(s.codexLadder.findLast((r) => r.model !== 'default')?.model ?? null);
+  const antigravityOptions = $derived(modelOptions.antigravity?.models.length ? modelOptions.antigravity.models : [{ id: 'default', label: 'Default' }]);
+  const namedAntigravity = $derived(s.antigravityLadder.findLast((r) => r.model !== 'default')?.model ?? null);
   const trusted = $derived(system?.trusted ?? true); // until /system answers, assume yes; the server has the last word (403)
 
   // ---- section nav: scrollspy + deep links ----------------------------------------
@@ -621,6 +633,41 @@
             {/if}
           </section>
           {/if}
+
+          {#if s.providers.includes('antigravity')}
+          <!-- Antigravity -->
+          <section class="pcard" aria-labelledby="pc-antigravity">
+            {@render head('antigravity', 'Antigravity · Google DeepMind')}
+            {#if saved.providers.includes('antigravity') && app.state?.providerErrors.antigravity}<p class="note warnline"><Icon name="alert" size={14} />{app.state.providerErrors.antigravity}</p>{/if}
+            <div class="pc-row">
+              <span class="fl">Billing</span>
+              <Segmented options={[['subscription', 'Subscription'], ['api', 'API key']] as const} bind:value={s.antigravityBilling} label="Antigravity billing" size="sm" />
+            </div>
+            <p class="note">
+              {#if s.antigravityBilling === 'api'}
+                Runs go through the Antigravity CLI (<code>agy</code>) and bill a Gemini API key per token instead of your plan, so the 5-hour and weekly limits become spending budgets you set.
+              {:else}
+                Sign in with <code>agy auth login</code> on this computer. Clauto uses that login for Antigravity runs, and reads your quota without spending any.
+              {/if}
+            </p>
+            {#if s.antigravityBilling === 'api'}
+              <div class="stack pc-api" transition:slide={{ duration: dur(220) }}>
+                <ApiBilling
+                  provider="antigravity"
+                  hint={app.state!.antigravityApiKeyHint}
+                  trusted={!!system?.trusted}
+                  saving={savingKey}
+                  bind:windowUsd={s.antigravityApiWindowUsd}
+                  bind:weekUsd={s.antigravityApiWeekUsd}
+                  windowError={problemFor('antigravity-usd-window')}
+                  weekError={problemFor('antigravity-usd-week')}
+                  onsave={(k) => saveKey(k, 'antigravity')}
+                  onremove={() => askRemoveKey('antigravity')}
+                />
+              </div>
+            {/if}
+          </section>
+          {/if}
         </div>
 
         {#if addable.length}
@@ -645,7 +692,9 @@
       <Section id="limits" icon="sliders" title="Autopilot limits" intro={solo ? 'How much of your account autopilot may use.' : 'How much of each account autopilot may use. Each account is measured against its own quota; a paired card waits until both have room.'}>
         {#if solo}
           <!-- One account: its own limits, which are the shared ones unless Codex has its own. -->
-          {#if solo === 'codex' && s.perProviderLimits}
+          {#if solo === 'antigravity' && s.perProviderLimits}
+            <LimitsEditor bind:limits={s.antigravityLimits} id="lim-antigravity" windowName="5-hour window" current={currentOf('antigravity')} weekReset={usageOf('antigravity').week.resetsAt} />
+          {:else if solo === 'codex' && s.perProviderLimits}
             <LimitsEditor bind:limits={s.codexLimits} id="lim-codex" windowName="usage window" current={currentOf('codex')} weekReset={usageOf('codex').week.resetsAt} />
           {:else}
             <LimitsEditor bind:limits={s} id="lim" windowName={PROVIDER_INFO[solo].windowName.toLowerCase()} current={currentOf(solo)} weekReset={usageOf(solo).week.resetsAt} />
@@ -669,6 +718,8 @@
           </div>
           {#if limitTab === 'claude'}
             <LimitsEditor bind:limits={s} id="lim-claude" windowName="5-hour window" current={currentOf('claude')} weekReset={usageOf('claude').week.resetsAt} />
+          {:else if limitTab === 'antigravity'}
+            <LimitsEditor bind:limits={s.antigravityLimits} id="lim-antigravity" windowName="5-hour window" current={currentOf('antigravity')} weekReset={usageOf('antigravity').week.resetsAt} />
           {:else}
             <LimitsEditor bind:limits={s.codexLimits} id="lim-codex" windowName="usage window" current={currentOf('codex')} weekReset={usageOf('codex').week.resetsAt} />
           {/if}
@@ -707,10 +758,33 @@
       <Section id="models" icon="sparkle" title="Models" intro="Each provider has its own ladder of models and efforts, cheapest first. The dial and autopilot pick from the ladder of the provider a prompt or card runs on.">
         {#if !solo}
           <div class="ptabs first">
-            <Segmented options={s.providers.map((p) => [p, `${PROVIDER_SHORT[p]} · ${(p === 'claude' ? s.ladder : s.codexLadder).length} steps`] as const)} bind:value={modelTab} label="Models of" size="sm" />
+            <Segmented options={s.providers.map((p) => [p, `${PROVIDER_SHORT[p]} · ${(p === 'claude' ? s.ladder : p === 'codex' ? s.codexLadder : s.antigravityLadder).length} steps`] as const)} bind:value={modelTab} label="Models of" size="sm" />
           </div>
         {/if}
-        {#if modelTab === 'claude'}
+        {#if modelTab === 'antigravity'}
+          <h3 class="sub">Antigravity ladder</h3>
+          <p class="note">The models are the ones Antigravity lists for your account; “Default” is whichever the Antigravity CLI runs when none is named.
+            {#if namedAntigravity}A card can pick a model on this ladder with a tag like <code>#{namedAntigravity} high</code>.{:else}Add the models you want here, and a card can pick one with a tag like <code>#model-name high</code>.{/if}</p>
+          {#if loadingModels.antigravity && !modelOptions.antigravity}
+            <p class="note mt loadline" role="status"><Spinner size={14} />Asking Antigravity which models your account has…</p>
+          {:else if modelOptions.antigravity?.error}
+            <p class="note warnline mt" role="status">
+              <Icon name="alert" size={14} />Couldn't read Antigravity's models: {modelOptions.antigravity.error} Choose “Other model…” to type a name.
+              <button type="button" class="btn btn-ghost btn-sm" onclick={() => loadModels('antigravity', true)} disabled={loadingModels.antigravity} aria-busy={loadingModels.antigravity || undefined}>Retry</button>
+            </p>
+          {/if}
+          <div class="mt"><ModelLadder bind:ladder={s.antigravityLadder} options={antigravityOptions} efforts={EFFORTS} name="Antigravity" /></div>
+          <div class="zone">
+            <h3 class="sub">Autopilot's range on Antigravity</h3>
+            <p class="note">The weakest and strongest model and effort autopilot may pick for a card on Antigravity on its own, retries and reviews included. A card's tag and a project's pinned model run as written.</p>
+            <div class="mt"><ModelRange bind:range={s.antigravityRange} ladder={s.antigravityLadder} efforts={EFFORTS} name="Antigravity" /></div>
+          </div>
+          <div class="zone">
+            <h3 class="sub">Icebox ideas on Antigravity</h3>
+            <p class="note">When the card about to start runs on Antigravity, its project's Icebox ideas come from this model and effort.</p>
+            <div class="mt"><RungPicker bind:rung={s.antigravityIdeas} id="idea-antigravity" options={withLadder(antigravityOptions, s.antigravityLadder)} efforts={EFFORTS} label="Icebox ideas on Antigravity" /></div>
+          </div>
+        {:else if modelTab === 'claude'}
           <h3 class="sub">Claude ladder</h3>
           <p class="note">Low picks from the start, Max from the end, and how big the prompt or card looks moves the pick within that band. A card can name any Claude model with a tag like <code>#opus max</code>.</p>
           {#if modelOptions.claude?.error}
@@ -817,6 +891,23 @@
             <p class="status"><StatusDot tone={status('codex').tone} /> <span>{status('codex').text}</span></p>
             <p class="note">Codex reports its window and weekly quotas through the official <code>codex app-server</code>, read every five minutes and after each run without spending any, so there's nothing to calibrate. Clauto learns what Codex's tokens cost in quota from your runs.</p>
             <button type="button" class="btn btn-ghost btn-sm mt" onclick={() => refreshUsage('codex')} disabled={pending.usage} aria-busy={pending.usage || undefined}>
+              {#if pending.usage}<Spinner size={16} />{:else}<Icon name="refresh" size={16} />{/if}Check now
+            </button>
+          {/if}
+        </div>
+        {/if}
+        {#if s.providers.includes('antigravity')}
+        <div class={s.providers.includes('claude') || s.providers.includes('codex') ? 'zone' : ''}>
+          <h3 class="sub">Antigravity</h3>
+          {#if usageOf('antigravity').source === 'api'}
+            <p class="note">With an API key Clauto adds up what each run's tokens cost at list prices, so there's nothing to calibrate.</p>
+            <p class="spend tabular">
+              <strong>${usageOf('antigravity').spentUsd?.window.toFixed(2) ?? '0.00'}</strong> this 5-hour window · <strong>${usageOf('antigravity').spentUsd?.week.toFixed(2) ?? '0.00'}</strong> this week
+            </p>
+          {:else}
+            <p class="status"><StatusDot tone={status('antigravity').tone} /> <span>{status('antigravity').text}</span></p>
+            <p class="note">Antigravity reports its quota through <code>agy usage</code>, read every five minutes and after each run without spending any, so there's nothing to calibrate. Clauto learns what Antigravity's tokens cost in quota from your runs.</p>
+            <button type="button" class="btn btn-ghost btn-sm mt" onclick={() => refreshUsage('antigravity')} disabled={pending.usage} aria-busy={pending.usage || undefined}>
               {#if pending.usage}<Spinner size={16} />{:else}<Icon name="refresh" size={16} />{/if}Check now
             </button>
           {/if}
@@ -1099,7 +1190,7 @@
 </Dialog>
 
 <Dialog bind:open={removeKeyOpen} title="Remove the saved {PROVIDER_SHORT[removeKeyFor]} API key?" description="Clauto deletes the key it stored in clauto.db on this computer." size="sm">
-  <p class="note">{PROVIDER_SHORT[removeKeyFor]} runs can't bill this key any more, and you'll need to enter a key again to use API billing. The key itself stays valid in {removeKeyFor === 'claude' ? 'the Anthropic Console' : 'your OpenAI account'}.</p>
+  <p class="note">{PROVIDER_SHORT[removeKeyFor]} runs can't bill this key any more, and you'll need to enter a key again to use API billing. The key itself stays valid in {removeKeyFor === 'claude' ? 'the Anthropic Console' : removeKeyFor === 'codex' ? 'your OpenAI account' : 'Google AI Studio'}.</p>
   {#snippet footer()}
     <button class="btn btn-ghost" onclick={() => (removeKeyOpen = false)}>Cancel</button>
     <button class="btn btn-danger-solid" onclick={removeKey}>Remove key</button>

@@ -1,7 +1,7 @@
 import type { Db } from '../db.ts';
 import type { Estimate, Provider, ProviderMode, Settings, UsageState } from '../../../shared/types.ts';
 import { weekCapToday } from '../../../shared/limits.ts';
-import { codexUnits } from './limits.ts';
+import { antigravityUnits, codexUnits } from './limits.ts';
 import { providerSettings } from '../providers.ts';
 
 const DAY_MS = 86_400_000;
@@ -18,7 +18,7 @@ const HALF_LIFE = 20;
 /**
  * How many times its first run a task costs in all, for `provider` on tasks run the way `workflow` says:
  * the decayed mean over the last finished tasks of everything the task's runs spent, over what its first
- * run spent (cost units for Claude, token units for Codex), pulled toward a prior while there is little
+ * run spent (cost units for Claude, token units for Codex and Antigravity), pulled toward a prior while there is little
  * history, and never below 1 or above 3.
  */
 export function taskMultiplier(db: Db, provider: Provider, workflow: ProviderMode): number {
@@ -33,9 +33,9 @@ export function taskMultiplier(db: Db, provider: Provider, workflow: ProviderMod
   const perTask = new Map<number, number[]>();
   for (const r of rows) {
     let units = r.cost_units ?? 0;
-    if (provider === 'codex') {
+    if (provider === 'codex' || provider === 'antigravity') {
       try {
-        units = r.tokens ? codexUnits(JSON.parse(r.tokens)) : 0;
+        units = r.tokens ? (provider === 'codex' ? codexUnits(JSON.parse(r.tokens)) : antigravityUnits(JSON.parse(r.tokens))) : 0;
       } catch {
         units = 0;
       }

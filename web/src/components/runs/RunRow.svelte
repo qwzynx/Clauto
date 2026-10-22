@@ -18,7 +18,7 @@
   <span class="mid">
     <span class="row-title">{firstLine(r.prompt)}</span>
     <span class="row-meta">
-      {r.provider === 'codex' ? 'Codex' : 'Claude'} · {r.model} · {r.effort} · {r.kind} ·
+      {r.provider === 'codex' ? 'Codex' : r.provider === 'antigravity' ? 'Antigravity' : 'Claude'} · {r.model} · {r.effort} · {r.kind} ·
       {#if running}<span class="tabular live">{duration(app.now - r.startedAt)}</span>{:else}{ago(r.startedAt, app.now)}{/if}
       {#if r.status === 'error' || r.status === 'killed'}<span class:bad={r.status === 'error'}> · {r.status}</span>{/if}
     </span>

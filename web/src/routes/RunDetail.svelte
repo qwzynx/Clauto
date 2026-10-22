@@ -76,7 +76,7 @@
   );
   const fit = $derived(run ? fitOf(run) : null);
   const project = $derived(run?.projectId ? app.state?.projects.find((p) => p.id === run!.projectId)?.name : undefined);
-  const api$ = $derived(run?.provider === 'claude' && app.state?.usage.source === 'api');
+  const api$ = $derived(run ? app.state?.providerUsage[run.provider]?.source === 'api' : false);
   // The bar shows usage *now*, so it only reads true for a run that is fresh.
   const barUsage = $derived(run && (running || Date.now() - run.startedAt < 30 * 60_000) ? app.state?.providerUsage[run.provider] : undefined);
   const tokens = $derived(
@@ -127,10 +127,10 @@
   <div class="stack">
     <Panel label="Run facts">
       <dl class="facts">
-        <div><dt>Provider</dt><dd>{run.provider === 'codex' ? 'Codex (ChatGPT)' : 'Claude'}</dd></div>
+        <div><dt>Provider</dt><dd>{run.provider === 'codex' ? 'Codex (ChatGPT)' : run.provider === 'antigravity' ? 'Antigravity' : 'Claude'}</dd></div>
         <div><dt>Model</dt><dd>{run.model}</dd></div>
         <div><dt>Effort</dt><dd>{run.effort}</dd></div>
-        {#if run.provider === 'codex'}
+        {#if run.provider === 'codex' || run.provider === 'antigravity'}
           <div><dt>Used</dt><dd class="tabular">{run.tokens ? ((run.tokens.input ?? 0) + (run.tokens.output ?? 0) + (run.tokens.cacheRead ?? 0)).toLocaleString() : '–'}<span class="sub"> tokens</span></dd></div>
         {:else}
         <div><dt>Used</dt><dd class="tabular">{running ? '–' : pct(run.actualWindow, 2)}<span class="sub"> of 5h</span></dd></div>

@@ -1,6 +1,6 @@
 import type { Db } from '../db.ts';
 import type { Choice, Estimate, Provider, Range } from '../../../shared/types.ts';
-import { codexUnits, type UsageTracker } from './limits.ts';
+import { antigravityUnits, codexUnits, type UsageTracker } from './limits.ts';
 import { family } from './presets.ts';
 import { unknownEstimate } from '../providers.ts';
 
@@ -37,6 +37,9 @@ const PRICES: [RegExp, number][] = [
   [/opus-5-5/, 4],
   [/opus/, 5],
   [/fable|mythos/, 10],
+  [/flash/, 1],
+  [/argon/, 2],
+  [/gpt-oss/, 1],
 ];
 /** What each alias runs as until a run shows otherwise. */
 const ALIASES: Record<string, string> = {
@@ -170,11 +173,11 @@ interface Row {
   project_id: number | null;
 }
 
-/** What a finished run spent, in the units its provider's estimates are kept in: cost units for Claude, token units for Codex (see codexUnits). */
+/** What a finished run spent, in the units its provider's estimates are kept in: cost units for Claude, token units for Codex and Antigravity. */
 function spent(r: Row, provider: Provider): number {
   if (provider === 'claude') return r.cost_units ?? 0;
   try {
-    return r.tokens ? codexUnits(JSON.parse(r.tokens)) : 0;
+    return r.tokens ? (provider === 'antigravity' ? antigravityUnits(JSON.parse(r.tokens)) : codexUnits(JSON.parse(r.tokens))) : 0;
   } catch {
     return 0;
   }
@@ -285,8 +288,8 @@ export class Estimator {
 
   /**
    * `requested` is the model as chosen (an alias or an id); it sets the price the prior starts from.
-   * Codex's estimates are kept in token units and come with a range in % only once its tracker has
-   * learned a conversion from its own runs; until then there is nothing honest to show.
+   * Codex's and Antigravity's estimates are kept in token units and come with a range in % only once
+   * their tracker has learned a conversion from their own runs; until then there is nothing honest to show.
    */
   estimate(f: Features, requested?: string, provider: Provider = 'claude'): Estimate {
     if (requested) f = { ...f, tier: weight(provider === 'claude' ? this.resolve(requested) : requested) };

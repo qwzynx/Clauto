@@ -148,7 +148,7 @@ export class Autopilot {
       this.set({
         mode: this.status.enabled ? 'working' : this.paused ? 'paused' : 'pausing',
         reason: step,
-        current: { taskId: t.id, projectId: t.project_id, title: t.title, step, startedAt: this.status.current?.startedAt ?? Date.now(), ...pickOf(t) },
+        current: { taskId: t.id, projectId: t.project_id, title: t.title, step, startedAt: this.status.current?.startedAt ?? Date.now(), ...pickOf(t, this.c.settings().providers) },
       });
     };
   }
@@ -237,7 +237,7 @@ export class Autopilot {
         mode: 'paused',
         reason: task ? 'paused · the task continues on resume' : 'paused',
         nextWakeAt: null,
-        current: task ? { taskId: task.id, projectId: task.project_id, title: task.title, step: 'paused', startedAt: task.created_at, ...pickOf(task) } : null,
+        current: task ? { taskId: task.id, projectId: task.project_id, title: task.title, step: 'paused', startedAt: task.created_at, ...pickOf(task, this.c.settings().providers) } : null,
       });
     } else {
       this.set({ mode: 'off', reason: task ? 'an interrupted task will resume when autopilot starts' : 'stopped', nextWakeAt: null, current: null });
@@ -265,7 +265,7 @@ export class Autopilot {
 
   /** The accounts a project's cards may need: a pair's two, the ones Auto may choose from, or the one it runs on. */
   private accountsOf(p: Project, mode: ProviderMode): Provider[] {
-    if (mode === 'both') return [p.leadProvider, otherProvider(p.leadProvider)];
+    if (mode === 'both') return [p.leadProvider, otherProvider(p.leadProvider, this.c.settings().providers)];
     return mode === 'auto' ? this.autoAccounts() : [mode];
   }
 
@@ -409,7 +409,7 @@ export class Autopilot {
         heldBack(pending);
         continue;
       }
-      const provider = taskProvider(pending);
+      const provider = taskProvider(pending, settings.providers);
       let gate = this.gate(0, provider);
       if (!gate) {
         await this.checkUsage(provider);
@@ -613,9 +613,12 @@ export class Autopilot {
     const s = this.c.settings();
     const ps = providerSettings(s, provider);
     const { prompt, tag: found, own, notes } = taskPrompt(card, ps.ladder, file);
-    // A tag or pin naming the other provider's model has no say here (on Auto it would have picked that provider),
+    // A tag or pin naming another provider's model has no say here (on Auto it would have picked that provider),
     // and Codex runs a "max" effort as its strongest one.
-    const foreign = (model?: string) => !!model && modelProvider(s, model) === otherProvider(provider);
+    const foreign = (model?: string) => {
+      const mp = model ? modelProvider(s, model) : null;
+      return mp !== null && mp !== provider;
+    };
     const tag = found && !foreign(found.model) ? { model: found.model, ...(found.effort && { effort: codexSafe(found.effort, provider) }) } : null;
     const pin = { model: foreign(p.model) ? undefined : p.model, effort: p.effort && codexSafe(p.effort, provider) };
     const size = sizeCard(own, notes);
@@ -645,7 +648,7 @@ export class Autopilot {
     let secondNeed = 0;
     if (workflow === 'both') {
       // The other provider reviews: what its run may need is checked against its own limits. Only the effort of a tag or pin carries over.
-      const other = otherProvider(provider);
+      const other = otherProvider(provider, s.providers);
       const os = providerSettings(s, other);
       const review = route({
         provider: other, ladder: os.ladder, economyNote: s.economyNote, dial: p.dial,
@@ -663,7 +666,7 @@ export class Autopilot {
 
   /** The gate for starting a planned card: the implementing provider's, and for a paired project the reviewing provider's on its own need. */
   private gateFor(mode: ProviderMode, provider: Provider, plan: Plan): Gate | null {
-    return this.gate(plan.need, provider) ?? (mode === 'both' ? this.gate(plan.secondNeed, otherProvider(provider)) : null);
+    return this.gate(plan.need, provider) ?? (mode === 'both' ? this.gate(plan.secondNeed, otherProvider(provider, this.c.settings().providers)) : null);
   }
 
   /**
@@ -769,7 +772,7 @@ export class Autopilot {
    * if a run needing `needPct` of the window may start now.
    */
   gate(needPct: number, provider: Provider = 'claude'): Gate | null {
-    // The provider's own limits, when Codex is limited apart from Claude.
+    // The provider's own limits, when limited apart from Claude.
     const s = providerSettings(this.c.settings(), provider);
     const name = PROVIDER_NAMES[provider];
     const usage = this.c.runner.usageFor(provider);
@@ -844,17 +847,17 @@ export class Autopilot {
   }
 
   /**
-   * Read the limits from Claude's usage report. Costs no usage, so it runs every few minutes regardless.
-   * False when it can't be read (no Claude login on this machine, or API billing).
+   * Read the limits from Claude's usage report (or Codex / Antigravity). Costs no usage, so it runs every few minutes regardless.
+   * False when it can't be read (no CLI login on this machine, or API billing).
    */
   async syncUsage(provider: Provider = 'claude'): Promise<boolean> {
     if (!added(this.c.settings(), provider)) return false;
-    if (provider === 'codex') {
+    if (provider === 'codex' || provider === 'antigravity') {
       const usage = this.c.runner.usageFor(provider);
       const before = usage.state();
-      const ok = await this.c.runner.syncCodexUsage();
+      const ok = provider === 'codex' ? await this.c.runner.syncCodexUsage() : await this.c.runner.syncAntigravityUsage();
       if (!ok) return false;
-      this.c.db.setMeta('limitHitUnknown:codex', null);
+      this.c.db.setMeta(metaKey('limitHitUnknown', provider), null);
       const after = usage.state();
       if (this.status.enabled && !this.busy && (before.rateLimitedUntil !== after.rateLimitedUntil || before.window.usedPct !== after.window.usedPct || before.week.usedPct !== after.week.usedPct)) this.wake(1000);
       return true;
@@ -880,7 +883,7 @@ export class Autopilot {
     this.busy = true;
     try {
       if (await this.syncUsage(provider)) return;
-      if (provider === 'codex') return;
+      if (provider !== 'claude') return;
       if (this.c.settings().billing === 'api') return;
       const st = this.c.usage.state();
       if (st.updatedAt && Date.now() - st.updatedAt < USAGE_FRESH_MS) return;
@@ -897,7 +900,7 @@ export class Autopilot {
     return this.c.db.getMeta<ProviderDown | null>(metaKey('providerDown', provider), null);
   }
 
-  /** Remember that Claude is unreachable and when to check again, backing off each time it still is. */
+  /** Remember that a provider is unreachable and when to check again, backing off each time it still is. */
   private markDown(error: string | null, provider: Provider = 'claude') {
     const prev = this.down(provider);
     const checks = prev ? prev.checks + 1 : 0;
@@ -908,16 +911,16 @@ export class Autopilot {
     if (!prev) this.c.notifier.send('errors', `${provider} is unavailable`, `Autopilot pauses without blocking cards and checks again every few minutes. ${text}`);
   }
 
-  /** Cheapest possible run, only to learn whether Claude answers again after an outage. */
+  /** Cheapest possible run, only to learn whether a provider answers again after an outage. */
   private async checkProvider(provider: Provider = 'claude') {
     if (this.checking || this.busy) return;
     this.checking = true;
-    if (provider === 'codex') {
+    if (provider !== 'claude') {
       try {
         if (await this.syncUsage(provider)) {
-          this.c.db.setMeta('providerDown:codex', null);
+          this.c.db.setMeta(metaKey('providerDown', provider), null);
           this.wake(1000);
-        } else this.markDown(this.c.runner.providerErrors.codex, provider);
+        } else this.markDown(this.c.runner.providerErrors[provider], provider);
       } finally { this.checking = false; }
       return;
     }
@@ -964,7 +967,7 @@ export class Autopilot {
       const outcome = await fn();
       // The task that just ran, if it is still unfinished: the one resumed, or the one this run started.
       const waiting = this.tasks.waiting().find((t) => (resumed ? t.id === resumed.id : !before.has(t.id)));
-      provider = waiting ? taskProvider(waiting) : provider;
+      provider = waiting ? taskProvider(waiting, this.c.settings().providers) : provider;
       if (outcome === 'unavailable') this.markDown(waiting ? this.tasks.unavailableError : this.ideas.unavailableError, provider);
       if (outcome === 'rate-limited') {
         if (!this.c.runner.usageFor(provider).state().rateLimitedUntil) this.c.db.setMeta(metaKey('limitHitUnknown', provider), Date.now());
@@ -1050,8 +1053,8 @@ export class Autopilot {
 }
 
 /** What a task runs on and why, for the status. */
-function pickOf(t: TaskRow): { pick?: string; why?: string; provider: Provider } {
-  return { ...(t.model && t.effort && { pick: `${t.model}/${t.effort}` }), ...(t.why && { why: t.why }), provider: taskProvider(t) };
+function pickOf(t: TaskRow, providers?: Provider[]): { pick?: string; why?: string; provider: Provider } {
+  return { ...(t.model && t.effort && { pick: `${t.model}/${t.effort}` }), ...(t.why && { why: t.why }), provider: taskProvider(t, providers) };
 }
 
 /** Codex takes no "max": it runs its strongest effort instead. */

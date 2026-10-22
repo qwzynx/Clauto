@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { AppState } from '../../../../shared/types.ts';
+  import { PROVIDER_SHORT, type AppState } from '../../../../shared/types.ts';
   import { limitsFor } from '../../../../shared/limits.ts';
   import ProviderPod from './ProviderPod.svelte';
   import { providers } from '../../lib/store.svelte.ts';
@@ -20,7 +20,7 @@
   {/each}
   <footer class="foot">
     <span class="dot" aria-hidden="true"></span>
-    <span class="ft">Autopilot stops at {lim.windowBudgetPct}% of a window{s.settings.perProviderLimits ? ' (Claude)' : ''}, {lim.weeklyCapPct}% of a week</span>
+    <span class="ft">Autopilot stops at {lim.windowBudgetPct}% of a window{s.settings.perProviderLimits && list[0] ? ` (${PROVIDER_SHORT[list[0]]})` : ''}, {lim.weeklyCapPct}% of a week</span>
     <a href="#/settings/limits" class="link small">Limits</a>
   </footer>
 </section>

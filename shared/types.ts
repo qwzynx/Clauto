@@ -11,7 +11,7 @@ export const CODEX_EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh'];
  * Settings (Settings.providers) are checked, shown or run. A new provider is an entry here and an
  * adapter on the server (see server/src/providers.ts and docs/providers.md).
  */
-export type Provider = 'claude' | 'codex';
+export type Provider = 'claude' | 'codex' | 'antigravity';
 export interface ProviderInfo {
   /** With the account in brackets, e.g. "Codex (ChatGPT)". */
   name: string;
@@ -29,6 +29,7 @@ export interface ProviderInfo {
 export const PROVIDER_INFO: Record<Provider, ProviderInfo> = {
   claude: { name: 'Claude', short: 'Claude', abbr: 'C', blurb: 'Claude Code, on your Claude plan or an Anthropic API key.', efforts: EFFORTS, windowName: '5-hour window' },
   codex: { name: 'Codex (ChatGPT)', short: 'Codex', abbr: 'CX', blurb: 'The Codex CLI, on your ChatGPT plan or an OpenAI API key.', efforts: CODEX_EFFORTS, windowName: 'Usage window' },
+  antigravity: { name: 'Antigravity (Google)', short: 'Antigravity', abbr: 'AG', blurb: 'The Antigravity CLI (agy), on your Google plan or a Gemini API key.', efforts: EFFORTS, windowName: '5-hour window' },
 };
 export const PROVIDERS = Object.keys(PROVIDER_INFO) as Provider[];
 export const PROVIDER_NAMES = Object.fromEntries(PROVIDERS.map((p) => [p, PROVIDER_INFO[p].name])) as Record<Provider, string>;
@@ -149,9 +150,15 @@ export interface Settings extends Limits {
   /** With Codex on API billing, the spend (USD) that counts as 100% of a 5-hour window and of a week. */
   codexApiWindowUsd: number;
   codexApiWeekUsd: number;
-  /** Limit Codex on its own, with codexLimits; off, the top-level limits apply to both accounts. */
+  /** 'subscription' runs on the Google account that agy is logged in to; 'api' bills a Gemini API key per token. */
+  antigravityBilling: Billing;
+  /** With Antigravity on API billing, the spend (USD) that counts as 100% of a 5-hour window and of a week. */
+  antigravityApiWindowUsd: number;
+  antigravityApiWeekUsd: number;
+  /** Limit each provider on its own; off, the top-level limits apply to every account. */
   perProviderLimits: boolean;
   codexLimits: Limits;
+  antigravityLimits: Limits;
   /** Clear a reached weekly cap automatically when the weekly window resets. */
   resumeOnWeeklyReset: boolean;
   activeHours: { enabled: boolean; start: string; end: string };
@@ -167,13 +174,18 @@ export interface Settings extends Limits {
   ladder: Rung[];
   /** The same for Codex. Its model "default" is the Codex CLI's own default model. */
   codexLadder: Rung[];
+  /** The same for Antigravity. Its model "default" is the Antigravity CLI's own default model. */
+  antigravityLadder: Rung[];
   /** The part of Claude's ladder autopilot may pick from on its own; a card's tag and a project's pinned model run as written. */
   range: RungRange;
   /** The same for Codex. */
   codexRange: RungRange;
-  /** Model and effort for the runs that fill a project's Icebox with ideas, on Claude and on Codex. */
+  /** The same for Antigravity. */
+  antigravityRange: RungRange;
+  /** Model and effort for the runs that fill a project's Icebox with ideas, on each provider. */
   ideas: Rung;
   codexIdeas: Rung;
+  antigravityIdeas: Rung;
   /** Appended (never prepended) to prompts sent in the Low region of the dial. */
   economyNote: string;
   probeIntervalMin: number;
@@ -331,7 +343,7 @@ export interface AutopilotStatus {
  * project, paired ones included.
  */
 export type AutopilotProvider = 'project' | 'auto' | Provider;
-export const AUTOPILOT_PROVIDERS: AutopilotProvider[] = ['project', 'auto', 'claude', 'codex'];
+export const AUTOPILOT_PROVIDERS: AutopilotProvider[] = ['project', 'auto', ...PROVIDERS];
 
 /**
  * How hard autopilot works, from least to most usage. 'auto' runs each card on what its project's dial
@@ -364,6 +376,7 @@ export interface Stats {
   runsToday: number;
   usageSeries: { t: number; window: number | null; week: number | null }[];
   codexUsageSeries: { t: number; window: number | null; week: number | null }[];
+  antigravityUsageSeries: { t: number; window: number | null; week: number | null }[];
   estVsActual: { est: number; lo: number; hi: number; actual: number; kind: string }[];
   tasksPerDay: { day: string; testing: number; blocked: number; done: number }[];
 }
@@ -430,6 +443,8 @@ export interface AppState {
   apiKeyHint: string | null;
   /** The same for Codex's OpenAI API key, 'env' when it comes from CODEX_API_KEY or OPENAI_API_KEY. */
   codexApiKeyHint: string | null;
+  /** The same for Antigravity's Gemini API key, 'env' when it comes from GEMINI_API_KEY or GOOGLE_API_KEY. */
+  antigravityApiKeyHint: string | null;
   version: string;
   update: UpdateStatus;
   /** Card branches running for you to try, at most one per project. */

@@ -1,7 +1,7 @@
 # AI providers
 
 Clauto runs coding agents through CLIs on your computer. Each CLI, with the account it bills, is a
-**provider**. Today there are two, Claude (Claude Code) and Codex (the Codex CLI). This page describes
+**provider**. Today there are three: Claude (Claude Code), Codex (the Codex CLI), and Antigravity (`agy`). This page describes
 how providers are added in the app, and how a new one (Kimi, a local model) would be built.
 
 ## Providers are added, not assumed

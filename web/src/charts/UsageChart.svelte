@@ -10,7 +10,7 @@
   import { persisted } from '../lib/prefs.svelte.ts';
   import { pct, dateTime } from '../lib/format.ts';
 
-  let { points, settings, avg, height = 184, provider = 'claude', weekResetsAt = null }: { points: Stats['usageSeries']; settings: Settings; avg: number | null; height?: number; provider?: 'claude' | 'codex'; /** The account's weekly reset, so planned days line up with it. */ weekResetsAt?: number | null } = $props();
+  let { points, settings, avg, height = 184, provider = 'claude', weekResetsAt = null }: { points: Stats['usageSeries']; settings: Settings; avg: number | null; height?: number; provider?: 'claude' | 'codex' | 'antigravity'; /** The account's weekly reset, so planned days line up with it. */ weekResetsAt?: number | null } = $props();
 
   const kind = persisted<'window' | 'week'>('clauto.ui.usageKind', 'window');
   let width = $state(0);
@@ -83,7 +83,7 @@
 </script>
 
 <ChartShell
-  title={provider === 'codex' ? 'Codex usage over time' : 'Claude usage over time'}
+  title={provider === 'codex' ? 'Codex usage over time' : provider === 'antigravity' ? 'Antigravity usage over time' : 'Claude usage over time'}
   kpi={{ value: avg, format: (n) => pct(n), label: 'avg per task', hint: 'of a 5-hour window, last 30 tasks' }}
   tableOn={chartTable.get('usage')}
   ontable={(v) => chartTable.set('usage', v)}

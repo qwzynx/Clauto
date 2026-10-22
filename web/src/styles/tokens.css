@@ -47,6 +47,7 @@
   --grid: #eceef2;
   --axis: #c9cfd8;
   --series-aqua: #1baf7a;
+  --series-violet: #8b5cf6;
   --knob: #ffffff;
   --knob-off: #ffffff;
 
@@ -145,6 +146,7 @@
     --grid: #1c2027;
     --axis: #2f3540;
     --series-aqua: #199e70;
+  --series-violet: #a78bfa;
     --knob: #e8ebf0;
     --knob-off: #8a93a2;
     --e1: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 1px 2px rgb(0 0 0 / 0.4);
@@ -197,6 +199,7 @@
   --grid: #1c2027;
   --axis: #2f3540;
   --series-aqua: #199e70;
+  --series-violet: #a78bfa;
   --knob: #e8ebf0;
   --knob-off: #8a93a2;
   --e1: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 1px 2px rgb(0 0 0 / 0.4);

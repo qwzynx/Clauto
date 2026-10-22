@@ -3,7 +3,7 @@
  * Each sets `pending` while in flight, toasts on failure (and where useful on success), and
  * resolves to true on success. They never throw.
  */
-import type { AutopilotEffort, AutopilotProvider, AutopilotStatus, Project, WidgetStatus } from '../../../shared/types.ts';
+import type { AutopilotEffort, AutopilotProvider, AutopilotStatus, Project, Provider, WidgetStatus } from '../../../shared/types.ts';
 import { api } from './api.ts';
 import { app, pending, toast } from './store.svelte.ts';
 
@@ -77,7 +77,7 @@ export async function setDesktopWidget(on: boolean): Promise<boolean> {
 }
 
 /** Ask Claude for fresh usage numbers now. */
-export async function refreshUsage(provider: 'claude' | 'codex' = 'claude'): Promise<boolean> {
+export async function refreshUsage(provider: Provider = 'claude'): Promise<boolean> {
   if (pending.usage) return false;
   pending.usage = true;
   try {

@@ -29,15 +29,16 @@ function setup(settings: () => Settings = () => base) {
   const db = tmpDb();
   const claude = new UsageTracker(db);
   const codex = new UsageTracker(db, Date.now, () => null, null, 'codex');
-  const providerErrors = { claude: null as string | null, codex: null as string | null };
+  const antigravity = new UsageTracker(db, Date.now, () => null, null, 'antigravity');
+  const providerErrors = { claude: null as string | null, codex: null as string | null, antigravity: null as string | null };
   const ctx = {
     db, settings, usage: claude, estimator: new Estimator(db, claude), calibrator: new Calibrator(db, settings),
-    runner: { usageFor: (p: string) => (p === 'codex' ? codex : claude), providerErrors },
+    runner: { usageFor: (p: string) => (p === 'codex' ? codex : p === 'antigravity' ? antigravity : claude), providerErrors },
     notifier: { send() {} },
   } as unknown as Ctx;
   const use = (t: UsageTracker, windowPct: number, weekPct: number) =>
     t.applyRate({ status: 'allowed', windowPct, windowResetsAt: Date.now() + 2 * HOUR, weekPct, weekResetsAt: Date.now() + 72 * HOUR } satisfies RateInfo);
-  return { db, ap: new Autopilot(ctx), claude, codex, providerErrors, use };
+  return { db, ap: new Autopilot(ctx), claude, codex, antigravity, providerErrors, use };
 }
 
 const project = (extra: Partial<Project> = {}) => ({ id: 1, dial: PRESET_DIAL.balanced, provider: 'auto', leadProvider: 'claude', ...extra }) as Project;
@@ -212,3 +213,39 @@ test("a provider you didn't add is never read or run: Auto picks among the ones 
   db.setMeta('autopilotProvider', 'codex');
   assert.equal(new Autopilot((ap as unknown as { c: Ctx }).c).status.provider, 'project');
 });
+
+test('Antigravity participates in Auto routing, model tags, per-provider limits, and paired review', () => {
+  const AGY_LADDER = [
+    { model: 'gemini-3.8-flash', effort: 'low' as const },
+    { model: 'gemini-4-argon', effort: 'medium' as const },
+    { model: 'gemini-4-argon', effort: 'high' as const },
+  ];
+  let s: Settings = {
+    ...base,
+    providers: ['claude', 'codex', 'antigravity'],
+    antigravityLadder: AGY_LADDER,
+    perProviderLimits: true,
+    antigravityLimits: { ...base.antigravityLimits, windowBudgetPct: 50, weeklyCapPct: 70 },
+  };
+  const { ap, claude, codex, antigravity, use } = setup(() => s);
+  use(claude, 45, 50);
+  use(codex, 45, 50);
+  use(antigravity, 5, 10);
+
+  const d = ap.decide(project(), '', card('Add caching layer'));
+  assert.equal(d.provider, 'antigravity');
+  assert.equal(d.gate, null);
+  assert.ok(AGY_LADDER.some((r) => r.model === d.plan.choice.model), d.plan.choice.model);
+
+  const tagged = ap.decide(project(), '', card('Add caching layer #gemini-3.8-flash low'));
+  assert.equal(tagged.provider, 'antigravity');
+  assert.deepEqual([tagged.plan.choice.model, tagged.plan.choice.effort], ['gemini-3.8-flash', 'low']);
+
+  const pair = ap.decide(project({ provider: 'both', leadProvider: 'antigravity' }), '', card('Add caching layer'));
+  assert.equal(pair.provider, 'antigravity');
+  assert.ok(pair.plan.secondNeed > 0, 'paired review reserves room on a reviewer account');
+
+  use(antigravity, 55, 10);
+  assert.equal(ap.gate(0, 'antigravity')?.kind, 'budget');
+});
+

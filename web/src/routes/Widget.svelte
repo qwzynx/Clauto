@@ -437,9 +437,9 @@
       <circle class="wg-track" cx={R} cy={R} r={RING} />
       <circle class="wg-arc" cx={R} cy={R} r={RING} stroke-dasharray="{share * RING_LEN} {RING_LEN}" transform="rotate(-90 {R} {R})" />
       {#each timers as x (x.p)}
-        <circle class="wg-time-track" class:wg-codex={x.p === 'codex'} cx={R} cy={R} r={OUTER} stroke-dasharray="{x.track} {OUTER_LEN}" transform="rotate({x.from} {R} {R})" />
+        <circle class="wg-time-track" class:wg-codex={x.p === 'codex'} class:wg-antigravity={x.p === 'antigravity'} cx={R} cy={R} r={OUTER} stroke-dasharray="{x.track} {OUTER_LEN}" transform="rotate({x.from} {R} {R})" />
         {#if x.fill > 0}
-          <circle class="wg-time" class:wg-codex={x.p === 'codex'} cx={R} cy={R} r={OUTER} stroke-dasharray="{x.fill} {OUTER_LEN}" transform="rotate({x.fillFrom} {R} {R})" />
+          <circle class="wg-time" class:wg-codex={x.p === 'codex'} class:wg-antigravity={x.p === 'antigravity'} cx={R} cy={R} r={OUTER} stroke-dasharray="{x.fill} {OUTER_LEN}" transform="rotate({x.fillFrom} {R} {R})" />
         {/if}
       {/each}
     </svg>
@@ -451,9 +451,9 @@
       <span class="wg-times tabular" class:wg-away={!showTimes} aria-hidden="true">
         {#each resets as x (x.p)}
           {#if showClocks}
-            <span class="wg-time-line wg-clock" class:wg-codex={x.p === 'codex'}>{clockTight(x.at)}</span>
+            <span class="wg-time-line wg-clock" class:wg-codex={x.p === 'codex'} class:wg-antigravity={x.p === 'antigravity'}>{clockTight(x.at)}</span>
           {:else}
-            <span class="wg-time-line"><span class="wg-mark" class:wg-codex={x.p === 'codex'}>{x.p === 'claude' ? '✳' : '⌘'}</span>{x.clock}</span>
+            <span class="wg-time-line"><span class="wg-mark" class:wg-codex={x.p === 'codex'} class:wg-antigravity={x.p === 'antigravity'}>{x.p === 'claude' ? '✳' : x.p === 'codex' ? '⌘' : '✦'}</span>{x.clock}</span>
           {/if}
         {/each}
       </span>
@@ -490,7 +490,7 @@
       {#each rows as r (r.p)}
         <div class="wg-account" aria-label="{PROVIDER_NAMES[r.p]}: 5-hour {pct(r.g.window.value)}, week {pct(r.g.week.value)}">
           <div class="wg-account-head">
-            <span class="wg-name"><span class="wg-mark" class:wg-codex={r.p === 'codex'} aria-hidden="true">{r.p === 'claude' ? '✳' : '⌘'}</span>{PROVIDER_SHORT[r.p]}</span>
+            <span class="wg-name"><span class="wg-mark" class:wg-codex={r.p === 'codex'} class:wg-antigravity={r.p === 'antigravity'} aria-hidden="true">{r.p === 'claude' ? '✳' : r.p === 'codex' ? '⌘' : '✦'}</span>{PROVIDER_SHORT[r.p]}</span>
             {#if note(r)}<span class="wg-note">{note(r)}</span>{/if}
           </div>
           {@render limit('5-hour', r.g.window, 'Autopilot budget')}
@@ -613,6 +613,8 @@
   .wg-time.wg-codex {
     stroke: var(--series-aqua);
   }
+  .wg-time-track.wg-antigravity { stroke: color-mix(in oklab, var(--series-violet) 22%, transparent); }
+  .wg-time.wg-antigravity { stroke: var(--series-violet); }
   /* The percentage and the countdowns share the middle, one fading out as the other comes in. */
   .wg-value,
   .wg-times {
@@ -653,6 +655,7 @@
   .wg-clock.wg-codex {
     color: var(--series-aqua);
   }
+  .wg-clock.wg-antigravity { color: var(--series-violet); }
   .wg-value {
     position: relative;
     display: flex;
@@ -742,6 +745,7 @@
   .wg-mark.wg-codex {
     color: var(--series-aqua);
   }
+  .wg-mark.wg-antigravity { color: var(--series-violet); }
   .wg-note {
     color: var(--ink-3);
     font-size: calc(10px * var(--fs, 1));

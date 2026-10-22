@@ -48,9 +48,19 @@ export function setDayShare(from: readonly number[], i: number, pct: number, cap
 /** The fields of Limits, for copying one set to another. */
 export const LIMIT_KEYS = ['windowBudgetPct', 'weeklyCapPct', 'weeklyRamp', 'weeklyDays'] as const satisfies readonly (keyof Limits)[];
 
-/** The limits autopilot keeps to on a provider's account: Codex's own with perProviderLimits on, else the shared ones. */
-export function limitsFor(s: Pick<Settings, keyof Limits | 'perProviderLimits' | 'codexLimits'>, provider: Provider): Limits {
-  const from = provider === 'codex' && s.perProviderLimits ? s.codexLimits : s;
+/** The limits autopilot keeps to on a provider's account: its own with perProviderLimits on, else the shared ones. */
+export function limitsFor(
+  s: Pick<Settings, keyof Limits | 'perProviderLimits' | 'codexLimits'> & Partial<Pick<Settings, 'antigravityLimits'>>,
+  provider: Provider,
+): Limits {
+  const from =
+    !s.perProviderLimits
+      ? s
+      : provider === 'codex'
+        ? s.codexLimits
+        : provider === 'antigravity'
+          ? (s.antigravityLimits ?? s)
+          : s;
   return { windowBudgetPct: from.windowBudgetPct, weeklyCapPct: from.weeklyCapPct, weeklyRamp: from.weeklyRamp, weeklyDays: from.weeklyDays };
 }
 

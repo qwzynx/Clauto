@@ -102,10 +102,13 @@ const TRAILING_EFFORT = new RegExp(`^(.+)[-_](${EFFORT})$`, 'i');
 /** Any Claude model the CLI takes: an alias ("opus") or a full id ("claude-opus-5-5"), optionally with "[1m]". */
 const CLAUDE_MODEL = /^(?:claude-[\w.-]+|(?:haiku|sonnet|opus|opusplan|fable|mythos)(?:-[\w.-]+)?)(?:\[1m\])?$/i;
 export const isClaudeModel = (name: string) => CLAUDE_MODEL.test(name);
+/** Any native Antigravity model family ("gemini-4-argon", "gemini-3.8-flash", "gpt-oss-120b"). */
+const ANTIGRAVITY_MODEL = /^(?:gemini-[\w.-]+|gpt-oss-[\w.-]+)$/i;
+export const isAntigravityModel = (name: string) => ANTIGRAVITY_MODEL.test(name);
 
 /**
  * Finds a "#model [effort]" tag such as "#opus max" and removes it from the text. A model on the
- * ladder or any Claude model counts, so "#123" and "#bug" stay. The ladder's spelling wins.
+ * ladder, any Claude model, or any Antigravity model counts, so "#123" and "#bug" stay. The ladder's spelling wins.
  */
 export function parseTag(text: string, ladder: Rung[]): { tag: Tag | null; text: string } {
   for (const m of text.matchAll(TAG)) {
@@ -117,7 +120,9 @@ export function parseTag(text: string, ladder: Rung[]): { tag: Tag | null; text:
       name = glued[1];
       effort = glued[2].toLowerCase() as Effort;
     }
-    const model = onLadder(ladder, name)?.model ?? (CLAUDE_MODEL.test(name) ? name.toLowerCase() : null);
+    const model =
+      onLadder(ladder, name)?.model ??
+      (CLAUDE_MODEL.test(name) || ANTIGRAVITY_MODEL.test(name) ? name.toLowerCase() : null);
     if (!model) continue;
     const rest = (text.slice(0, m.index) + text.slice(m.index + m[0].length)).trim();
     return { tag: { model, ...(effort && { effort }) }, text: rest };
@@ -142,10 +147,10 @@ export function tagOverride(ladder: Rung[], tag: Tag, dial: number, cx: number, 
   return { model: tag.model, effort: (auto ? autoRung : pickRung)(rungs, dial, cx).effort };
 }
 
-/** Model family, so "sonnet" and "claude-sonnet-5" share what was learned. */
+/** Model family, so "sonnet" and "claude-sonnet-5" (or "gemini-3.8-flash" and "gemini-4-argon") share what was learned. */
 export function family(model: string): string {
   const m = model.toLowerCase();
-  return m.match(/haiku|sonnet|opus|fable|mythos/)?.[0] ?? m;
+  return m.match(/haiku|sonnet|opus|fable|mythos|flash|argon|gpt-oss/)?.[0] ?? m;
 }
 
 /** `auto` is for autopilot runs on a project whose dial sits on Auto (see autoRung); autopilot passes `cx` from cardComplexity. */

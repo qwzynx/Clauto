@@ -116,7 +116,7 @@
     if (!ok) sync++;
     else toast('info', `${p.name} ${on ? 'enabled' : 'paused'}`, '');
   }
-  const providerLabel = $derived(!p ? '' : p.provider === 'auto' ? 'Auto provider' : p.provider === 'both' ? 'Claude + Codex' : PROVIDER_SHORT[p.provider]);
+  const providerLabel = $derived(!p ? '' : p.provider === 'auto' ? 'Auto provider' : p.provider === 'both' ? 'Paired review' : PROVIDER_SHORT[p.provider]);
 </script>
 
 {#if !p}

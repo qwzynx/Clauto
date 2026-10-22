@@ -116,12 +116,12 @@ export function buildCommands(query: string): Command[] {
     const added = s.settings.providers;
     const choices: [AutopilotProvider, string][] = [['project', 'each project’s own provider'], ...(added.length > 1 ? [['auto', 'Auto, whichever account has more room'] as [AutopilotProvider, string]] : []), ...added.map((p) => [p, `${PROVIDER_SHORT[p]} only`] as [AutopilotProvider, string])];
     for (const [v, label] of choices)
-      add({ id: `ap:provider:${v}`, title: `Autopilot runs on ${label}${a.provider === v ? ' (current)' : ''}`, group: 'Autopilot', icon: 'sparkle', keywords: 'provider account claude codex auto switch', run: () => void setAutopilotProvider(v) });
+      add({ id: `ap:provider:${v}`, title: `Autopilot runs on ${label}${a.provider === v ? ' (current)' : ''}`, group: 'Autopilot', icon: 'sparkle', keywords: 'provider account claude codex antigravity agy auto switch', run: () => void setAutopilotProvider(v) });
   }
 
   // Usage
   for (const p of s?.settings.providers ?? ['claude'])
-    add({ id: p === 'claude' ? 'usage:refresh' : `usage:refresh-${p}`, title: `Refresh usage from ${PROVIDER_SHORT[p]}`, group: 'Usage', icon: 'refresh', keywords: p === 'codex' ? 'limits check chatgpt' : 'limits check', run: () => void refreshUsage(p) });
+    add({ id: p === 'claude' ? 'usage:refresh' : `usage:refresh-${p}`, title: `Refresh usage from ${PROVIDER_SHORT[p]}`, group: 'Usage', icon: 'refresh', keywords: p === 'codex' ? 'limits check chatgpt' : p === 'antigravity' ? 'limits check agy gemini' : 'limits check', run: () => void refreshUsage(p) });
 
   // Projects
   add({ id: 'project:add', title: 'Add project', group: 'Projects', icon: 'plus', keywords: 'new folder repo', run: () => go('/projects/new') });

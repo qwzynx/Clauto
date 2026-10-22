@@ -11,7 +11,7 @@ export function git(cwd: string, args: string[], opts: { raw?: boolean } = {}): 
   const slow = SLOW_GIT.has(args.find((a) => !a.startsWith('-')) ?? '');
   return new Promise((resolve) => {
     // Unattended: a credential or host-key prompt must fail the command, not wait for a person who isn't there.
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true' };
     execFile('git', args, { cwd, env, timeout: slow ? 600_000 : 60_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
       const code = error ? (typeof (error as any).code === 'number' ? (error as any).code : 1) : 0;
       const out = stdout.toString();

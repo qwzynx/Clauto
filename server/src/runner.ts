@@ -6,9 +6,11 @@ import type { Choice, Estimate, Provider, RunSummary } from '../../shared/types.
 import type { RateInfo, RunResult } from './claude/types.ts';
 import { vaultDenyRules, vaultDenyPaths } from './kanban/links.ts';
 import { codexInstalled } from './codex/codex.ts';
+import { antigravityInstalled } from './antigravity/antigravity.ts';
 import { ADAPTERS, added, notAdded } from './providers.ts';
 import { fetchCodexUsage } from './codex/usage.ts';
-import { codexUnits, UsageTracker as Tracker } from './usage/limits.ts';
+import { fetchAntigravityUsage } from './antigravity/usage.ts';
+import { antigravityUnits, codexUnits, UsageTracker as Tracker } from './usage/limits.ts';
 import { apiKey, billsApi } from './billing.ts';
 import { killChildrenOnExit, onLiveChildren, reapOrphans, type LiveChild } from './platform.ts';
 
@@ -46,10 +48,14 @@ export class Runner {
   private estimator: Estimator;
   private controllers = new Map<number, AbortController>();
   private codexUsage: UsageTracker;
-  readonly providerErrors: Record<Provider, string | null> = { claude: null, codex: null };
+  private antigravityUsage: UsageTracker;
+  readonly providerErrors: Record<Provider, string | null> = { claude: null, codex: null, antigravity: null };
   private codexSync: Promise<boolean> | null = null;
+  private antigravitySync: Promise<boolean> | null = null;
   /** The last quota reading Codex gave, which a run's tokens are set against to learn what its runs cost in quota. */
   private lastCodexRate: RateInfo | null = null;
+  /** The last quota reading Antigravity gave, which a run's tokens are set against to learn what its runs cost in quota. */
+  private lastAntigravityRate: RateInfo | null = null;
 
   constructor(db: Db, hub: Hub, usage: UsageTracker, estimator: Estimator) {
     this.db = db;
@@ -65,6 +71,16 @@ export class Runner {
       },
       null,
       'codex',
+    );
+    this.antigravityUsage = new Tracker(
+      db,
+      Date.now,
+      () => {
+        const s = db.getSettings();
+        return billsApi(s, 'antigravity') ? { windowUsd: s.antigravityApiWindowUsd, weekUsd: s.antigravityApiWeekUsd } : null;
+      },
+      null,
+      'antigravity',
     );
     // A crash or kill -9 leaves the CLI of a running task behind, still editing the repo. Stop what the last
     // run recorded, then keep the list current and make sure children die with the server from now on.
@@ -85,7 +101,7 @@ export class Runner {
   }
 
   usageFor(provider: Provider = 'claude'): UsageTracker {
-    return provider === 'codex' ? this.codexUsage : this.usage;
+    return provider === 'codex' ? this.codexUsage : provider === 'antigravity' ? this.antigravityUsage : this.usage;
   }
 
   /** `fresh`: a reading that starts after now, not one already under way (which may have been taken before a run's usage landed). */
@@ -123,6 +139,49 @@ export class Runner {
         ? 'Codex CLI is unavailable. Install @openai/codex.'
         : null;
     this.providerErrors.codex = error;
+    return !error;
+  }
+
+  /** `fresh`: a reading that starts after now, not one already under way (which may have been taken before a run's usage landed). */
+  async syncAntigravityUsage(fresh = false): Promise<boolean> {
+    if (!added(this.db.getSettings(), 'antigravity')) {
+      this.providerErrors.antigravity = null;
+      return false;
+    }
+    if (fresh && this.antigravitySync) await this.antigravitySync;
+    if (this.antigravitySync) return this.antigravitySync;
+    const check = billsApi(this.db.getSettings(), 'antigravity')
+      ? this.checkAntigravityApi()
+      : fetchAntigravityUsage().then(({ rate, error }) => {
+          this.providerErrors.antigravity = error;
+          this.lastAntigravityRate = rate;
+          if (rate) this.antigravityUsage.applyRate(rate);
+          return !!rate;
+        });
+    this.antigravitySync = check
+      .catch(() => {
+        this.lastAntigravityRate = null;
+        this.providerErrors.antigravity = 'Antigravity is unavailable. Check your CLI installation and your Google login or API key.';
+        return false;
+      })
+      .finally(() => {
+        this.antigravitySync = null;
+      });
+    return this.antigravitySync;
+  }
+
+  /**
+   * With an API key there is no Google plan quota to read (spend is counted from each run), so a check only
+   * confirms what a run needs: a key, and an Antigravity CLI (`agy`) that answers.
+   */
+  private async checkAntigravityApi(): Promise<boolean> {
+    this.lastAntigravityRate = null;
+    const error = !apiKey(this.db, 'antigravity')
+      ? 'API billing is on but no Gemini API key is set (Settings → Providers & billing).'
+      : !(await antigravityInstalled())
+        ? 'Antigravity CLI is unavailable. Install agy.'
+        : null;
+    this.providerErrors.antigravity = error;
     return !error;
   }
 
@@ -246,25 +305,27 @@ export class Runner {
       p.signal?.removeEventListener('abort', onOuterAbort);
     }
 
-    const usage = this.usageFor(p.choice.provider);
+    const provider: Provider = p.choice.provider ?? 'claude';
+    const usage = this.usageFor(provider);
     let actual: { window: number | null; week: number | null } = { window: null, week: null };
-    const codexApi = p.choice.provider === 'codex' && billsApi(this.db.getSettings(), 'codex');
-    if (p.choice.provider !== 'codex') actual = usage.recordRun(result.costUnits, result.rate);
-    else if (codexApi) {
+    const isApi = provider !== 'claude' && billsApi(this.db.getSettings(), provider);
+    if (provider === 'claude') actual = usage.recordRun(result.costUnits, result.rate);
+    else if (isApi) {
       // Billed per token: the run's tokens at list price are its spend, with no quota reading to set them against.
-      const units = codexUnits(result.tokens);
+      const units = provider === 'codex' ? codexUnits(result.tokens) : antigravityUnits(result.tokens);
       if (units > 0) actual = usage.recordRun(units, null);
     } else if (!result.killed && !result.unavailable) {
-      // Codex has no dollar cost, so the run's tokens become units and the quota reading taken right after it
+      // Codex and Antigravity have no dollar cost, so the run's tokens become units and the quota reading taken right after it
       // is what they are set against: that is how its conversion to % is learned, as for Claude.
-      const ok = await this.syncCodexUsage(true);
-      const units = codexUnits(result.tokens);
-      if (ok && this.lastCodexRate && units > 0) actual = usage.recordRun(units, this.lastCodexRate);
+      const ok = provider === 'codex' ? await this.syncCodexUsage(true) : await this.syncAntigravityUsage(true);
+      const lastRate = provider === 'codex' ? this.lastCodexRate : this.lastAntigravityRate;
+      const units = provider === 'codex' ? codexUnits(result.tokens) : antigravityUnits(result.tokens);
+      if (ok && lastRate && units > 0) actual = usage.recordRun(units, lastRate);
     }
     if (result.rateLimited) {
       if (result.rate) usage.applyRate({ ...result.rate, status: 'rejected' });
       // An API key's limits are per minute: the tracker backs off a minute rather than waiting for a quota reset.
-      else usage.markRateLimited(p.choice.provider === 'codex' && !codexApi ? usage.state().rateLimitedUntil ?? usage.state().window.resetsAt ?? Date.now() + 5 * 60_000 : null);
+      else usage.markRateLimited(provider !== 'claude' && !isApi ? usage.state().rateLimitedUntil ?? usage.state().window.resetsAt ?? Date.now() + 5 * 60_000 : null);
     }
     if (result.error) line(result.error, 'error');
     for (const d of result.denials) line(`permission denied: ${d}`, 'error');
@@ -282,7 +343,7 @@ export class Runner {
         result.text,
         result.structured ? JSON.stringify(result.structured) : null,
         JSON.stringify(result.tokens),
-        p.choice.provider === 'codex' ? null : result.costUnits,
+        provider !== 'claude' ? null : result.costUnits,
         Object.keys(result.models).length ? JSON.stringify(result.models) : null,
         actual.window,
         actual.week,
