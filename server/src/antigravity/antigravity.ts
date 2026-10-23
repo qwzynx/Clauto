@@ -35,9 +35,12 @@ export function antigravityBin(): string {
  * Child-process environment for Antigravity (`agy`).
  * On subscription billing (`!apiKey`), ambient `GEMINI_API_KEY` and `GOOGLE_API_KEY` are removed so the CLI
  * uses the signed-in Google account. On API billing, `GEMINI_API_KEY` is set to the chosen key.
+ * Auto-update is off: on Windows its background updater runs `agy --version` in a visible console, so every
+ * check from Clauto's hidden server flashed a terminal window. `agy update` still updates by hand.
  */
 export function antigravityEnv(apiKey?: string | null): NodeJS.ProcessEnv {
   const { GEMINI_API_KEY: _gemini, GOOGLE_API_KEY: _google, ...env } = process.env;
+  env.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
   if (apiKey) env.GEMINI_API_KEY = apiKey;
   return env;
 }

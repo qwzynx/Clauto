@@ -66,6 +66,7 @@ test('Antigravity on API billing runs on the chosen Gemini key alone and counts 
   assert.equal(antigravityEnv().GOOGLE_API_KEY, undefined);
   assert.equal(antigravityEnv('AIzaSyChosenGeminiApiKey1234567890').GEMINI_API_KEY, 'AIzaSyChosenGeminiApiKey1234567890');
   assert.equal(antigravityEnv('AIzaSyChosenGeminiApiKey1234567890').GOOGLE_API_KEY, undefined);
+  assert.equal(antigravityEnv().AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
 
   const db = new Db(join(dir, 'billing.db'));
   db.saveSettings({
