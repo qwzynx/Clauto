@@ -64,7 +64,7 @@ function webBuilt(root = repoRoot()): boolean {
 
 /** The commit the web build was made from, recorded next to the build so `update` can tell a stale one. */
 const builtMarker = (root = repoRoot()) => join(root, 'web/dist/.built-commit');
-const headCommit = (root = repoRoot()) => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+const headCommit = (root = repoRoot()) => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true }).trim();
 
 function markBuilt(root = repoRoot()) {
   try {
