@@ -7,3 +7,4 @@ app/dist/
 .runtime/
 .claude/worktrees/
 .github/
+brag-output/
