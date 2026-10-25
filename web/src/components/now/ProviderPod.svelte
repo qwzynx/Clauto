@@ -14,7 +14,8 @@
   // One account in the instrument cluster: its 5-hour window as the big gauge, its week beside it, and under each the
   // reset and where use is heading. `mirror` puts the big gauge on the outside edge for the pod on the right.
   // Every instrument keeps the same three lines under it, so a reading changing never changes the pod's height.
-  let { s, provider, mirror = false }: { s: AppState; provider: Provider; mirror?: boolean } = $props();
+  // `compact` shrinks both gauges, for a stack of accounts under their average.
+  let { s, provider, mirror = false, compact = false }: { s: AppState; provider: Provider; mirror?: boolean; compact?: boolean } = $props();
 
   const usage = $derived(s.providerUsage[provider]);
   const settings = $derived(s.settings);
@@ -68,7 +69,7 @@
   <span class="meta tabular" class:warn={pace?.warn} use:tooltip={pace?.long ?? null}>{spent ?? pace?.short ?? 'on track'}</span>
 {/snippet}
 
-<section class="pod" class:mirror aria-label="{PROVIDER_NAMES[provider]} usage">
+<section class="pod" class:mirror class:compact aria-label="{PROVIDER_NAMES[provider]} usage">
   <header class="pod-head">
     <h2 class="pod-name"><span class="mark {provider}" aria-hidden="true"></span>{PROVIDER_SHORT[provider]}</h2>
     <span class="src" use:tooltip={source.tip}><StatusDot tone={source.tone} size="sm" ping={usage.updatedAt} /><span class="tabular">{source.text}</span></span>
@@ -93,7 +94,7 @@
   <div class="gauges">
     <div class="inst big">
       <Gauge
-        size="xl"
+        size={compact ? 'md' : 'xl'}
         label={windowName}
         value={usage.window.usedPct}
         limit={limits.windowBudgetPct}
@@ -104,7 +105,7 @@
       {@render lines(windowReset, windowPace, usage.spentUsd ? usd(usage.spentUsd.window, provider === 'codex' ? settings.codexApiWindowUsd : provider === 'antigravity' ? settings.antigravityApiWindowUsd : settings.apiWindowUsd) : null)}
     </div>
     <div class="inst">
-      <Gauge size="lg" label="This week" value={usage.week.usedPct} limit={weekLimit} limitLabel={weekLimitLabel.toLowerCase()} />
+      <Gauge size={compact ? 'md' : 'lg'} label="This week" value={usage.week.usedPct} limit={weekLimit} limitLabel={weekLimitLabel.toLowerCase()} />
       <span class="cap" use:tooltip={weekLimitLabel}>Week</span>
       {@render lines(weekReset, weekPace, usage.spentUsd ? usd(usage.spentUsd.week, provider === 'codex' ? settings.codexApiWeekUsd : provider === 'antigravity' ? settings.antigravityApiWeekUsd : settings.apiWeekUsd) : null)}
     </div>
@@ -187,6 +188,12 @@
     gap: 16px;
     min-width: 0;
   }
+  .compact .gauges {
+    padding-top: 8px;
+  }
+  .compact .inst :global(.gauge) {
+    margin-bottom: 4px;
+  }
   .mirror .gauges {
     flex-direction: row-reverse;
   }
@@ -235,10 +242,10 @@
   }
   /* A narrow pod (a small phone, larger text) scales both gauges down rather than spill out of it. */
   @container (max-width: 330px) {
-    .big :global(.gauge) {
+    .pod:not(.compact) .big :global(.gauge) {
       --gauge-size: 132px;
     }
-    .inst:not(.big) :global(.gauge) {
+    .pod:not(.compact) .inst:not(.big) :global(.gauge) {
       --gauge-size: 96px;
     }
     .gauges {

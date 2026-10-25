@@ -2,9 +2,11 @@
   import { PROVIDER_SHORT, type AppState } from '../../../../shared/types.ts';
   import { limitsFor } from '../../../../shared/limits.ts';
   import ProviderPod from './ProviderPod.svelte';
+  import AveragePod from './AveragePod.svelte';
   import { providers } from '../../lib/store.svelte.ts';
 
   // Every account's gauges, one above the other, with the limits they are measured against at the foot.
+  // With more than one account their average leads at full size and each account's pod is a compact one.
   let { s }: { s: AppState } = $props();
   const list = $derived(providers());
   const lim = $derived(limitsFor(s.settings, list[0] ?? 'claude'));
@@ -15,8 +17,9 @@
     <h2 id="usage-h" class="eyebrow">Usage</h2>
     <a href="#/insights" class="link link-nav small">Trends</a>
   </header>
+  {#if list.length > 1}<div class="acct"><AveragePod {list} /></div>{/if}
   {#each list as p (p)}
-    <div class="acct"><ProviderPod {s} provider={p} /></div>
+    <div class="acct" class:small={list.length > 1}><ProviderPod {s} provider={p} compact={list.length > 1} /></div>
   {/each}
   <footer class="foot">
     <span class="dot" aria-hidden="true"></span>
@@ -51,6 +54,9 @@
   .acct {
     padding: 14px 20px 18px;
     border-bottom: 1px solid var(--line-subtle);
+  }
+  .acct.small {
+    padding: 10px 20px 14px;
   }
   .foot {
     margin-top: auto;
