@@ -2,19 +2,20 @@
   import { PROVIDER_NAMES, PROVIDER_SHORT, type AppState, type Provider } from '../../../../shared/types.ts';
   import { limitsFor, weekCapToday } from '../../../../shared/limits.ts';
   import Gauge from '../../ui/Gauge.svelte';
+  import Meter from '../../ui/Meter.svelte';
   import StatusDot from '../../ui/StatusDot.svelte';
   import Spinner from '../../ui/Spinner.svelte';
   import Icon from '../Icon.svelte';
   import { app } from '../../lib/store.svelte.ts';
   import { tooltip } from '../../lib/tooltip.ts';
   import { refreshUsage } from '../../lib/actions.ts';
-  import { ago, clockTime, countdown, resetAt } from '../../lib/format.ts';
+  import { ago, clockTime, countdown, pct, resetAt } from '../../lib/format.ts';
   import { composerState } from '../composer/state.svelte.ts';
 
   // One account in the instrument cluster: its 5-hour window as the big gauge, its week beside it, and under each the
   // reset and where use is heading. `mirror` puts the big gauge on the outside edge for the pod on the right.
   // Every instrument keeps the same three lines under it, so a reading changing never changes the pod's height.
-  // `compact` shrinks both gauges, for a stack of accounts under their average.
+  // `compact` swaps the gauges for two short bars, for a stack of accounts under their average.
   let { s, provider, mirror = false, compact = false }: { s: AppState; provider: Provider; mirror?: boolean; compact?: boolean } = $props();
 
   const usage = $derived(s.providerUsage[provider]);
@@ -59,6 +60,10 @@
     }
   }
 
+  const windowSpent = $derived(usage.spentUsd ? usd(usage.spentUsd.window, provider === 'codex' ? settings.codexApiWindowUsd : provider === 'antigravity' ? settings.antigravityApiWindowUsd : settings.apiWindowUsd) : null);
+  const weekSpent = $derived(usage.spentUsd ? usd(usage.spentUsd.week, provider === 'codex' ? settings.codexApiWeekUsd : provider === 'antigravity' ? settings.antigravityApiWeekUsd : settings.apiWeekUsd) : null);
+  const estimate = $derived(composerState.estimate?.provider === provider ? composerState.estimate : null);
+
   const error = $derived(s.providerErrors[provider] ?? (usage.source === 'none' ? 'Usage not reported yet. Refresh to check this account.' : null));
   const windowName = $derived(provider === 'codex' ? 'Usage window' : '5-hour window');
 </script>
@@ -69,7 +74,18 @@
   <span class="meta tabular" class:warn={pace?.warn} use:tooltip={pace?.long ?? null}>{spent ?? pace?.short ?? 'on track'}</span>
 {/snippet}
 
-<section class="pod" class:mirror class:compact aria-label="{PROVIDER_NAMES[provider]} usage">
+<!-- One bar: what it measures, the bar with its limit notch, the reading; under it the countdown and the pace. -->
+{#snippet bar(name: string, label: string, w: { usedPct: number | null; resetsAt: number | null }, limit: number, reset: string, pace: { short: string; long: string; warn?: boolean } | null, spent: string | null, est: { lo: number; hi: number } | null)}
+  <span class="bl" use:tooltip={label}>{name}</span>
+  <Meter size="md" {label} value={w.usedPct} {limit} estimate={est} />
+  <span class="bv tabular" class:over={w.usedPct !== null && w.usedPct > limit} use:tooltip={`${w.usedPct === null ? 'Unknown' : pct(w.usedPct)} of a ${pct(limit)} limit`}>{w.usedPct === null ? '–' : pct(w.usedPct)}</span>
+  <span class="bm tabular">
+    <span class="left" use:tooltip={reset}>{w.resetsAt && w.resetsAt > app.now ? `↻ ${countdown(w.resetsAt, app.now)}` : reset}</span>
+    <span class="pc" class:warn={pace?.warn} use:tooltip={pace?.long ?? null}>{spent ?? pace?.short ?? 'on track'}</span>
+  </span>
+{/snippet}
+
+<section class="pod" class:mirror aria-label="{PROVIDER_NAMES[provider]} usage">
   <header class="pod-head">
     <h2 class="pod-name"><span class="mark {provider}" aria-hidden="true"></span>{PROVIDER_SHORT[provider]}</h2>
     <span class="src" use:tooltip={source.tip}><StatusDot tone={source.tone} size="sm" ping={usage.updatedAt} /><span class="tabular">{source.text}</span></span>
@@ -91,25 +107,25 @@
     </button>
   </header>
 
-  <div class="gauges">
-    <div class="inst big">
-      <Gauge
-        size={compact ? 'md' : 'xl'}
-        label={windowName}
-        value={usage.window.usedPct}
-        limit={limits.windowBudgetPct}
-        limitLabel="autopilot budget"
-        estimate={composerState.estimate?.provider === provider ? composerState.estimate : null}
-      />
-      <span class="cap">{windowName}</span>
-      {@render lines(windowReset, windowPace, usage.spentUsd ? usd(usage.spentUsd.window, provider === 'codex' ? settings.codexApiWindowUsd : provider === 'antigravity' ? settings.antigravityApiWindowUsd : settings.apiWindowUsd) : null)}
+  {#if compact}
+    <div class="bars">
+      {@render bar(provider === 'codex' ? 'Window' : '5h', windowName, usage.window, limits.windowBudgetPct, windowReset, windowPace, windowSpent, estimate)}
+      {@render bar('Week', weekLimitLabel, usage.week, weekLimit, weekReset, weekPace, weekSpent, null)}
     </div>
-    <div class="inst">
-      <Gauge size={compact ? 'md' : 'lg'} label="This week" value={usage.week.usedPct} limit={weekLimit} limitLabel={weekLimitLabel.toLowerCase()} />
-      <span class="cap" use:tooltip={weekLimitLabel}>Week</span>
-      {@render lines(weekReset, weekPace, usage.spentUsd ? usd(usage.spentUsd.week, provider === 'codex' ? settings.codexApiWeekUsd : provider === 'antigravity' ? settings.antigravityApiWeekUsd : settings.apiWeekUsd) : null)}
+  {:else}
+    <div class="gauges">
+      <div class="inst big">
+        <Gauge size="xl" label={windowName} value={usage.window.usedPct} limit={limits.windowBudgetPct} limitLabel="autopilot budget" {estimate} />
+        <span class="cap">{windowName}</span>
+        {@render lines(windowReset, windowPace, windowSpent)}
+      </div>
+      <div class="inst">
+        <Gauge size="lg" label="This week" value={usage.week.usedPct} limit={weekLimit} limitLabel={weekLimitLabel.toLowerCase()} />
+        <span class="cap" use:tooltip={weekLimitLabel}>Week</span>
+        {@render lines(weekReset, weekPace, weekSpent)}
+      </div>
     </div>
-  </div>
+  {/if}
 
   {#if error}<p class="err" role="status"><Icon name="alert" size={13} /><span>{error}</span></p>{/if}
 </section>
@@ -188,11 +204,57 @@
     gap: 16px;
     min-width: 0;
   }
-  .compact .gauges {
-    padding-top: 8px;
+  /* Compact: label | bar | reading, with the countdown and pace under the bar. */
+  .bars {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0 10px;
+    padding-top: 6px;
   }
-  .compact .inst :global(.gauge) {
+  /* Wide enough for "Window", so every account's bars start at the same x. */
+  .bl {
+    min-width: 4.2em;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(18px * var(--fs, 1));
+    font-weight: 550;
+    color: var(--ink-2);
+  }
+  .bv {
+    min-width: 3.4em;
+    text-align: right;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(18px * var(--fs, 1));
+    font-weight: 650;
+    color: var(--ink-1);
+  }
+  .bv.over {
+    color: var(--critical-ink);
+  }
+  .bm {
+    grid-column: 2 / 4;
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
     margin-bottom: 4px;
+    font-size: calc(11.5px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+  .bm > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .bm .left {
+    flex: 0 1 auto;
+  }
+  .bm .pc {
+    flex: 0 1 auto;
+  }
+  .bm .warn {
+    color: var(--warning-ink);
   }
   .mirror .gauges {
     flex-direction: row-reverse;
@@ -242,10 +304,10 @@
   }
   /* A narrow pod (a small phone, larger text) scales both gauges down rather than spill out of it. */
   @container (max-width: 330px) {
-    .pod:not(.compact) .big :global(.gauge) {
+    .big :global(.gauge) {
       --gauge-size: 132px;
     }
-    .pod:not(.compact) .inst:not(.big) :global(.gauge) {
+    .inst:not(.big) :global(.gauge) {
       --gauge-size: 96px;
     }
     .gauges {
