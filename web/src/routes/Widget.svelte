@@ -30,40 +30,44 @@
   import { onMount } from 'svelte';
   import { PROVIDER_NAMES, PROVIDER_SHORT, type Provider } from '../../../shared/types.ts';
   import { app, providers } from '../lib/store.svelte.ts';
-  import { setDesktopWidget } from '../lib/actions.ts';
+  import { autopilot, pending, setDesktopWidget } from '../lib/actions.ts';
   import { api } from '../lib/api.ts';
   import { reloadFresh } from '../lib/reload.ts';
   import { clockTight, pct, resetAt } from '../lib/format.ts';
   import { dur } from '../lib/motion.svelte.ts';
-  import { averageGauges, gauges, type GaugeView } from '../shell/status.svelte.ts';
+  import { monogram } from '../lib/monogram.ts';
+  import { STAGES, nextCard, stageOf } from '../lib/stages.ts';
+  import { autopilotView, averageGauges, gauges, isOver, type GaugeView } from '../shell/status.svelte.ts';
   import { blob, easeInOut, easeOut, easeOutBack, fillPath, morph, panel, rimPath } from '../components/widget/shape.ts';
-  import { heat, heatInk } from '../components/widget/heat.ts';
+  import Meter from '../ui/Meter.svelte';
+  import Spinner from '../ui/Spinner.svelte';
   import StatusDot from '../ui/StatusDot.svelte';
   import Icon from '../components/Icon.svelte';
 
   // The desktop widget. Its window (desktop/main.js) is a see-through strip down one side of the screen;
-  // this page draws in it a circle grown out of the edge, with how much of the 5-hour limit is used on
-  // average over the accounts, coloured by how close that is to 100%, and opens it into a panel grown
-  // out of the edge the same way, with each account's 5-hour and weekly use. The mouse goes through the strip
-  // everywhere but the widget. Drag the circle along the edge to move it, or away from the edge to carry
-  // it to the other side. Opened in a browser it draws the same at the right of the page.
+  // this page draws in it a circle grown out of the edge: a small instrument in the app's gauge style, with the
+  // 5-hour use averaged over the accounts on its arc and the budget as the orange dot, and around it each
+  // account's part of a ring emptying until its window resets. Opened, it grows into a panel out of the edge
+  // the same way, sectioned like the app: autopilot as a little player (the card in hand, its stage, play and
+  // pause), then each account's 5-hour and weekly use. The mouse goes through the strip everywhere but the
+  // widget. Drag the circle along the edge to move it, or away from the edge to carry it to the other side.
+  // Opened in a browser it draws the same at the right of the page.
   const bridge = typeof window !== 'undefined' ? window.clautoWidget : undefined;
 
-  /** The circle: its radius, the usage ring's, the time ring's around it, and how far its centre is from the edge. */
-  const R = 26;
-  const RING = 17;
-  const OUTER = 21.5;
-  const DIST = 32;
-  /** Between one provider's part of the time ring and the next, in degrees (the round ends take some of it). */
-  const SEG_GAP = 20;
-  const OUTER_LEN = 2 * Math.PI * OUTER;
+  /** The circle: its radius, the gauge arc's, the time ring's around it, and how far its centre is from the edge. */
+  const R = 28;
+  const ARC = 18.5;
+  const OUTER = 24.5;
+  const DIST = 34;
+  /** Between one provider's part of the time ring and the next, as a share of the 270° (the round ends take some of it). */
+  const SEG_GAP = 7;
   /** The 5-hour window, for how much of it is left. */
   const WINDOW_MS = 5 * 3600_000;
   /** How far along the edge the circle's fillets reach beyond it. */
   const SPREAD = 30;
   /** The open panel: its width, half its header's height (the circle sits in the middle of it), its fillets. */
-  const PW = 300;
-  const HEAD = 32;
+  const PW = 308;
+  const HEAD = 34;
   const FILLET = 20;
   /** Dragged this far from the edge, the circle comes loose and the window follows the pointer. */
   const LOOSEN = 110;
@@ -71,18 +75,20 @@
   const LINGER_MS = 1400;
 
   const live = $derived(app.connected && !!app.state);
-  // The average of the accounts that report usage, like the Usage panel's Average row.
+  // The average of the accounts that report usage, like the Cockpit's Average pod.
   const avg = $derived(live ? averageGauges() : null);
   const used = $derived(avg?.window.value ?? null);
+  const budget = $derived(avg?.window.limit ?? null);
   const week = $derived(avg?.week.value ?? null);
   const counted = $derived(avg?.of.length ?? 0);
+  const over = $derived(!!avg && isOver(avg.window));
   const rows = $derived(
     live && app.state
       ? providers().map((p) => ({ p, g: gauges(p)!, source: app.state!.providerUsage[p].source, error: app.state!.providerErrors[p] }))
       : [],
   );
-  // The time left until each provider's 5-hour limit resets: around the usage ring, a ring shared out between
-  // the providers (all of it for one, a half each for two, …), each part in its own colour emptying like a timer;
+  // The time left until each provider's 5-hour limit resets: around the gauge, a ring shared out between the
+  // providers (all of it for one, a half each for two, …), each part in its own colour emptying like a timer;
   // on hover the middle shows the countdowns and the reset times by turns.
   const resets = $derived(
     rows.flatMap((r) => {
@@ -93,19 +99,37 @@
       return [{ p: r.p, at, clock: `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`, share: Math.min(1, ms / WINDOW_MS) }];
     }),
   );
-  /** Each provider's part, clockwise from the top in the order the countdowns read; empty until its window starts.
-   *  What is left sits at the part's far end, so the gap opens at its start and sweeps round like a clock hand. */
+  /** Each provider's part of the 270° ring (in hundredths of it), clockwise from the bottom left in the order the
+   *  countdowns read; empty until its window starts. What is left sits at the part's far end, so it empties from
+   *  its start like a clock hand going round. */
   const timers = $derived.by(() => {
     const n = rows.length;
-    const span = 360 / Math.max(1, n);
-    const len = n > 1 ? span - SEG_GAP : 360;
-    const px = (deg: number) => (deg / 360) * OUTER_LEN;
+    const len = n > 1 ? (100 - SEG_GAP * (n - 1)) / n : 100;
     return rows.map((r, i) => {
       const share = resets.find((x) => x.p === r.p)?.share ?? 0;
-      const from = -90 + i * span + (n > 1 ? SEG_GAP / 2 : 0);
-      return { p: r.p, from, track: px(len), fillFrom: from + len * (1 - share), fill: px(len * share) };
+      const from = i * (len + SEG_GAP);
+      return { p: r.p, from, len, fillFrom: from + len * (1 - share), fill: len * share };
     });
   });
+
+  // ---- autopilot, as the app's player has it ----
+  const s = $derived(live ? app.state : null);
+  const ap = $derived(s ? autopilotView() : null);
+  const cur = $derived(s?.autopilot.current && s.autopilot.current.taskId ? s.autopilot.current : null);
+  const next = $derived(s && !cur ? nextCard(s) : null);
+  const projectName = $derived(cur ? (s?.projects.find((p) => p.id === cur.projectId)?.name ?? 'Task') : (next?.project ?? null));
+  const mark = $derived(projectName ? monogram(projectName) : null);
+  const cardTitle = $derived(cur?.title ?? next?.title ?? (s && s.projects.some((p) => p.enabled) ? 'Nothing in This week' : 'No project enabled'));
+  const cardSub = $derived(cur ? `${projectName} · ${cur.step}` : next ? `Next in ${next.project}` : 'Add cards to a project in Clauto');
+  const stage = $derived(cur ? stageOf(cur.step) : -1);
+  const enabled = $derived(!!s?.autopilot.enabled);
+  const anyEnabled = $derived(!!s?.projects.some((p) => p.enabled));
+  /** On the folded circle, a pip says autopilot is at work (or paused on a card). */
+  const pip = $derived(ap?.working ? 'work' : ap?.mode === 'paused' ? 'paused' : null);
+  function play() {
+    if (enabled) void autopilot('pause');
+    else void autopilot('start');
+  }
 
   let W = $state(340);
   let H = $state(typeof window !== 'undefined' ? window.innerHeight : 800);
@@ -169,10 +193,10 @@
   const bodyShown = $derived(Math.max(0, Math.min(bodyNatural, dir === 'down' ? roomDown : roomUp)));
   const panelTop = $derived(dir === 'down' ? cy - HEAD : cy - HEAD - bodyShown - 10);
   const panelBottom = $derived(dir === 'down' ? cy + HEAD + bodyShown + 10 : cy + HEAD);
-  const bodyTop = $derived(dir === 'down' ? cy + HEAD - 2 : cy - HEAD - bodyShown + 2);
+  const bodyTop = $derived(dir === 'down' ? cy + HEAD : cy - HEAD - bodyShown);
 
   const folded = $derived(blob({ w: W, cy, dist, r: R, attach, spread: SPREAD }));
-  const opened = $derived(panel({ w: W, top: panelTop, bottom: panelBottom, width: PW, fillet: FILLET }));
+  const opened = $derived(panel({ w: W, top: panelTop, bottom: panelBottom, width: PW, corner: 16, fillet: FILLET }));
   const shape = $derived(t === 0 ? folded : morph(folded, opened, t));
   // ---- motion: one tween per thing that moves, a new one replacing the last ----
   function channel() {
@@ -359,22 +383,26 @@
 
   /** "42", "4.2"; "–" without a reading. The % sign is drawn on its own. */
   const num = (v: number | null) => pct(v).replace('%', '');
-  const RING_LEN = 2 * Math.PI * RING;
-  const share = $derived(used === null ? 0 : Math.max(0, Math.min(1, used / 100)));
+  // The gauge's 270° arc, open at the bottom like the app's gauges; drawn from the bottom left round to the bottom right.
+  const K = Math.SQRT1_2;
+  const arcPath = (r: number) => `M ${R - r * K} ${R + r * K} A ${r} ${r} 0 1 1 ${R + r * K} ${R + r * K}`;
+  const share = $derived(used === null ? 0 : Math.max(0, Math.min(100, used)));
+  const budgetDeg = $derived(budget === null ? null : 2.7 * Math.max(0, Math.min(100, budget)));
   const summary = $derived(
     !live
       ? '5-hour limit: not connected to Clauto'
-      : used === null
-        ? '5-hour limit: no usage reading yet'
-        : `5-hour limit: ${pct(used)} used${counted > 1 ? ` on average over ${counted} accounts` : ''}` +
-          resets.map((x) => `; ${PROVIDER_SHORT[x.p]} resets ${resetAt(x.at, app.now)}`).join(''),
+      : (used === null
+          ? '5-hour limit: no usage reading yet'
+          : `5-hour limit: ${pct(used)} used${counted > 1 ? ` on average over ${counted} accounts` : ''}` +
+            resets.map((x) => `; ${PROVIDER_SHORT[x.p]} resets ${resetAt(x.at, app.now)}`).join('')) +
+        (ap?.working ? `. Autopilot working${cur ? ` on ${cur.title}` : ''}` : ap?.mode === 'paused' ? '. Autopilot paused' : ''),
   );
   /** Where a reading comes from, when it isn't the provider's own report. */
   function note(r: { p: Provider; source: string; error: string | null }): string {
-    if (r.error && (r.source === 'none' || r.source === 'api')) return 'check this account in Clauto';
+    if (r.error && (r.source === 'none' || r.source === 'api')) return 'check in Clauto';
     if (r.source === 'none') return 'no reading yet';
-    if (r.source === 'local') return 'estimated by Clauto';
-    if (r.source === 'api') return 'API key: % of your spending budget';
+    if (r.source === 'local') return 'estimated';
+    if (r.source === 'api') return 'API budget';
     return '';
   }
   /** The panel's text slides out of the edge as it appears. */
@@ -408,14 +436,7 @@
   bind:clientHeight={H}
 >
   <svg class="wg-shape" width={W} height={H} viewBox="0 0 {W} {H}" aria-hidden="true">
-    <defs>
-      <!-- Darker where it meets the screen's edge, as if it came out of it. -->
-      <linearGradient id="wg-fill" x1="1" x2="0" y1="0" y2="0">
-        <stop offset="0" style="stop-color: var(--surface-2)" />
-        <stop offset="0.45" style="stop-color: var(--surface-raised)" />
-      </linearGradient>
-    </defs>
-    <path class="wg-fill wg-hit" d={fillPath(shape)} fill="url(#wg-fill)" />
+    <path class="wg-fill wg-hit" d={fillPath(shape)} />
     <path class="wg-rim" d={rimPath(shape)} />
   </svg>
 
@@ -434,77 +455,112 @@
     onclick={click}
   >
     <svg class="wg-dial" width={2 * R} height={2 * R} viewBox="0 0 {2 * R} {2 * R}" aria-hidden="true">
-      <circle class="wg-track" cx={R} cy={R} r={RING} />
-      <circle class="wg-arc" cx={R} cy={R} r={RING} stroke-dasharray="{share * RING_LEN} {RING_LEN}" transform="rotate(-90 {R} {R})" />
+      <!-- Each account's time left in its window, on the outer ring, in its own colour. -->
       {#each timers as x (x.p)}
-        <circle class="wg-time-track" class:wg-codex={x.p === 'codex'} class:wg-antigravity={x.p === 'antigravity'} cx={R} cy={R} r={OUTER} stroke-dasharray="{x.track} {OUTER_LEN}" transform="rotate({x.from} {R} {R})" />
-        {#if x.fill > 0}
-          <circle class="wg-time" class:wg-codex={x.p === 'codex'} class:wg-antigravity={x.p === 'antigravity'} cx={R} cy={R} r={OUTER} stroke-dasharray="{x.fill} {OUTER_LEN}" transform="rotate({x.fillFrom} {R} {R})" />
+        <path class="wg-time-track wg-p-{x.p}" d={arcPath(OUTER)} pathLength="100" style="stroke-dasharray: {x.len} 200; stroke-dashoffset: {-x.from}" />
+        {#if x.fill > 0.5}
+          <path class="wg-time wg-p-{x.p}" d={arcPath(OUTER)} pathLength="100" style="stroke-dasharray: {x.fill} 200; stroke-dashoffset: {-x.fillFrom}" />
         {/if}
       {/each}
+      <!-- The gauge: average use on the arc, the autopilot budget as the orange dot riding it. -->
+      <path class="wg-track" d={arcPath(ARC)} />
+      <path class="wg-arc" class:wg-empty={share <= 0} d={arcPath(ARC)} pathLength="100" style="stroke-dashoffset: {100 - share}" />
+      {#if budgetDeg !== null}
+        <g class="wg-budget" style="transform: rotate({budgetDeg}deg); transform-origin: {R}px {R}px">
+          <circle cx={R - ARC * K} cy={R + ARC * K} r="2.6" />
+        </g>
+      {/if}
     </svg>
     <span class="wg-value tabular" class:wg-away={showTimes}>
-      <span class="wg-num" style:color={live && used !== null && used > 50 ? heatInk(used) : undefined}>{num(used)}{#if used !== null}<small>%</small>{/if}</span>
-      <span class="wg-unit">5h</span>
+      <span class="wg-num" class:wg-over={over}>{num(used)}{#if used !== null}<small>%</small>{/if}</span>
     </span>
+    <span class="wg-unit" class:wg-away={showTimes} aria-hidden="true">5h</span>
     {#if resets.length}
       <span class="wg-times tabular" class:wg-away={!showTimes} aria-hidden="true">
         {#each resets as x (x.p)}
-          {#if showClocks}
-            <span class="wg-time-line wg-clock" class:wg-codex={x.p === 'codex'} class:wg-antigravity={x.p === 'antigravity'}>{clockTight(x.at)}</span>
-          {:else}
-            <span class="wg-time-line"><span class="wg-mark" class:wg-codex={x.p === 'codex'} class:wg-antigravity={x.p === 'antigravity'}>{x.p === 'claude' ? '✳' : x.p === 'codex' ? '⌘' : '✦'}</span>{x.clock}</span>
-          {/if}
+          <span class="wg-time-line" class:wg-clock={showClocks}><span class="wg-sq wg-p-{x.p}"></span>{showClocks ? clockTight(x.at) : x.clock}</span>
         {/each}
       </span>
     {/if}
+    {#if pip}<span class="wg-pip wg-pip-{pip}" aria-hidden="true"></span>{/if}
   </button>
 
-  <div class="wg-head wg-hit" style="{edge}: {DIST + R + 8}px; top: {cy - HEAD}px; width: {PW - DIST - R - 22}px; height: {2 * HEAD}px; {reveal}" aria-hidden={!open}>
-    <div class="wg-big tabular" style:color={heatInk(used)}>{pct(used)}<span>of the 5-hour limit</span></div>
-    <div class="wg-sub tabular">
+  <div class="wg-head wg-hit" style="{edge}: {DIST + R + 10}px; top: {cy - HEAD}px; width: {PW - DIST - R - 26}px; height: {2 * HEAD}px; {reveal}" aria-hidden={!open}>
+    <span class="wg-eyebrow">{counted > 1 ? `5-hour · average of ${counted}` : '5-hour window'}</span>
+    <span class="wg-big tabular" class:wg-over={over}>{num(used)}{#if used !== null}<small>%</small>{/if}{#if budget !== null && used !== null}<span class="wg-of">{over ? 'over' : 'of'} {pct(budget)}</span>{/if}</span>
+    <span class="wg-sub tabular">
       {#if !live}
         {app.auth.needed ? 'Open Clauto to sign in' : 'Connecting to Clauto…'}
       {:else if used === null}
         No usage reading yet
       {:else}
-        Week {pct(week)}{counted > 1 ? ` · average of ${counted} accounts` : ''}
+        Week {pct(week)}{resets.length ? ` · ↻ ${resetAt(Math.min(...resets.map((x) => x.at)), app.now)}` : ''}
       {/if}
-    </div>
+    </span>
   </div>
 
-  {#snippet limit(label: string, g: GaugeView, what: string)}
-    <div class="wg-limit">
-      <span class="wg-limit-name">{label}</span>
-      <span class="wg-bar" title="{what}: {pct(g.limit)}">
-        <span class="wg-bar-fill" style="width: {Math.max(0, Math.min(100, g.value ?? 0))}%; background: {heat(g.value)}"></span>
-        <span class="wg-bar-mark" style="left: {Math.max(0, Math.min(100, g.limit))}%"></span>
-      </span>
-      <strong class="wg-limit-pct tabular" style:color={heatInk(g.value)}>{pct(g.value)}</strong>
-      {#if g.resetsAt}<span class="wg-limit-reset tabular">resets {resetAt(g.resetsAt, app.now)}</span>{/if}
-    </div>
+  {#snippet limit(label: string, g: GaugeView)}
+    <span class="wg-limit-name">{label}</span>
+    <Meter size="sm" label={g.label} value={g.value} limit={g.limit} />
+    <strong class="wg-limit-pct tabular" class:wg-over={isOver(g)}>{pct(g.value)}</strong>
+    <span class="wg-limit-reset tabular">{g.resetsAt && g.resetsAt > app.now ? `↻ ${resetAt(g.resetsAt, app.now)}` : 'No reset yet'}</span>
   {/snippet}
 
-  <section class="wg-body wg-hit" style="{edge}: 14px; width: {PW - 28}px; top: {bodyTop}px; height: {bodyShown}px; overflow-y: {bodyNatural > bodyShown ? 'auto' : 'hidden'}; {reveal}" aria-label="5-hour and weekly use by account" inert={!open}>
+  <section class="wg-body wg-hit" style="{edge}: 12px; width: {PW - 24}px; top: {bodyTop}px; height: {bodyShown}px; overflow-y: {bodyNatural > bodyShown ? 'auto' : 'hidden'}; {reveal}" aria-label="Autopilot, and 5-hour and weekly use by account" inert={!open}>
     <div class="wg-body-in" bind:offsetHeight={bodyNatural}>
+      {#if ap}
+        <div class="wg-sec" aria-label="Autopilot">
+          <div class="wg-sec-head">
+            <span class="wg-eyebrow">{cur ? 'Now playing' : next ? 'Up next' : 'Autopilot'}</span>
+            <span class="wg-state tabular"><StatusDot tone={ap.tone} size="sm" />{ap.short}{ap.timeShort ? ` · ${ap.timeShort}` : ''}</span>
+          </div>
+          <div class="wg-card">
+            {#if mark}<span class="wg-mono" style="--c: {mark.color}" aria-hidden="true">{mark.letters}</span>{:else}<span class="wg-mono wg-mono-empty" aria-hidden="true"><Icon name="board" size={15} /></span>{/if}
+            <span class="wg-card-txt">
+              <span class="wg-card-t" title={cardTitle}>{cardTitle}</span>
+              <span class="wg-card-sub tabular">{cardSub}</span>
+            </span>
+            <button
+              type="button"
+              class="wg-play"
+              aria-label={enabled ? (ap.working ? 'Pause after this card' : 'Pause autopilot') : ap.mode === 'paused' ? 'Resume autopilot' : 'Start autopilot'}
+              title={enabled ? (ap.working ? 'Pause after this card' : 'Pause') : ap.mode === 'paused' ? 'Resume' : 'Start autopilot'}
+              aria-busy={!!pending.autopilot || undefined}
+              disabled={!enabled && !anyEnabled}
+              onclick={play}
+            >
+              {#if pending.autopilot === 'start' || pending.autopilot === 'pause'}<Spinner size={14} />{:else}<Icon name={enabled ? 'pause' : 'play'} size={15} fill={!enabled} />{/if}
+            </button>
+          </div>
+          <div class="wg-stages" role="img" aria-label={stage >= 0 ? `Stage ${stage + 1} of ${STAGES.length}: ${STAGES[stage]}` : 'No card in progress'}>
+            {#each STAGES as name, i (name)}
+              <span class="wg-seg" class:wg-done={i < stage} class:wg-now={i === stage} title={name}></span>
+            {/each}
+          </div>
+        </div>
+      {/if}
+
       {#each rows as r (r.p)}
-        <div class="wg-account" aria-label="{PROVIDER_NAMES[r.p]}: 5-hour {pct(r.g.window.value)}, week {pct(r.g.week.value)}">
-          <div class="wg-account-head">
-            <span class="wg-name"><span class="wg-mark" class:wg-codex={r.p === 'codex'} class:wg-antigravity={r.p === 'antigravity'} aria-hidden="true">{r.p === 'claude' ? '✳' : r.p === 'codex' ? '⌘' : '✦'}</span>{PROVIDER_SHORT[r.p]}</span>
+        <div class="wg-sec" aria-label="{PROVIDER_NAMES[r.p]}: 5-hour {pct(r.g.window.value)}, week {pct(r.g.week.value)}">
+          <div class="wg-sec-head">
+            <span class="wg-eyebrow wg-name"><span class="wg-sq wg-p-{r.p}" aria-hidden="true"></span>{PROVIDER_SHORT[r.p]}</span>
             {#if note(r)}<span class="wg-note">{note(r)}</span>{/if}
           </div>
-          {@render limit('5-hour', r.g.window, 'Autopilot budget')}
-          {@render limit('Week', r.g.week, 'Weekly cap today')}
+          <div class="wg-limits">
+            {@render limit(r.p === 'codex' ? 'Window' : '5h', r.g.window)}
+            {@render limit('Week', r.g.week)}
+          </div>
         </div>
       {/each}
+
       <footer class="wg-foot">
         <span class="wg-link"><StatusDot tone={app.connected ? 'good' : 'warning'} size="sm" />{app.connected ? 'Live' : 'Reconnecting'}</span>
-        <button type="button" class="btn btn-ghost btn-sm" onclick={openApp}><Icon name="external" size={13} />Open Clauto</button>
         {#if bridge}
-          <button type="button" class="btn btn-ghost btn-sm" onclick={() => void setDesktopWidget(false)} title="Turn the desktop widget off (turn it back on from the dashboard)">
-            <Icon name="close" size={13} />Turn off
+          <button type="button" class="wg-pill wg-pill-quiet" onclick={() => void setDesktopWidget(false)} title="Turn the desktop widget off (turn it back on from Clauto's sidebar)">
+            Turn off
           </button>
         {/if}
+        <button type="button" class="wg-pill" onclick={openApp}>Open Clauto<Icon name="external" size={12} /></button>
       </footer>
     </div>
   </section>
@@ -543,9 +599,11 @@
   .wg-left .wg-shape {
     transform: scaleX(-1);
   }
+  /* Flat, like the app's panels: one surface, a hairline, and a soft shadow off the desktop. */
   .wg-fill {
+    fill: var(--surface-1);
     pointer-events: visiblePainted;
-    filter: drop-shadow(0 6px 14px rgb(0 0 0 / 0.26)) drop-shadow(0 1px 2px rgb(0 0 0 / 0.16));
+    filter: drop-shadow(0 8px 18px rgb(0 0 0 / 0.22)) drop-shadow(0 1px 2px rgb(0 0 0 / 0.14));
   }
   .wg-rim {
     fill: none;
@@ -563,8 +621,8 @@
     position: absolute;
     display: grid;
     place-items: center;
-    width: 52px;
-    height: 52px;
+    width: 56px;
+    height: 56px;
     padding: 0;
     border: 0;
     border-radius: 50%;
@@ -583,41 +641,82 @@
   .wg-dial {
     position: absolute;
     inset: 0;
+    overflow: visible;
   }
-  /* Two rings, one weight: the average use in Clauto's usage blue (past 50% the number in the middle warms to amber and red),
-     and around it each provider's part of the time ring in its own colour, for how much of its 5-hour window is left. */
+  /* The gauge, as the app draws its gauges: the usage blue sweeping up the arc, the budget an orange dot on it. */
   .wg-track,
-  .wg-time-track {
+  .wg-arc {
     fill: none;
+    stroke-width: 3.5;
+    stroke-linecap: round;
+  }
+  .wg-track {
     stroke: var(--usage-track);
-    stroke-width: 3;
   }
-  .wg-arc,
+  .wg-arc {
+    stroke: url(#clauto-usage-grad) var(--usage);
+    stroke-dasharray: 100 100;
+    transition:
+      stroke-dashoffset var(--dur-data, 600ms) var(--ease-out, ease-out),
+      opacity var(--dur-3, 220ms);
+  }
+  .wg-arc.wg-empty {
+    opacity: 0;
+  }
+  .wg-budget {
+    transition: transform var(--dur-data, 600ms) var(--ease-in-out, ease-in-out);
+  }
+  .wg-budget circle {
+    fill: var(--limit);
+    stroke: var(--surface-1);
+    stroke-width: 1.5;
+  }
+  /* Around it, each account's part of the time ring, in the colour the app marks that account with. */
+  .wg-time-track,
   .wg-time {
     fill: none;
-    stroke: var(--usage);
-    stroke-width: 3;
-    stroke-linecap: round;
-    transition: stroke-dasharray var(--dur-4, 320ms) var(--ease-out, ease-out);
-  }
-  .wg-time-track {
-    stroke: color-mix(in oklab, var(--limit) 22%, transparent);
+    stroke-width: 2;
     stroke-linecap: round;
   }
   .wg-time {
-    stroke: var(--limit);
+    transition:
+      stroke-dasharray var(--dur-4, 320ms) var(--ease-out, ease-out),
+      stroke-dashoffset var(--dur-4, 320ms) var(--ease-out, ease-out);
   }
-  .wg-time-track.wg-codex {
-    stroke: color-mix(in oklab, var(--series-aqua) 22%, transparent);
+  .wg-time-track {
+    --c: var(--limit);
+    stroke: color-mix(in oklab, var(--c) 20%, transparent);
   }
-  .wg-time.wg-codex {
-    stroke: var(--series-aqua);
+  .wg-time {
+    --c: var(--limit);
+    stroke: var(--c);
   }
-  .wg-time-track.wg-antigravity { stroke: color-mix(in oklab, var(--series-violet) 22%, transparent); }
-  .wg-time.wg-antigravity { stroke: var(--series-violet); }
+  .wg-p-codex {
+    --c: var(--series-aqua);
+  }
+  .wg-p-antigravity {
+    --c: var(--series-violet);
+  }
+  /* The square each account is marked with, as on the Cockpit's usage card. */
+  .wg-sq {
+    --c: var(--limit);
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 1.5px;
+    background: var(--c);
+  }
+  .wg-sq.wg-p-codex {
+    --c: var(--series-aqua);
+  }
+  .wg-sq.wg-p-antigravity {
+    --c: var(--series-violet);
+  }
+
   /* The percentage and the countdowns share the middle, one fading out as the other comes in. */
   .wg-value,
-  .wg-times {
+  .wg-times,
+  .wg-unit {
     grid-area: 1 / 1;
     transition:
       opacity var(--dur-2, 160ms) var(--ease-out, ease-out),
@@ -626,6 +725,39 @@
   .wg-away {
     opacity: 0;
     transform: scale(0.9);
+  }
+  .wg-value {
+    position: relative;
+    line-height: 1;
+    margin-top: -2px;
+  }
+  .wg-num {
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: -0.03em;
+  }
+  .wg-num small,
+  .wg-big small {
+    margin-left: 0.5px;
+    font-size: 0.6em;
+    font-weight: 600;
+    color: var(--ink-3);
+  }
+  .wg-over,
+  .wg-over small {
+    color: var(--critical-ink);
+  }
+  /* In the gauge's opening at the bottom. */
+  .wg-unit {
+    position: relative;
+    align-self: end;
+    margin-bottom: 7px;
+    font-size: 7.5px;
+    line-height: 8px;
+    font-weight: 650;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-3);
   }
   .wg-times {
     position: relative;
@@ -643,169 +775,255 @@
   .wg-time-line {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
+    gap: 3px;
   }
-  .wg-time-line .wg-mark {
-    font-size: 7px;
+  .wg-time-line .wg-sq {
+    width: 4px;
+    height: 4px;
+    border-radius: 1px;
   }
-  /* The reset times, each in its provider's colour in place of the mark. */
   .wg-clock {
-    color: var(--limit);
+    color: var(--ink-1);
   }
-  .wg-clock.wg-codex {
-    color: var(--series-aqua);
+  /* Autopilot at work: a blue pip at the circle's shoulder, breathing; paused, an amber one. */
+  .wg-pip {
+    position: absolute;
+    top: 5px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    box-shadow: 0 0 0 2px var(--surface-1);
   }
-  .wg-clock.wg-antigravity { color: var(--series-violet); }
-  .wg-value {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    line-height: 1;
+  .wg-right .wg-pip {
+    left: 5px;
   }
-  .wg-num {
-    font-size: 13px;
-    font-weight: 650;
-    letter-spacing: -0.03em;
+  .wg-left .wg-pip {
+    right: 5px;
   }
-  .wg-num small {
-    margin-left: 0.5px;
-    font-size: 8px;
-    font-weight: 600;
+  .wg-pip-work {
+    background: var(--usage);
+    animation: wg-breathe 2.4s var(--ease-in-out, ease-in-out) infinite;
   }
-  .wg-unit {
-    margin-top: 1px;
-    font-size: 7px;
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    color: var(--ink-3);
+  .wg-pip-paused {
+    background: var(--warning);
+  }
+  @keyframes wg-breathe {
+    50% {
+      box-shadow:
+        0 0 0 2px var(--surface-1),
+        0 0 0 5px color-mix(in oklab, var(--usage) 28%, transparent);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .wg-pip-work {
+      animation: none;
+    }
   }
 
   .wg-head,
   .wg-body {
     position: absolute;
   }
+  /* Next to the circle, the header reads towards it. */
   .wg-head {
     display: flex;
     flex-direction: column;
     justify-content: center;
     min-width: 0;
   }
-  /* Next to the circle, the header reads towards it. */
   .wg-right .wg-head {
+    align-items: flex-end;
     text-align: right;
   }
+  .wg-eyebrow {
+    font-size: calc(10px * var(--fs, 1));
+    line-height: calc(14px * var(--fs, 1));
+    font-weight: 650;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
   .wg-big {
-    font-size: calc(22px * var(--fs, 1));
-    line-height: calc(26px * var(--fs, 1));
+    display: inline-flex;
+    align-items: baseline;
+    font-size: calc(24px * var(--fs, 1));
+    line-height: calc(28px * var(--fs, 1));
     font-weight: 650;
     letter-spacing: -0.04em;
   }
-  .wg-big span {
-    margin-left: 4px;
-    font-size: calc(11px * var(--fs, 1));
+  .wg-of {
+    margin-left: 6px;
+    font-size: calc(11.5px * var(--fs, 1));
     font-weight: 550;
     letter-spacing: 0;
     color: var(--ink-3);
   }
   .wg-sub {
     color: var(--ink-3);
-    font-size: calc(11px * var(--fs, 1));
+    font-size: calc(11.5px * var(--fs, 1));
     line-height: calc(15px * var(--fs, 1));
+    white-space: nowrap;
   }
+
   /* It scrolls only when the screen is too short for it. */
   .wg-body {
     overscroll-behavior: contain;
     scrollbar-width: thin;
   }
-  /* Its own block, so the first row's margin counts in its measured height. */
+  /* Its own block, so the first section's margin counts in its measured height. */
   .wg-body-in {
     display: flow-root;
   }
-  .wg-account {
-    padding: 8px 2px 0;
-    margin-top: 6px;
+  /* Sections as on the app's panels: a hairline between them and an uppercase eyebrow heading each. */
+  .wg-sec {
+    margin-top: 10px;
+    padding: 10px 4px 2px;
     border-top: 1px solid var(--line-subtle);
   }
-  .wg-account-head {
+  .wg-sec-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: 8px;
+    min-height: 18px;
   }
   .wg-name {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 5px;
-    font-weight: 600;
+    gap: 7px;
+    color: var(--ink-2);
   }
-  .wg-mark {
-    color: var(--limit);
-  }
-  .wg-mark.wg-codex {
-    color: var(--series-aqua);
-  }
-  .wg-mark.wg-antigravity { color: var(--series-violet); }
+  .wg-state,
   .wg-note {
-    color: var(--ink-3);
-    font-size: calc(10px * var(--fs, 1));
-  }
-  .wg-limit {
-    display: grid;
-    grid-template-columns: 44px minmax(0, 1fr) 38px;
+    display: inline-flex;
     align-items: center;
-    gap: 8px;
-    margin-top: 5px;
-  }
-  .wg-limit-name,
-  .wg-limit-reset {
+    gap: 6px;
+    min-width: 0;
     color: var(--ink-3);
     font-size: calc(11px * var(--fs, 1));
+    white-space: nowrap;
   }
-  /* Under the bar: when the limit resets and how long until then. */
+
+  /* Now playing: the project's monogram, the card, and play/pause, as the player bar has them. */
+  .wg-card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+    margin-top: 8px;
+  }
+  .wg-mono {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--c) 18%, transparent);
+    color: var(--c);
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .wg-mono-empty {
+    background: var(--surface-3);
+    color: var(--ink-3);
+  }
+  .wg-card-txt {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .wg-card-t,
+  .wg-card-sub {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wg-card-t {
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(18px * var(--fs, 1));
+    font-weight: 600;
+  }
+  .wg-card-sub {
+    font-size: calc(11.5px * var(--fs, 1));
+    line-height: calc(15px * var(--fs, 1));
+    color: var(--ink-3);
+  }
+  .wg-play {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: var(--ink-1);
+    color: var(--ink-inverse);
+    transition:
+      transform var(--dur-1, 100ms) var(--ease-out, ease-out),
+      opacity var(--dur-2, 160ms);
+  }
+  .wg-play:active:not(:disabled) {
+    transform: scale(0.94);
+  }
+  .wg-play:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+  .wg-stages {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 3px;
+    margin-top: 10px;
+  }
+  .wg-seg {
+    height: 3px;
+    border-radius: 2px;
+    background: var(--line);
+    transition: background-color var(--dur-3, 220ms);
+  }
+  .wg-seg.wg-done {
+    background: var(--good);
+  }
+  .wg-seg.wg-now {
+    background: linear-gradient(90deg, var(--usage-hi), var(--usage));
+  }
+
+  /* An account: label | bar with the limit notch | reading, and under the bar when it resets. */
+  .wg-limits {
+    display: grid;
+    grid-template-columns: 3.4em minmax(0, 1fr) 3.2em;
+    align-items: center;
+    gap: 0 10px;
+    margin-top: 6px;
+  }
+  .wg-limit-name {
+    color: var(--ink-2);
+    font-size: calc(11.5px * var(--fs, 1));
+    line-height: calc(18px * var(--fs, 1));
+    font-weight: 550;
+  }
+  .wg-limit-pct {
+    text-align: right;
+    font-size: calc(12.5px * var(--fs, 1));
+    line-height: calc(18px * var(--fs, 1));
+    font-weight: 650;
+  }
   .wg-limit-reset {
     grid-column: 2 / -1;
-    margin-top: -4px;
-    font-size: calc(10px * var(--fs, 1));
+    margin-bottom: 4px;
+    color: var(--ink-3);
+    font-size: calc(10.5px * var(--fs, 1));
+    line-height: calc(14px * var(--fs, 1));
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .wg-limit-pct {
-    text-align: right;
-    font-weight: 650;
-  }
-  /* How much is used, with a mark at Clauto's own limit for autopilot: the window budget, or today's weekly cap. */
-  .wg-bar {
-    position: relative;
-    height: 6px;
-    border-radius: var(--r-full, 999px);
-    background: var(--usage-track);
-  }
-  .wg-bar-fill {
-    position: absolute;
-    inset: 0 auto 0 0;
-    border-radius: inherit;
-    transition:
-      width var(--dur-4, 320ms) var(--ease-out, ease-out),
-      background var(--dur-4, 320ms) var(--ease-out, ease-out);
-  }
-  .wg-bar-mark {
-    position: absolute;
-    top: -2px;
-    bottom: -2px;
-    width: 2px;
-    margin-left: -1px;
-    border-radius: 1px;
-    background: var(--ink-3);
-    opacity: 0.6;
-  }
+
   .wg-foot {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: 6px;
     margin-top: 8px;
-    padding-top: 6px;
+    padding: 10px 0 2px;
     border-top: 1px solid var(--line-subtle);
   }
   .wg-link {
@@ -813,13 +1031,38 @@
     align-items: center;
     gap: 6px;
     margin-right: auto;
+    padding-left: 4px;
     color: var(--ink-3);
     font-size: calc(11px * var(--fs, 1));
   }
-  .wg-foot .btn {
-    gap: 4px;
-    height: 26px;
-    padding-inline: 8px;
-    font-size: calc(11px * var(--fs, 1));
+  /* The app's pills, at its small size. */
+  .wg-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-full, 999px);
+    background: var(--surface-1);
+    color: var(--ink-1);
+    font-size: calc(11.5px * var(--fs, 1));
+    font-weight: 550;
+    white-space: nowrap;
+    transition:
+      border-color var(--dur-2, 160ms),
+      background-color var(--dur-2, 160ms);
+  }
+  .wg-pill:hover {
+    border-color: var(--line-strong);
+  }
+  .wg-pill-quiet {
+    border-color: transparent;
+    color: var(--ink-3);
+  }
+  .wg-pill-quiet:hover {
+    border-color: transparent;
+    background: var(--hover);
+    color: var(--ink-2);
   }
 </style>
