@@ -510,7 +510,8 @@ export async function update(port: number, inApp?: { root?: string; progress: (m
   const after = headCommit(root);
   if (before === after && webBuiltAtHead(root)) return say('Already up to date.');
   inApp?.progress('Installing dependencies…');
-  await run('npm', ['install', '--no-audit', '--no-fund']);
+  // --include=dev: the service runs with NODE_ENV=production, under which npm removes the build's own tools (vite).
+  await run('npm', ['install', '--include=dev', '--no-audit', '--no-fund']);
   // The desktop widget's runtime is only installed once the widget is turned on. When an update changes it, the
   // widget must not be running from it (Windows won't replace files in use), so Clauto stops, taking the widget
   // with it, and starts again at the end.
