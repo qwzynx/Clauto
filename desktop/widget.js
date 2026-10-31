@@ -210,8 +210,9 @@ function create() {
     hasShadow: false,
     alwaysOnTop: true,
     skipTaskbar: true,
-    // Never takes the focus, so clicking it doesn't pull you out of a game or what you are typing in.
-    focusable: false,
+    // Never takes the focus, so clicking it doesn't pull you out of a game or what you are typing in. On Linux
+    // (X11) a window made unfocusable from the start loses its always-on-top: it is made so once it shows.
+    focusable: linux,
     // Kept out of Alt+Tab on Windows.
     ...(process.platform === 'win32' ? { type: 'toolbar' } : {}),
     resizable: false,
@@ -235,6 +236,7 @@ function create() {
   interactive(false);
   win.once('ready-to-show', () => {
     win.showInactive();
+    if (linux) win.setFocusable(false);
     onReady();
   });
 

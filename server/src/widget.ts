@@ -179,7 +179,11 @@ export function electronLauncher(dir = desktopDir(), dataDir?: string): WidgetLa
       // Set by some editors' terminals; it would run Electron as plain Node, with no window.
       const env = { ...process.env };
       delete env.ELECTRON_RUN_AS_NODE;
-      const args = [dir, `--clauto-url=${url}`, `--clauto-parent=${process.pid}`, ...(dataDir ? [`--clauto-data=${dataDir}`] : [])];
+      // A Wayland window can't place itself, stay on top or find the mouse, which the widget all needs; where
+      // the desktop also runs XWayland, it shows as an X11 window. Only as a switch on the command line: set
+      // from main.js, it comes too late for the graphics process, which crashes.
+      const x11 = process.platform === 'linux' && !!process.env.WAYLAND_DISPLAY && !!process.env.DISPLAY;
+      const args = [...(x11 ? ['--ozone-platform=x11'] : []), dir, `--clauto-url=${url}`, `--clauto-parent=${process.pid}`, ...(dataDir ? [`--clauto-data=${dataDir}`] : [])];
       // Not windowsHide: on a GUI program that hides its first window.
       const child = spawn(exe, args, { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
       const untrack = trackChild(child, 'electron');
