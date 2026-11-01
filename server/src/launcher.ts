@@ -309,6 +309,8 @@ function linkBin(): string {
     return `added the clauto command: ${binLink()}`;
   }
   const target = join(repoRoot(), 'bin/clauto');
+  // the link and the desktop entry both exec this file; a checkout can lose the bit (zip download, umask)
+  chmodSync(target, 0o755);
   const link = binLink();
   mkdirSync(dirname(link), { recursive: true });
   let exists = false;
