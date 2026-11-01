@@ -2,16 +2,23 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
-import { desktopEntry, resolvePort, pngToIco, pngToIcns, askHidden } from '../src/launcher.ts';
+import { desktopEntry, desktopExecArg, resolvePort, pngToIco, pngToIcns, askHidden } from '../src/launcher.ts';
 import { unitText, plistText, hiddenLauncher, portIn, repoRoot, cliPath, logFile, systemdQuote, looksLikeClauto, isClautoPid } from '../src/service.ts';
 import { which } from '../src/platform.ts';
 
-test('launcher entry opens Clauto through the repo wrapper', () => {
+test('launcher entry opens Clauto with this node, since the launcher has no nvm on PATH', () => {
   const d = desktopEntry();
   assert.match(d, /^\[Desktop Entry\]/);
   // built with join(), so the expected paths use this OS's separators
-  assert.ok(d.includes(`Exec=${join(repoRoot(), 'bin/clauto')} open`));
+  assert.ok(d.includes(`Exec=${desktopExecArg(process.execPath)} ${desktopExecArg(cliPath())} open\n`));
   assert.ok(d.includes(`Icon=${join(repoRoot(), 'web/public/icon-512.png')}`));
+});
+
+test('desktop Exec arguments are quoted only when they need it', () => {
+  assert.equal(desktopExecArg('/usr/bin/node'), '/usr/bin/node');
+  assert.equal(desktopExecArg('/home/a b/node'), '"/home/a b/node"');
+  assert.equal(desktopExecArg('/x/$y"z'), '"/x/\\\\$y\\\\"z"');
+  assert.equal(desktopExecArg('/x/100%'), '/x/100%%');
 });
 
 test('systemd unit restarts on crash, runs the chosen port and kills children with the service', () => {

@@ -193,14 +193,21 @@ export async function open(port: number): Promise<void> {
 
 // --- install / uninstall ---------------------------------------------------
 
+/** One Exec= argument, quoted per the desktop entry spec (the backslashes are doubled again for the key file). */
+export function desktopExecArg(s: string): string {
+  const v = s.replace(/%/g, '%%');
+  return /[\s"'\\`$<>~|&;*?#()]/.test(v) ? `"${v.replace(/[\\"`$]/g, '\\\\$&')}"` : v;
+}
+
 export function desktopEntry(): string {
   const root = repoRoot();
+  // The app launcher gives apps a bare PATH (no nvm, no ~/.bashrc), so point at this node directly.
   return `[Desktop Entry]
 Type=Application
 Name=Clauto
 GenericName=AI autopilot
 Comment=Usage-aware prompting and kanban autopilot for Claude Code
-Exec=${join(root, 'bin/clauto')} open
+Exec=${desktopExecArg(process.execPath)} ${desktopExecArg(cliPath())} open
 Icon=${join(root, 'web/public/icon-512.png')}
 Terminal=false
 Categories=Development;Utility;
