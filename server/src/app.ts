@@ -36,6 +36,7 @@ import { branchNameProblem, branchNames, isRepo } from './autopilot/git.ts';
 import { MODELS, MODEL_OPTIONS } from './claude/claude.ts';
 import { fetchCodexModels } from './codex/models.ts';
 import { fetchAntigravityModels } from './antigravity/models.ts';
+import { WindowKicker } from './usage/kickoff.ts';
 import { computeStats } from './stats.ts';
 import { apiKeyHint, billsApi, setApiKey } from './billing.ts';
 import { repoRoot, setStartOnBoot, serviceInstalled, serviceInfo } from './service.ts';
@@ -215,6 +216,7 @@ export function createApp(
     });
     pushState();
   }
+  const kicker = new WindowKicker(db, runner, settings);
 
   /** A board just connected to a project: a plain list's tasks that are already ticked off go into its Done section. */
   function connectBoard(p: Project) {
@@ -1285,7 +1287,11 @@ export function createApp(
     autopilot.boot();
     // The usage reports are free to read: keep the limits current, including use from outside Clauto.
     void pollUsage();
-    usageTimer = setInterval(() => void pollUsage(), USAGE_TICK_MS);
+    usageTimer = setInterval(() => {
+      void pollUsage();
+      // A window that reset with nothing using it yet: start the next one now (see WindowKicker).
+      kicker.checkAll();
+    }, USAGE_TICK_MS);
     usageTimer.unref();
     live.start();
     // Once shortly after start (a server that restarts often would never reach a daily timer), then daily.
@@ -1465,7 +1471,7 @@ function parseSettings(body: unknown, prev: Settings): Settings {
     next.retentionDays = days;
   }
   if (has(b, 'lookahead')) next.lookahead = clamp(Math.round(number(b.lookahead, 'lookahead')), 0, 3);
-  for (const k of ['perProviderLimits', 'resumeOnWeeklyReset', 'startOnBoot', 'pacing', 'calibrate', 'escalate', 'selfCheck'] as const) if (has(b, k)) next[k] = boolField(b[k], prev[k]);
+  for (const k of ['perProviderLimits', 'resumeOnWeeklyReset', 'startNextWindow', 'startOnBoot', 'pacing', 'calibrate', 'escalate', 'selfCheck'] as const) if (has(b, k)) next[k] = boolField(b[k], prev[k]);
 
   if (has(b, 'providers')) {
     if (!Array.isArray(b.providers) || !b.providers.length || !b.providers.every(isProvider)) throw new BadRequest(`providers must list at least one of ${PROVIDERS.join(', ')}`);

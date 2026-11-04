@@ -161,6 +161,8 @@ export interface Settings extends Limits {
   antigravityLimits: Limits;
   /** Clear a reached weekly cap automatically when the weekly window resets. */
   resumeOnWeeklyReset: boolean;
+  /** When a 5-hour window resets, send each provider its cheapest message (weakest model, lowest effort) so the next window starts right away. */
+  startNextWindow: boolean;
   activeHours: { enabled: boolean; start: string; end: string };
   notifications: {
     desktop: boolean;

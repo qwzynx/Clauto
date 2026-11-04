@@ -729,6 +729,7 @@
         {/if}
         <div class="zone tight">
           <Toggle bind:checked={s.resumeOnWeeklyReset} label="Resume automatically after the weekly reset" hint={solo ? 'Off: a reached cap waits for you.' : 'For every account. Off: a reached cap waits for you.'} />
+          <Toggle bind:checked={s.startNextWindow} label="Start the next 5-hour window right after a reset" hint="Sends a one-line message on the weakest model at the lowest effort as soon as a window resets, so the next window's clock starts then instead of at your first prompt." />
         </div>
       </Section>
 

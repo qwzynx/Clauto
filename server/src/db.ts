@@ -131,6 +131,7 @@ export const DEFAULT_SETTINGS: Settings = {
   codexLimits: { windowBudgetPct: 60, weeklyCapPct: 80, weeklyRamp: false, weeklyDays: evenWeek(80) },
   antigravityLimits: { windowBudgetPct: 60, weeklyCapPct: 80, weeklyRamp: false, weeklyDays: evenWeek(80) },
   resumeOnWeeklyReset: false,
+  startNextWindow: true,
   activeHours: { enabled: false, start: '23:00', end: '07:00' },
   notifications: { desktop: true, blocked: true, testing: true, done: false, limits: true, errors: true },
   ladder: [
