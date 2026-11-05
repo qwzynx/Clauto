@@ -41,33 +41,37 @@
   import Icon from '../components/Icon.svelte';
 
   // The desktop widget. Its window (desktop/main.js) is a see-through strip down one side of the screen; this page
-  // draws in it a rectangle against the edge that says how well each account's week is being used: one upright bar
-  // per account, filled with the week's use, a white tick where the week should be by now, the bar in the account's
-  // own colour tinted yellow (plan going unused), green (used well) or red (running out before the reset), and the
-  // worst of them as the verdict at the top. Pointed at, it widens with the numbers and a button out to the detailed
-  // view; clicked, it opens a column per account; the button opens the same columns with the week day by day.
-  // The mouse goes through the strip everywhere but the widget. Drag it along the edge to move it, or away from the
-  // edge to carry it to the other side. Opened in a browser it draws the same at the right of the page.
+  // draws in it a small rectangle against the edge that says how well each account's week is being used: one thin
+  // upright bar per account, filled with the week's use, a white tick where the week should be by now, the bar in the
+  // account's own colour tinted yellow (plan going unused), green (used well) or red (running out before the reset),
+  // and a lamp in the worst of those colours. Three steps further, each its own kind of view:
+  //   pointed at   a glance: the numbers on the bars, the verdict, and when each 5-hour window and the week reset;
+  //   clicked      a summary: a sentence-sized row per account, and Open Clauto;
+  //   the arrow    the details: the week day by day, the numbers side by side, the 5-hour window, pacing.
+  // The arrow sits at the bottom and the widget opens downwards, unless it is placed low on the screen: then the
+  // arrow is at the top and it opens upwards. The mouse goes through the strip everywhere but the widget. Drag it
+  // along the edge to move it, or away from the edge to carry it to the other side. Opened in a browser it draws
+  // the same at the right of the page.
   const bridge = typeof window !== 'undefined' ? window.clautoWidget : undefined;
 
-  /** Bar sizes: folded and pointed at, and opened. */
-  const BAR_W = 18;
-  const BAR_H = 132;
-  const OPEN_BAR_W = 26;
-  const OPEN_BAR_H = 176;
-  /** The opened widths, by how many accounts there are (the strip is 340px wide). */
-  const MINIMAL_W = [168, 240, 300];
-  const DETAILED_W = [188, 296, 336];
+  /** The thin bars of the folded widget and the glance, and the opened views' bars. */
+  const BAR_W = 10;
+  const BAR_H = 76;
+  /** Widths of the opened views (the strip is 340px wide). */
+  const SUMMARY_W = 256;
+  const DETAILED_W = 336;
   /** Dragged this far past the widget from the edge, it comes loose and the window follows the pointer. */
   const LOOSEN = 60;
   /** How far from the edge it floats while loose. */
   const LOOSE_GAP = 14;
   /** Gone from under the pointer this long, the opened widget folds. */
   const LINGER_MS = 1400;
-  /** Half the folded widget's height, give or take, so it never slides off the screen. */
-  const HALF = 140;
+  /** How close its middle may come to the screen's top or bottom. */
+  const HALF = 80;
   /** How long the box takes to change size (the --dur-3 token). */
   const RESIZE_MS = 220;
+  /** Opening downwards needs this much room below, or as much as there is above, whichever is less. */
+  const ROOM_DOWN = 520;
 
   const live = $derived(app.connected && !!app.state);
   const views = $derived<PaceView[]>(live && app.state ? providers().map((p) => paceOf(app.state!, p, app.now)) : []);
@@ -85,7 +89,7 @@
   let H = $state(typeof window !== 'undefined' ? window.innerHeight : 800);
   let edge = $state<Edge>('right');
   let placed = $state(false);
-  /** The widget's middle, px from the strip's top. */
+  /** The folded widget's middle, px from the strip's top. */
   let cy = $state(0);
   /** How far its near side is from the edge: 0 against it, more while it is loose. */
   let inset = $state(0);
@@ -96,21 +100,32 @@
   /** For the frame the window jumps to the other side, so nothing flashes in between. */
   let hidden = $state(false);
   let contentH = $state(0);
+  /** The folded widget's height, as last measured. */
+  let foldH = $state(150);
 
   type Mode = 'folded' | 'hover' | 'minimal' | 'detailed';
   const mode = $derived<Mode>(open ?? (hovering && !dragging && !loose ? 'hover' : 'folded'));
   const boxW = $derived(
     mode === 'folded'
-      ? Math.max(112, n * BAR_W + (n - 1) * 14 + 56)
+      ? Math.max(50, n * BAR_W + (n - 1) * 6 + 24)
       : mode === 'hover'
-        ? Math.max(200, n * 62 + (n - 1) * 6 + 24)
+        ? Math.max(184, n * 52 + 24)
         : mode === 'minimal'
-          ? MINIMAL_W[n - 1]
-          : DETAILED_W[n - 1],
+          ? SUMMARY_W
+          : DETAILED_W,
   );
   const maxH = $derived(Math.max(120, H - 16));
   const boxH = $derived(Math.min(contentH, maxH));
-  const top = $derived(Math.min(Math.max(cy - boxH / 2, 8), Math.max(8, H - boxH - 8)));
+  $effect(() => {
+    if (mode === 'folded' && contentH > 0) foldH = contentH;
+  });
+  // Where the folded widget is, and which way it opens from there: down, keeping its top where it is, unless
+  // there is much more room above it; then up, keeping its bottom. Too tall for the room, it slides back on screen.
+  const foldTop = $derived(Math.min(Math.max(cy - foldH / 2, 8), Math.max(8, H - foldH - 8)));
+  const dir = $derived<'down' | 'up'>(H - 8 - foldTop >= Math.min(foldTop + foldH - 8, ROOM_DOWN) ? 'down' : 'up');
+  const top = $derived(
+    Math.max(8, dir === 'down' ? Math.min(foldTop, H - 8 - boxH) : Math.min(foldTop + foldH - boxH, H - 8 - boxH)),
+  );
   const clampCy = (y: number) => Math.min(Math.max(y, Math.min(HALF, H / 2)), Math.max(Math.min(HALF, H / 2), H - HALF));
 
   onMount(() => {
@@ -128,7 +143,7 @@
         place(l);
       });
     } else {
-      place({ edge: 'right', ratio: 0.35, platform: '' });
+      place({ edge: 'right', ratio: 0.3, platform: '' });
     }
     return () => document.documentElement.classList.remove('widget-mode');
   });
@@ -320,8 +335,11 @@
 
   // ---- what it says ----
   const whole = (n: number | null) => (n === null ? '–' : `${Math.round(n)}%`);
-  const windowShort = (x: PaceView) => (x.p === 'codex' ? 'win' : '5h');
+  const until = (t: number | null) => (t && t > app.now ? countdownShort(t, app.now) : '–');
+  /** "2d20h", "4h5m": the folded widget's countdown, as narrow as it goes. */
+  const tight = (t: number | null) => until(t).replace(' ', '');
   const windowLabel = (x: PaceView) => (x.p === 'codex' ? 'Window' : '5-hour');
+  /** When the account's 5-hour window resets, or why there is no countdown. */
   const windowLeft = (x: PaceView) =>
     x.window.resetsAt && x.window.resetsAt > app.now ? `↻ ${countdownShort(x.window.resetsAt, app.now)}` : x.window.used === null ? 'no reading' : 'not started';
   const status = $derived(!live ? (app.auth.needed ? 'Open Clauto to sign in' : 'Connecting to Clauto…') : '');
@@ -334,7 +352,10 @@
           (ap?.working ? '. Autopilot working' : ap?.mode === 'paused' ? '. Autopilot paused' : ''),
   );
   const idle = $derived(mode === 'folded' && !hovering && !press);
-  const dayW = $derived(n === 1 ? 14 : n === 2 ? 11 : 8);
+  /** The arrow points out of the widget, away from the edge and the way it opens; back in, it points home. */
+  const arrowFlip = $derived(`scale(${edge === 'right' ? -1 : 1}, ${dir === 'down' ? -1 : 1})`);
+  const arrowBack = $derived(open === 'detailed');
+  const arrowLabel = $derived(arrowBack ? 'Back to the summary' : 'Open the details');
 
   // Clauto's own app window, as the launcher opens it; a browser tab only if that can't be done.
   async function openApp() {
@@ -370,16 +391,45 @@
   </span>
 {/snippet}
 
-{#snippet popout(back: boolean)}
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <path d="M18.5 13A7.5 7.5 0 1 1 11 5.5" />
-    {#if back}<path d="M20 4l-8 8" /><path d="M12 6.5V12h5.5" />{:else}<path d="M11 13l9-9" /><path d="M14.5 4H20v5.5" />{/if}
-  </svg>
+<!-- The way into the details and back: an arrow out of a circle, large, at the end of the widget it opens towards. -->
+{#snippet arrow()}
+  <button
+    type="button"
+    class="wg-arrow"
+    aria-label={arrowLabel}
+    title={arrowLabel}
+    onclick={() => expand(open === 'detailed' ? 'minimal' : 'detailed')}
+  >
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="transform: {arrowFlip}" aria-hidden="true">
+      <path d="M18.5 13A7.5 7.5 0 1 1 11 5.5" />
+      {#if arrowBack}<path d="M20 4l-8 8" /><path d="M12 6.5V12h5.5" />{:else}<path d="M11 13l9-9" /><path d="M14.5 4H20v5.5" />{/if}
+    </svg>
+  </button>
+{/snippet}
+
+<!-- Opened: Open Clauto and the arrow, at the end the widget opens towards. -->
+{#snippet controls()}
+  <div class="wg-controls">
+    <button type="button" class="wg-pill" onclick={openApp}>Open Clauto<Icon name="external" size={12} /></button>
+    {@render arrow()}
+  </div>
+{/snippet}
+
+{#snippet head(label: string)}
+  <div class="wg-head">
+    <span class="wg-eyebrow">{label}</span>
+    {@render badge(v.text)}
+    <button type="button" class="wg-fold" aria-label="Fold the widget" title="Fold" onclick={collapse}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d={edge === 'right' ? 'M9 6l6 6-6 6' : 'M15 6l-6 6 6 6'} />
+      </svg>
+    </button>
+  </div>
 {/snippet}
 
 <div class="wg-strip wg-{edge}" class:wg-browser={!bridge} class:wg-idle={idle} class:wg-hidden={hidden || !placed} bind:clientWidth={W} bind:clientHeight={H}>
   <div
-    class="wg-box wg-hit"
+    class="wg-box wg-hit wg-{dir}"
     class:wg-loose={loose}
     class:wg-dragging={dragging}
     style="{edge}: {inset}px; top: {top}px; width: {boxW}px; height: {boxH}px; overflow-y: {contentH > maxH ? 'auto' : 'hidden'}"
@@ -387,6 +437,7 @@
     {#if pip}<span class="wg-pip wg-pip-{pip}" aria-hidden="true"></span>{/if}
     <div class="wg-in" style="width: {boxW}px" bind:offsetHeight={contentH}>
       {#if mode === 'folded'}
+        <!-- Folded: a lamp in the verdict's colour, a thin bar per account, and the next weekly reset. -->
         <button
           type="button"
           class="wg-main wg-view"
@@ -399,33 +450,26 @@
           onlostpointercapture={up}
           onclick={click}
         >
-          {@render badge(v.short)}
-          <span class="wg-bars" style="gap: 14px">
+          <span class="wg-lamp wg-s-{live ? v.state : 'unknown'}" aria-hidden="true">{live ? PACE[v.state].glyph : '·'}</span>
+          <span class="wg-bars" style="gap: 6px">
             {#each views as x (x.p)}
               <span class="wg-col">
                 {@render bar(x, BAR_W, BAR_H)}
                 <span class="wg-stripe wg-p-{x.p}" style="width: {BAR_W}px"></span>
-                <span class="wg-abbr">{x.abbr}</span>
               </span>
             {:else}
-              <span class="wg-col">
-                <span class="wg-bar wg-s-unknown" style="width: {BAR_W}px; height: {BAR_H}px"></span>
-              </span>
+              <span class="wg-col"><span class="wg-bar wg-s-unknown" style="width: {BAR_W}px; height: {BAR_H}px"></span></span>
             {/each}
           </span>
-          <span class="wg-line tabular">{live ? `↻ ${nearest ? countdownShort(nearest, app.now) : '–'}` : '…'}</span>
+          <span class="wg-tiny tabular">{live ? tight(nearest) : '…'}</span>
         </button>
       {:else if mode === 'hover'}
+        <!-- Pointed at: a glance. The numbers on the bars, and when each limit resets. -->
         <div class="wg-view">
-          <div class="wg-top">
-            <button type="button" class="wg-round" aria-label="Open the detailed view" title="Details" onclick={() => expand('detailed')}>
-              {@render popout(false)}
-            </button>
-            <span class="wg-top-badge">{@render badge(v.text)}</span>
-          </div>
+          {#if dir === 'up'}<div class="wg-arrow-row">{@render arrow()}</div>{/if}
           <button
             type="button"
-            class="wg-main"
+            class="wg-main wg-glance"
             aria-label="{summary}. Show details"
             onpointerdown={down}
             onpointermove={move}
@@ -434,114 +478,133 @@
             onlostpointercapture={up}
             onclick={click}
           >
+            {@render badge(v.text)}
             {#if live}
-              <span class="wg-bars" style="gap: 6px">
+              <span class="wg-bars" style="gap: 4px">
                 {#each views as x (x.p)}
-                  <span class="wg-col" style="width: 62px">
-                    <span class="wg-num tabular">{whole(x.used)}{#if x.expected !== null}<span class="wg-dim">/{Math.round(x.expected)}</span>{/if}</span>
+                  <span class="wg-col" style="width: 48px">
+                    <span class="wg-num tabular">{whole(x.used)}</span>
                     {@render bar(x, BAR_W, BAR_H)}
                     <span class="wg-stripe wg-p-{x.p}" style="width: {BAR_W}px"></span>
                     <span class="wg-name">{x.name}</span>
-                    <span class="wg-small tabular">{windowShort(x)} {windowLeft(x)}</span>
                   </span>
                 {/each}
               </span>
-              <span class="wg-line tabular">week ↻ {nearest ? countdownShort(nearest, app.now) : '–'}</span>
+              <span class="wg-resets">
+                <span class="wg-label">Resets</span>
+                {#each views as x (x.p)}
+                  <span class="wg-reset">
+                    <span class="wg-sq wg-p-{x.p}" aria-hidden="true"></span>
+                    <span class="wg-reset-what">{x.name} <span class="wg-dim">{x.p === 'codex' ? 'window' : '5h'}</span></span>
+                    <strong class="tabular">{windowLeft(x)}</strong>
+                  </span>
+                {/each}
+                <span class="wg-reset">
+                  <span class="wg-sq wg-sq-week" aria-hidden="true"></span>
+                  <span class="wg-reset-what">Week</span>
+                  <strong class="tabular">↻ {until(nearest)}</strong>
+                </span>
+              </span>
             {:else}
               <span class="wg-line">{status}</span>
             {/if}
           </button>
+          {#if dir === 'down'}<div class="wg-arrow-row">{@render arrow()}</div>{/if}
         </div>
-      {:else}
-        <section class="wg-view" aria-label="Weekly pace by account">
-          <div class="wg-top">
-            <button
-              type="button"
-              class="wg-round"
-              aria-label={open === 'detailed' ? 'Back to the short view' : 'Open the detailed view'}
-              title={open === 'detailed' ? 'Less' : 'Details'}
-              onclick={() => expand(open === 'detailed' ? 'minimal' : 'detailed')}
-            >
-              {@render popout(open === 'detailed')}
-            </button>
-            <span class="wg-eyebrow">Weekly pace</span>
-            <button type="button" class="wg-fold" aria-label="Fold the widget" title="Fold" onclick={collapse}>
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d={edge === 'right' ? 'M9 6l6 6-6 6' : 'M15 6l-6 6 6 6'} />
-              </svg>
-            </button>
-          </div>
-          <div class="wg-verdict-row">{@render badge(v.text)}</div>
-
+      {:else if mode === 'minimal'}
+        <!-- Clicked: a summary. A row per account that says how its week is going, and Open Clauto. -->
+        <section class="wg-view" aria-label="This week, by account">
+          {#if dir === 'up'}{@render controls()}{/if}
+          {@render head('This week')}
           {#if !live}
             <p class="wg-empty">{status}</p>
           {:else}
-            <div class="wg-cols" style="grid-template-columns: repeat({n}, minmax(0, 1fr))">
+            <ul class="wg-rows">
               {#each views as x (x.p)}
-                <div class="wg-pcol wg-tint wg-p-{x.p} wg-s-{x.state}">
-                  <span class="wg-pname"><span class="wg-sq" aria-hidden="true"></span>{x.name}</span>
-                  {#if open === 'detailed'}<span class="wg-state">{PACE[x.state].glyph} {PACE[x.state].label}</span>{/if}
-                  <span class="wg-big tabular">{whole(x.used)}{#if x.expected !== null}<small>/{Math.round(x.expected)}</small>{/if}</span>
-                  {@render bar(x, OPEN_BAR_W, OPEN_BAR_H)}
-                  <span class="wg-stripe wg-p-{x.p}" style="width: {OPEN_BAR_W}px"></span>
-                  {#if open === 'minimal'}<span class="wg-state">{PACE[x.state].glyph} {PACE[x.state].label}</span>{/if}
-
-                  {#if x.state === 'unknown'}
-                    <span class="wg-note">{x.note}</span>
-                  {:else}
-                    {#if x.projected !== null}<span class="wg-mono">→ {whole(x.projected)} at reset</span>{/if}
-                    {#if open === 'minimal'}
-                      <span class="wg-mono wg-dim">↻ {x.resetsAt ? countdownShort(x.resetsAt, app.now) : '–'}</span>
+                <li class="wg-row wg-tint wg-p-{x.p} wg-s-{x.state}">
+                  {@render bar(x, 12, 58)}
+                  <span class="wg-row-txt">
+                    <span class="wg-row-head">
+                      <span class="wg-pname"><span class="wg-sq" aria-hidden="true"></span>{x.name}</span>
+                      <span class="wg-state">{PACE[x.state].glyph} {PACE[x.state].label}</span>
+                    </span>
+                    {#if x.state === 'unknown'}
+                      <span class="wg-sentence">{x.note}</span>
                     {:else}
-                      {#if x.days.length}
-                        <div class="wg-part">
-                          <span class="wg-eyebrow">Day by day</span>
-                          <span class="wg-days" style="--dw: {dayW}px" role="img" aria-label="{x.name}'s use each day this week, against an even share of the cap">
-                            <span class="wg-share" style="bottom: {x.dayShare}%"></span>
-                            {#each x.days as d, i (i)}
-                              <span class="wg-day">
-                                {#if d.aheadH > 0}<span class="wg-day-ahead" style="height: {d.aheadH}%"></span>{/if}
-                                <span class="wg-day-used" class:wg-past={d.past} style="height: {d.usedH}%"></span>
-                              </span>
-                            {/each}
-                          </span>
-                          <span class="wg-day-labels" style="--dw: {dayW}px" aria-hidden="true">
-                            {#each x.days as d, i (i)}<span class:wg-today={d.today}>{d.label}</span>{/each}
-                          </span>
-                        </div>
-                      {/if}
-                      <span class="wg-note">{x.note}</span>
-                      <div class="wg-part">
-                        <span class="wg-window">
-                          <span class="wg-window-bar" aria-hidden="true"><span style="height: {Math.max(0, Math.min(100, x.window.used ?? 0))}%"></span></span>
-                          <span class="wg-window-txt">
-                            <span class="wg-dim">{windowLabel(x)}</span>
-                            <span class="wg-mono">{whole(x.window.used)}</span>
-                            <span class="wg-mono wg-dim">{windowLeft(x)}</span>
-                          </span>
-                        </span>
-                        <span class="wg-mono wg-dim">week ↻ {x.resetsAt ? countdownShort(x.resetsAt, app.now) : '–'}</span>
-                      </div>
-                      {#if x.pacing}<span class="wg-pacing">{x.pacing}</span>{/if}
+                      <span class="wg-sentence tabular"><b>{whole(x.used)}</b> used, <b>{whole(x.expected)}</b> expected by now</span>
+                      <span class="wg-sentence wg-dim tabular">{#if x.projected !== null}→ {whole(x.projected)} at reset · {/if}↻ {until(x.resetsAt)}</span>
                     {/if}
-                  {/if}
-                </div>
+                  </span>
+                </li>
               {/each}
-            </div>
+            </ul>
           {/if}
-
-          {#if open === 'detailed'}
-            <footer class="wg-foot">
-              <button type="button" class="wg-pill" onclick={openApp}>Open Clauto<Icon name="external" size={12} /></button>
-              <span class="wg-foot-meta">
-                <StatusDot tone={app.connected ? 'good' : 'warning'} size="sm" />{app.connected ? 'Live' : 'Reconnecting'}
-                {#if bridge}
-                  <span aria-hidden="true">·</span>
-                  <button type="button" class="wg-quiet" onclick={() => void setDesktopWidget(false)} title="Turn the desktop widget off (turn it back on from Clauto's sidebar)">Turn off</button>
+          {#if dir === 'down'}{@render controls()}{/if}
+        </section>
+      {:else}
+        <!-- The arrow: the details. The week day by day, its numbers side by side, the 5-hour window and pacing. -->
+        <section class="wg-view" aria-label="This week in detail, by account">
+          {#if dir === 'up'}{@render controls()}{/if}
+          {@render head('Details')}
+          {#if !live}
+            <p class="wg-empty">{status}</p>
+          {:else}
+            {#each views as x (x.p)}
+              <div class="wg-sect wg-tint wg-p-{x.p} wg-s-{x.state}">
+                <div class="wg-row-head">
+                  <span class="wg-pname"><span class="wg-sq" aria-hidden="true"></span>{x.name}</span>
+                  <span class="wg-state">{PACE[x.state].glyph} {PACE[x.state].label}</span>
+                </div>
+                {#if x.state === 'unknown'}
+                  <p class="wg-note">{x.note}</p>
+                {:else}
+                  <div class="wg-chart-row">
+                    {@render bar(x, 14, 96)}
+                    {#if x.days.length}
+                      <div class="wg-chart">
+                        <span class="wg-days" role="img" aria-label="{x.name}'s use each day this week, against an even share of the cap">
+                          <span class="wg-share" style="bottom: {x.dayShare}%"></span>
+                          {#each x.days as d, i (i)}
+                            <span class="wg-day">
+                              {#if d.aheadH > 0}<span class="wg-day-ahead" style="height: {d.aheadH}%"></span>{/if}
+                              <span class="wg-day-used" class:wg-past={d.past} style="height: {d.usedH}%"></span>
+                            </span>
+                          {/each}
+                        </span>
+                        <span class="wg-day-labels" aria-hidden="true">
+                          {#each x.days as d, i (i)}<span class:wg-today={d.today}>{d.label}</span>{/each}
+                        </span>
+                      </div>
+                    {:else}
+                      <div class="wg-chart wg-chart-empty">No daily readings yet</div>
+                    {/if}
+                  </div>
+                  <dl class="wg-stats">
+                    <div><dt>Used</dt><dd class="tabular">{whole(x.used)}</dd></div>
+                    <div><dt>Expected</dt><dd class="tabular">{whole(x.expected)}</dd></div>
+                    <div><dt>At reset</dt><dd class="tabular">{whole(x.projected)}</dd></div>
+                    <div><dt>Resets in</dt><dd class="tabular">{until(x.resetsAt)}</dd></div>
+                  </dl>
+                  <p class="wg-note">{x.note}</p>
+                  <div class="wg-window">
+                    <span class="wg-window-what">{windowLabel(x)}</span>
+                    <span class="wg-window-bar" aria-hidden="true"><span style="width: {Math.max(0, Math.min(100, x.window.used ?? 0))}%"></span></span>
+                    <span class="tabular">{whole(x.window.used)}</span>
+                    <span class="wg-dim tabular">{windowLeft(x)}</span>
+                  </div>
+                  {#if x.pacing}<p class="wg-pacing">{x.pacing}</p>{/if}
                 {/if}
-              </span>
-            </footer>
+              </div>
+            {/each}
           {/if}
+          {#if dir === 'down'}{@render controls()}{/if}
+          <div class="wg-foot-meta">
+            <StatusDot tone={app.connected ? 'good' : 'warning'} size="sm" />{app.connected ? 'Live' : 'Reconnecting'}
+            {#if bridge}
+              <span aria-hidden="true">·</span>
+              <button type="button" class="wg-quiet" onclick={() => void setDesktopWidget(false)} title="Turn the desktop widget off (turn it back on from Clauto's sidebar)">Turn off</button>
+            {/if}
+          </div>
         </section>
       {/if}
     </div>
@@ -592,15 +655,15 @@
   }
   .wg-right .wg-box {
     border-right-width: 0;
-    border-radius: 12px 0 0 12px;
+    border-radius: 10px 0 0 10px;
   }
   .wg-left .wg-box {
     border-left-width: 0;
-    border-radius: 0 12px 12px 0;
+    border-radius: 0 10px 10px 0;
   }
   .wg-box.wg-loose {
     border-width: 1px;
-    border-radius: 12px;
+    border-radius: 10px;
   }
   .wg-box.wg-dragging {
     transition:
@@ -613,6 +676,10 @@
   }
   .wg-in {
     display: flow-root;
+  }
+  /* While the box changes width, what it shows stays against the edge it grows from. */
+  .wg-right .wg-in {
+    margin-left: auto;
   }
   .wg-view {
     animation: wg-in var(--dur-2, 160ms) var(--ease-out, ease-out);
@@ -650,12 +717,27 @@
     --t: color-mix(in oklab, var(--c, var(--limit)) 65%, var(--s, var(--ink-3)));
   }
 
-  /* The verdict: the worst state of any account, as a lit pill. */
+  /* Folded, the verdict is a lamp: a lit dot in its colour, with its mark for when colour isn't enough. */
+  .wg-lamp {
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--s);
+    box-shadow: 0 0 9px color-mix(in oklab, var(--s) 70%, transparent);
+    color: var(--surface-1);
+    font-size: 10px;
+    line-height: 1;
+    font-weight: 800;
+  }
+  /* Opened, it is a lit pill with the words. */
   .wg-verdict {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     max-width: 100%;
+    min-width: 0;
     padding: 4px 10px 4px 8px;
     border-radius: var(--r-full, 999px);
     background: color-mix(in oklab, var(--s) 14%, transparent);
@@ -682,9 +764,9 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 12px;
+    gap: 9px;
     width: 100%;
-    padding: 14px 10px 12px;
+    padding: 10px 6px 9px;
     border: 0;
     background: none;
     color: inherit;
@@ -695,8 +777,9 @@
   .wg-main:active {
     cursor: grabbing;
   }
-  .wg-top + .wg-main {
-    padding-top: 12px;
+  .wg-glance {
+    gap: 10px;
+    padding: 12px 12px 10px;
   }
   .wg-bars {
     display: flex;
@@ -707,7 +790,7 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     min-width: 0;
   }
   .wg-stripe {
@@ -716,24 +799,19 @@
     border-radius: 1px;
     background: var(--c);
   }
-  .wg-abbr {
+  .wg-tiny {
     font-size: 10px;
     line-height: 12px;
-    font-weight: 650;
-    letter-spacing: 0.04em;
-    color: var(--ink-3);
-  }
-  .wg-line {
-    width: 100%;
-    padding-top: 9px;
-    border-top: 1px solid var(--line-subtle);
-    text-align: center;
-    font-size: calc(11px * var(--fs, 1));
     color: var(--ink-2);
     white-space: nowrap;
   }
+  .wg-line {
+    color: var(--ink-3);
+    text-align: center;
+  }
   .wg-num {
-    font-size: calc(11px * var(--fs, 1));
+    font-size: calc(12px * var(--fs, 1));
+    font-weight: 650;
     white-space: nowrap;
   }
   .wg-dim {
@@ -744,14 +822,53 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: var(--ink-2);
-    font-size: calc(11px * var(--fs, 1));
-    font-weight: 600;
-  }
-  .wg-small {
     color: var(--ink-3);
+    font-size: calc(10.5px * var(--fs, 1));
+  }
+
+  /* The glance's resets: each 5-hour window and the week, large enough to read at a look. */
+  .wg-resets {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 5px 7px;
+    width: 100%;
+    padding-top: 9px;
+    border-top: 1px solid var(--line-subtle);
+  }
+  .wg-label {
+    grid-column: 1 / -1;
+    text-align: left;
     font-size: calc(10px * var(--fs, 1));
+    line-height: calc(12px * var(--fs, 1));
+    font-weight: 650;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+  .wg-reset {
+    display: contents;
+  }
+  .wg-reset-what {
+    text-align: left;
+    color: var(--ink-2);
+    font-size: calc(11.5px * var(--fs, 1));
+  }
+  .wg-reset strong {
+    text-align: right;
+    font-size: calc(13px * var(--fs, 1));
+    font-weight: 650;
     white-space: nowrap;
+  }
+  .wg-sq {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    background: var(--c);
+  }
+  .wg-sq-week {
+    background: var(--ink-3);
   }
 
   /* The bar. */
@@ -759,7 +876,7 @@
     position: relative;
     display: block;
     flex: none;
-    border-radius: 4px;
+    border-radius: 3px;
     background: color-mix(in oklab, var(--s) 13%, transparent);
     box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--s) 45%, transparent);
   }
@@ -777,11 +894,11 @@
   }
   .wg-pre {
     bottom: 0;
-    border-radius: 0 0 4px 4px;
+    border-radius: 0 0 3px 3px;
     background: var(--t);
   }
   .wg-pre.wg-whole {
-    border-radius: 4px;
+    border-radius: 3px;
   }
   /* Ahead of where it should be: the part past the tick bright, the rest dimmed, so the overshoot stands out. */
   .wg-s-over .wg-pre,
@@ -789,7 +906,7 @@
     background: color-mix(in oklab, var(--t) 50%, transparent);
   }
   .wg-post {
-    border-radius: 4px 4px 0 0;
+    border-radius: 3px 3px 0 0;
     background: var(--t);
   }
   /* Behind it: the room going unused, dashed. */
@@ -797,11 +914,11 @@
     box-sizing: border-box;
     border: 1px dashed color-mix(in oklab, var(--s) 70%, transparent);
     border-bottom: 0;
-    border-radius: 4px 4px 0 0;
+    border-radius: 3px 3px 0 0;
   }
   .wg-bar > .wg-tick {
-    left: -4px;
-    right: -4px;
+    left: -3px;
+    right: -3px;
     height: 2px;
     margin-bottom: -1px;
     border-radius: 1px;
@@ -811,18 +928,18 @@
   /* Autopilot at work: a blue pip in the corner, breathing; paused, an amber one. */
   .wg-pip {
     position: absolute;
-    top: 6px;
+    top: 5px;
     z-index: 1;
-    width: 7px;
-    height: 7px;
+    width: 6px;
+    height: 6px;
     border-radius: 50%;
     box-shadow: 0 0 0 2px var(--surface-1);
   }
   .wg-right .wg-pip {
-    left: 6px;
+    left: 5px;
   }
   .wg-left .wg-pip {
-    right: 6px;
+    right: 5px;
   }
   .wg-pip-work {
     background: var(--usage);
@@ -845,58 +962,94 @@
     }
   }
 
-  /* The row above: the button out to the details, and what the widget is about. */
-  .wg-top {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 10px 10px 0;
-  }
-  .wg-left .wg-top {
-    flex-direction: row-reverse;
-  }
-  .wg-top-badge {
+  /* The arrow: a large round button out to the details (and back), at the end the widget opens towards. */
+  .wg-arrow-row {
     display: flex;
     justify-content: center;
-    flex: 1;
-    min-width: 0;
+    padding: 2px 0 12px;
   }
-  .wg-round,
-  .wg-fold {
+  .wg-up .wg-arrow-row {
+    padding: 12px 0 2px;
+  }
+  .wg-arrow {
     display: grid;
     place-items: center;
     flex: none;
-    width: 34px;
-    height: 34px;
+    width: 44px;
+    height: 44px;
     padding: 0;
+    border: 1px solid var(--line-strong);
+    border-radius: 50%;
+    background: var(--surface-3);
     color: var(--ink-1);
     cursor: pointer;
-  }
-  .wg-round {
-    border: 1px solid var(--line);
-    border-radius: 50%;
-    background: var(--hover);
     transition:
       border-color var(--dur-2, 160ms),
-      background-color var(--dur-2, 160ms);
+      background-color var(--dur-2, 160ms),
+      transform var(--dur-1, 100ms) var(--ease-out, ease-out);
   }
-  .wg-round:hover {
-    border-color: var(--line-strong);
+  .wg-arrow:hover {
+    border-color: var(--ink-3);
     background: var(--pressed);
   }
-  .wg-fold {
-    border: 0;
-    border-radius: 8px;
-    background: none;
-    color: var(--ink-2);
+  .wg-arrow:active {
+    transform: scale(0.95);
   }
-  .wg-fold:hover {
-    background: var(--hover);
+  .wg-arrow svg {
+    transition: transform var(--dur-2, 160ms);
+  }
+
+  /* Opened: Open Clauto and the arrow side by side, at the end it opens towards. */
+  .wg-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px 12px;
+    border-top: 1px solid var(--line-subtle);
+  }
+  .wg-up .wg-controls {
+    border-top: 0;
+    border-bottom: 1px solid var(--line-subtle);
+  }
+  .wg-left .wg-controls {
+    flex-direction: row-reverse;
+  }
+  .wg-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 1;
+    gap: 6px;
+    height: 36px;
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-full, 999px);
+    background: var(--ink-1);
+    color: var(--ink-inverse);
+    font-size: calc(12px * var(--fs, 1));
+    font-weight: 650;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: opacity var(--dur-2, 160ms);
+  }
+  .wg-pill:hover {
+    opacity: 0.9;
+  }
+
+  .wg-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 6px 10px 12px;
+    border-bottom: 1px solid var(--line-subtle);
+  }
+  .wg-left .wg-head {
+    flex-direction: row-reverse;
+    padding: 10px 12px 10px 6px;
   }
   .wg-eyebrow {
     flex: 1;
     min-width: 0;
-    text-align: center;
     font-size: calc(10px * var(--fs, 1));
     line-height: calc(14px * var(--fs, 1));
     font-weight: 650;
@@ -905,11 +1058,24 @@
     color: var(--ink-3);
     white-space: nowrap;
   }
-  .wg-verdict-row {
-    display: flex;
-    justify-content: center;
-    padding: 6px 12px 12px;
-    border-bottom: 1px solid var(--line-subtle);
+  .wg-left .wg-eyebrow {
+    text-align: right;
+  }
+  .wg-fold {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+  .wg-fold:hover {
+    background: var(--hover);
   }
   .wg-empty {
     margin: 0;
@@ -918,111 +1084,119 @@
     color: var(--ink-3);
   }
 
-  /* Opened: a column per account. */
-  .wg-cols {
-    display: grid;
-    padding: 4px 4px 6px;
+  /* The summary: a row per account, its bar small beside a few words on how its week is going. */
+  .wg-rows {
+    margin: 0;
+    padding: 4px 0;
+    list-style: none;
   }
-  .wg-pcol {
+  .wg-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 9px 14px;
+  }
+  .wg-row + .wg-row {
+    border-top: 1px solid var(--line-subtle);
+  }
+  .wg-row-txt {
     display: flex;
     flex-direction: column;
-    align-items: center;
-    gap: 7px;
+    gap: 3px;
+    flex: 1;
     min-width: 0;
-    padding: 10px 6px 12px;
-    text-align: center;
+  }
+  .wg-row-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
   }
   .wg-pname {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    max-width: 100%;
+    min-width: 0;
     overflow: hidden;
     font-size: calc(12.5px * var(--fs, 1));
-    font-weight: 600;
+    font-weight: 650;
     white-space: nowrap;
     text-overflow: ellipsis;
   }
-  .wg-sq {
-    flex: none;
-    width: 8px;
-    height: 8px;
-    border-radius: 2px;
-    background: var(--c);
-  }
   .wg-state {
+    flex: none;
     color: var(--s);
-    font-size: calc(12px * var(--fs, 1));
+    font-size: calc(11.5px * var(--fs, 1));
     font-weight: 650;
-  }
-  .wg-big {
-    font-size: calc(16px * var(--fs, 1));
-    line-height: calc(20px * var(--fs, 1));
-    font-weight: 650;
-    letter-spacing: -0.02em;
     white-space: nowrap;
   }
-  .wg-big small {
-    margin-left: 1px;
-    font-size: 0.68em;
-    font-weight: 550;
-    color: var(--ink-3);
-  }
-  .wg-mono {
-    font-size: calc(11px * var(--fs, 1));
-    line-height: calc(15px * var(--fs, 1));
-    font-variant-numeric: tabular-nums;
-    color: var(--ink-2);
-  }
-  .wg-mono.wg-dim {
-    color: var(--ink-3);
-  }
-  .wg-note {
+  .wg-sentence {
     font-size: calc(11.5px * var(--fs, 1));
     line-height: calc(15px * var(--fs, 1));
-    color: var(--s);
-  }
-  .wg-s-good .wg-note,
-  .wg-s-unknown .wg-note {
     color: var(--ink-2);
   }
-  .wg-part {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 6px;
-    width: 100%;
-    margin-top: 2px;
-    padding-top: 9px;
-    border-top: 1px solid var(--line-subtle);
+  .wg-sentence b {
+    color: var(--ink-1);
+    font-weight: 650;
   }
-  .wg-part .wg-eyebrow {
-    flex: none;
+  .wg-sentence.wg-dim {
+    color: var(--ink-3);
   }
 
-  /* The week day by day: what each day used, the days ahead as the week's pace would fill them, and the even share. */
+  /* The details: a section per account, with its week day by day and its numbers side by side. */
+  .wg-sect {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px 14px;
+  }
+  .wg-sect + .wg-sect {
+    border-top: 1px solid var(--line-subtle);
+  }
+  .wg-chart-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 14px;
+  }
+  .wg-chart {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1;
+    min-width: 0;
+  }
+  .wg-chart-empty {
+    align-self: stretch;
+    justify-content: center;
+    min-height: 96px;
+    border: 1px dashed var(--line);
+    border-radius: 6px;
+    color: var(--ink-3);
+    text-align: center;
+    font-size: calc(11px * var(--fs, 1));
+  }
   .wg-days {
     position: relative;
     display: flex;
     align-items: flex-end;
-    gap: 3px;
-    height: 56px;
+    gap: 6px;
+    height: 80px;
   }
   .wg-share {
     position: absolute;
-    left: -4px;
-    right: -4px;
+    left: -3px;
+    right: -3px;
     border-top: 1px dashed color-mix(in oklab, var(--ink-1) 45%, transparent);
   }
   .wg-day {
     display: flex;
     flex-direction: column;
     justify-content: flex-end;
-    width: var(--dw);
+    flex: 1;
     height: 100%;
   }
   .wg-day-used {
-    border-radius: 2px 2px 0 0;
+    border-radius: 3px 3px 0 0;
     background: var(--t);
   }
   .wg-day-used.wg-past {
@@ -1035,95 +1209,103 @@
     box-sizing: border-box;
     border: 1px dashed color-mix(in oklab, var(--s) 60%, transparent);
     border-bottom: 0;
-    border-radius: 2px 2px 0 0;
+    border-radius: 3px 3px 0 0;
   }
   .wg-day-labels {
     display: flex;
-    gap: 3px;
+    gap: 6px;
   }
   .wg-day-labels span {
-    width: var(--dw);
-    font-size: 9px;
-    line-height: 10px;
+    flex: 1;
+    text-align: center;
+    font-size: 10px;
+    line-height: 12px;
     color: var(--ink-3);
   }
   .wg-day-labels .wg-today {
     color: var(--ink-1);
     font-weight: 700;
   }
-
-  /* The short window, as a small upright bar in the usage blue beside its reading and countdown. */
+  .wg-stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    margin: 0;
+  }
+  .wg-stats div {
+    padding: 6px 7px;
+    border-radius: 6px;
+    background: var(--surface-2);
+  }
+  .wg-stats dt {
+    font-size: calc(9.5px * var(--fs, 1));
+    line-height: calc(12px * var(--fs, 1));
+    font-weight: 650;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+  .wg-stats dd {
+    margin: 2px 0 0;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
+    font-weight: 650;
+    white-space: nowrap;
+  }
+  .wg-note {
+    margin: 0;
+    font-size: calc(11.5px * var(--fs, 1));
+    line-height: calc(15px * var(--fs, 1));
+    color: var(--s);
+  }
+  .wg-s-good .wg-note,
+  .wg-s-unknown .wg-note {
+    color: var(--ink-2);
+  }
+  /* The short window: a thin bar in the usage blue, its reading and countdown. */
   .wg-window {
-    display: flex;
-    align-items: flex-end;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    align-items: center;
     gap: 8px;
+    font-size: calc(11px * var(--fs, 1));
+  }
+  .wg-window-what {
+    color: var(--ink-3);
   }
   .wg-window-bar {
     position: relative;
-    width: 8px;
-    height: 36px;
+    height: 4px;
     border-radius: 2px;
     background: var(--usage-track);
   }
   .wg-window-bar span {
     position: absolute;
     left: 0;
-    right: 0;
+    top: 0;
     bottom: 0;
     border-radius: 2px;
     background: var(--usage);
   }
-  .wg-window-txt {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 1px;
-    font-size: calc(10px * var(--fs, 1));
-    line-height: calc(13px * var(--fs, 1));
-    text-align: left;
-    white-space: nowrap;
-  }
   .wg-pacing {
+    margin: 0;
     font-size: calc(11px * var(--fs, 1));
     line-height: calc(15px * var(--fs, 1));
     color: var(--ink-3);
   }
-
-  .wg-foot {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-    padding: 10px 12px 12px;
-    border-top: 1px solid var(--line-subtle);
-  }
-  /* The app's pill, at its small size. */
-  .wg-pill {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
-    height: 32px;
-    padding: 0 12px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-full, 999px);
-    background: var(--surface-1);
-    color: var(--ink-1);
-    font-size: calc(11.5px * var(--fs, 1));
-    font-weight: 550;
-    white-space: nowrap;
-    transition: border-color var(--dur-2, 160ms);
-  }
-  .wg-pill:hover {
-    border-color: var(--line-strong);
-  }
   .wg-foot-meta {
-    display: inline-flex;
+    display: flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
+    padding: 0 12px 10px;
     color: var(--ink-3);
     font-size: calc(10.5px * var(--fs, 1));
+  }
+  .wg-up .wg-foot-meta {
+    padding-top: 10px;
+    border-top: 1px solid var(--line-subtle);
   }
   .wg-quiet {
     padding: 2px 4px;
