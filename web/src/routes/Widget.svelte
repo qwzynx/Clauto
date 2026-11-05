@@ -28,8 +28,8 @@
 
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { app, providers } from '../lib/store.svelte.ts';
-  import { setDesktopWidget } from '../lib/actions.ts';
+  import { app, pending, providers } from '../lib/store.svelte.ts';
+  import { refreshAllUsage, setDesktopWidget } from '../lib/actions.ts';
   import { api } from '../lib/api.ts';
   import { reloadFresh } from '../lib/reload.ts';
   import { countdownShort } from '../lib/format.ts';
@@ -66,8 +66,8 @@
     detailed: { week: 16, win: 12, h: 124, gap: 10 },
   };
   /** The opened widths, by how many accounts there are (the strip is 340px wide). */
-  const MINIMAL_W = [276, 300, 336];
-  const DETAILED_W = [280, 336, 336];
+  const MINIMAL_W = [308, 308, 336];
+  const DETAILED_W = [308, 336, 336];
   /** The folded box's height, give or take: where it sits is worked out from it. */
   const FOLD_H = 150;
   /** Opening downwards needs this much room below, unless there is more below than above anyway. */
@@ -373,6 +373,23 @@
   const arrowFlip = $derived(`scale(${edge === 'right' ? -1 : 1}, ${dir === 'down' ? -1 : 1})`);
   const arrowBack = $derived(mode === 'detailed');
 
+  // Every added account's usage read again at once. The widget shows no toasts, so a reading that fails turns the
+  // button red for a while, saying so on it.
+  let refreshFailed = $state(false);
+  let failTimer: ReturnType<typeof setTimeout> | undefined;
+  async function refreshAll() {
+    clearTimeout(failTimer);
+    refreshFailed = false;
+    const ok = await refreshAllUsage(providers());
+    if (!ok) {
+      refreshFailed = true;
+      failTimer = setTimeout(() => (refreshFailed = false), 6000);
+    }
+  }
+  const refreshLabel = $derived(
+    pending.usage ? 'Reading usage…' : refreshFailed ? "Some usage couldn't be read; try again" : n > 1 ? "Read every account's usage again" : 'Read the usage again',
+  );
+
   // Clauto's own app window, as the launcher opens it; a browser tab only if that can't be done.
   async function openApp() {
     try {
@@ -435,7 +452,21 @@
             <span class="wg-rh" class:wg-on={shown}><span class="wg-verdict-text">{live ? (opened ? headText : v.text) : status}</span></span>
           </span>
           <span class="wg-rh wg-open-wrap" class:wg-on={opened}>
-            <span>
+            <span class="wg-actions">
+              <button
+                type="button"
+                class="wg-refresh"
+                class:wg-failed={refreshFailed}
+                tabindex={opened ? 0 : -1}
+                aria-hidden={!opened}
+                aria-label={refreshLabel}
+                title={refreshLabel}
+                aria-busy={pending.usage || undefined}
+                disabled={pending.usage || !live}
+                onclick={refreshAll}
+              >
+                <span class:wg-spin={pending.usage}><Icon name="refresh" size={14} /></span>
+              </button>
               <button type="button" class="wg-open" tabindex={opened ? 0 : -1} aria-hidden={!opened} onclick={openApp}>Open Clauto<Icon name="external" size={11} /></button>
             </span>
           </span>
@@ -851,6 +882,49 @@
   .wg-open-wrap.wg-on {
     max-height: 28px;
     margin-left: 8px;
+  }
+  .wg-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .wg-refresh {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--surface-2);
+    color: var(--ink-2);
+    cursor: pointer;
+    transition:
+      border-color var(--dur-2, 160ms),
+      color var(--dur-2, 160ms);
+  }
+  .wg-refresh:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    color: var(--ink-1);
+  }
+  .wg-refresh:disabled {
+    cursor: default;
+  }
+  .wg-refresh.wg-failed {
+    border-color: color-mix(in oklab, var(--critical-ink) 60%, transparent);
+    color: var(--critical-ink);
+  }
+  .wg-refresh span {
+    display: grid;
+  }
+  .wg-spin {
+    animation: wg-spin 0.9s linear infinite;
+  }
+  @keyframes wg-spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
   .wg-open {
     display: inline-flex;

@@ -3,7 +3,7 @@
  * Each sets `pending` while in flight, toasts on failure (and where useful on success), and
  * resolves to true on success. They never throw.
  */
-import type { AutopilotEffort, AutopilotProvider, AutopilotStatus, Project, Provider, WidgetStatus } from '../../../shared/types.ts';
+import { PROVIDER_SHORT, type AutopilotEffort, type AutopilotProvider, type AutopilotStatus, type Project, type Provider, type WidgetStatus } from '../../../shared/types.ts';
 import { api } from './api.ts';
 import { app, pending, toast } from './store.svelte.ts';
 
@@ -77,6 +77,24 @@ export async function setDesktopWidget(on: boolean): Promise<boolean> {
 }
 
 /** Ask Claude for fresh usage numbers now. */
+/** Every given account's usage read again, all at once. False when any of them couldn't be read. */
+export async function refreshAllUsage(list: Provider[]): Promise<boolean> {
+  if (pending.usage || !list.length) return false;
+  pending.usage = true;
+  try {
+    const results = await Promise.all(
+      list.map((provider) =>
+        api.post<{ ok: boolean; error: string | null }>('/usage/refresh', { provider }).catch((e: unknown) => ({ ok: false, error: msg(e) })),
+      ),
+    );
+    const failed = results.flatMap((r, i) => (r.ok ? [] : [`${PROVIDER_SHORT[list[i]]}: ${r.error || 'no reading'}`]));
+    if (failed.length) toast('error', 'Usage check failed', failed.join('\n'));
+    return failed.length === 0;
+  } finally {
+    pending.usage = false;
+  }
+}
+
 export async function refreshUsage(provider: Provider = 'claude'): Promise<boolean> {
   if (pending.usage) return false;
   pending.usage = true;
