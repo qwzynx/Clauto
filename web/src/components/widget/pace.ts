@@ -50,7 +50,8 @@ export interface PaceView {
   post: number;
   gap: number;
   resetsAt: number | null;
-  window: { used: number | null; resetsAt: number | null };
+  /** The 5-hour window (Codex: its usage window): % used, when it resets, and autopilot's budget in it. */
+  window: { used: number | null; resetsAt: number | null; budget: number };
   days: DayView[];
   /** The even share of the cap a day has, in % of the day columns' scale. */
   dayShare: number;
@@ -158,7 +159,7 @@ export function paceOf(s: AppState, p: Provider, now: number): PaceView {
     post: expected === null ? 0 : Math.max(0, fill - tick),
     gap: state === 'under' ? Math.max(0, tick - fill) : 0,
     resetsAt,
-    window: { used: u.window.usedPct, resetsAt: u.window.resetsAt },
+    window: { used: u.window.usedPct, resetsAt: u.window.resetsAt, budget: limits.windowBudgetPct },
     days,
     dayShare,
     note,
