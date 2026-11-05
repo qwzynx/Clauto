@@ -315,7 +315,7 @@ handle('widget:move', (x, y) => {
   const b = win.getBounds();
   win.setBounds({ x: Math.round(x), y: Math.round(y), width: b.width, height: b.height });
 });
-// Let go at (x, y), the circle's centre on the screen: join the nearer side of the screen under it, at that height.
+// Let go at (x, y), the widget's middle on the screen: join the nearer side of the screen under it, at that height.
 handle('widget:dock', (x, y) => {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
   const d = screen.getDisplayNearestPoint({ x: Math.round(x), y: Math.round(y) });

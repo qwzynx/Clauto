@@ -87,7 +87,7 @@
   <div class="foot">
     <a class="item" class:on={NAV.indexOf(settings) === here} href={settings.href} aria-current={NAV.indexOf(settings) === here ? 'page' : undefined}><Icon name="settings" size={17} /><span>{settings.label}</span></a>
     {#if widget}
-      <div class="item widget" class:failed={widget.state === 'error'} use:tooltip={widget.state === 'error' ? (widget.error ?? 'The desktop widget stopped') : 'A small always-on-top circle with your usage'}>
+      <div class="item widget" class:failed={widget.state === 'error'} use:tooltip={widget.state === 'error' ? (widget.error ?? 'The desktop widget stopped') : "A small always-on-top bar showing how well you use each provider's week"}>
         {#if widget.state === 'installing' || widget.state === 'starting'}<Spinner size={15} />{:else}<Icon name={widget.state === 'error' ? 'alert' : 'circle'} size={17} />{/if}
         <span>Desktop widget</span>
         {#key widgetSync}<Toggle bare label="Desktop widget" checked={s?.settings.desktopWidget ?? false} disabled={pending.widget} onchange={toggleWidget} />{/key}

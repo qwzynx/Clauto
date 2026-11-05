@@ -20,6 +20,40 @@ function slope(points: { t: number; y: number }[]): number | null {
 }
 
 /**
+ * The week's use day by day, for the desktop widget's day columns: seven 24-hour days from the week's start (a
+ * week before its reset), each the rise of the week's % over that day, from the readings stored within this
+ * week. The week starts at 0, the day still going ends at the current reading, and days to come are null.
+ * Use while Clauto wasn't reading lands on the day of the first reading after it. Empty without the week's
+ * use or reset.
+ */
+export function weekDays(db: Db, provider: Provider, state: UsageState, now: number): (number | null)[] {
+  const resets = state.week.resetsAt;
+  const used = state.week.usedPct;
+  if (resets === null || used === null) return [];
+  const start = resets - 7 * DAY_MS;
+  const rows = db.sql
+    .prepare('SELECT ts, week_pct, week_resets FROM usage_snapshots WHERE provider = ? AND ts >= ? AND ts <= ? AND week_pct IS NOT NULL ORDER BY ts')
+    .all(provider, start, now) as { ts: number; week_pct: number; week_resets: number | null }[];
+  // A reading of another week (before the reset moved) says nothing about this one.
+  const week = rows.filter((r) => r.week_resets !== null && Math.abs(r.week_resets - resets) < 10 * MIN_MS);
+  const at = (t: number) => {
+    let v = 0;
+    for (const r of week) {
+      if (r.ts > t) break;
+      v = r.week_pct;
+    }
+    return v;
+  };
+  return Array.from({ length: 7 }, (_, i) => {
+    const from = start + i * DAY_MS;
+    if (from > now) return null;
+    const to = from + DAY_MS;
+    const end = to >= now ? used : at(to);
+    return Math.round(Math.max(0, end - at(from)) * 10) / 10;
+  });
+}
+
+/**
  * Where a provider's usage is heading, from the readings Clauto stored. The window's pace is the slope
  * of its last 90 minutes of readings, and says when the budget (and the limit) would be reached if that
  * held, as long as that comes before the window resets. The week's pace is the same mix of its average
@@ -66,7 +100,14 @@ export function forecast(db: Db, provider: Provider, state: UsageState, settings
   return {
     provider,
     window: { ratePerHour, budgetAt, limitAt },
-    week: { ratePerDay: course?.burn ?? null, projectedPct: course?.projected ?? null, capAt, state: weekState, daysLeft: course?.daysLeft ?? null },
+    week: {
+      ratePerDay: course?.burn ?? null,
+      projectedPct: course?.projected ?? null,
+      capAt,
+      state: weekState,
+      daysLeft: course?.daysLeft ?? null,
+      days: weekDays(db, provider, state, now),
+    },
     pace: lean ?? { step: 0, why: '' },
   };
 }

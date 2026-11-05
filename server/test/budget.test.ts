@@ -256,3 +256,24 @@ test('the forecast: the window\'s pace from its last 90 minutes, the week\'s fro
   assert.equal(none.week.projectedPct, null);
   assert.deepEqual(none.pace, { step: 0, why: '' });
 });
+
+test("the week day by day: each 24 hours from the week's start, from this week's readings, today ending at the current reading", () => {
+  const db = tmpDb();
+  // The week resets in 3.5 days, so it started 3.5 days ago: days 0 to 2 are over, day 3 is half gone.
+  const weekReset = NOW + 3.5 * DAY;
+  const start = weekReset - 7 * DAY;
+  const snap = (ts: number, wk: number, resets = weekReset + 500) =>
+    db.sql.prepare("INSERT INTO usage_snapshots (ts, provider, window_pct, window_resets, week_pct, week_resets, source) VALUES (?, 'claude', NULL, NULL, ?, ?, 'server')").run(ts, wk, resets);
+  snap(start - HOUR, 90, weekReset - 7 * DAY); // last week's: left out
+  snap(start + 6 * HOUR, 5);
+  snap(start + 20 * HOUR, 12);
+  snap(start + DAY + 10 * HOUR, 20);
+  // Nothing read on day 2, so its use shows on day 3, with the first reading after it.
+  snap(start + 3 * DAY + 2 * HOUR, 41);
+  const st = usage({ usedPct: null, resetsAt: null }, { usedPct: 45, resetsAt: weekReset });
+  const days = forecast(db, 'claude', st, settings, NOW).week.days;
+  assert.deepEqual(days, [12, 8, 0, 25, null, null, null]);
+  // Without the week's use or reset there is nothing to split.
+  assert.deepEqual(forecast(db, 'claude', usage({ usedPct: null, resetsAt: null }, { usedPct: 45, resetsAt: null }), settings, NOW).week.days, []);
+  assert.deepEqual(forecast(db, 'claude', usage({ usedPct: null, resetsAt: null }, { usedPct: null, resetsAt: weekReset }), settings, NOW).week.days, []);
+});

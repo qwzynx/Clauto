@@ -411,6 +411,11 @@ export interface Forecast {
     capAt: number | null;
     state: 'under' | 'on-track' | 'ahead' | 'unknown';
     daysLeft: number | null;
+    /**
+     * The week's use day by day (% of the week), 24 hours at a time from the week's start (the reset a week
+     * before the next one): seven entries, null for the days still to come. Empty without the week's use or reset.
+     */
+    days: (number | null)[];
   };
   /** How pacing leans each card: +1 up a step (use is lagging, budget would go unused), -1 down (heading past the cap). */
   pace: { step: -1 | 0 | 1; why: string };
