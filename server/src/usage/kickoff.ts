@@ -5,9 +5,12 @@ import type { Choice, Provider, Settings } from '../../../shared/types.ts';
 import { added, metaKey } from '../providers.ts';
 import { billsApi } from '../billing.ts';
 import { dataDir } from '../db.ts';
+import { WINDOW_MS } from './limits.ts';
 
 /** After a ping that didn't start a window (offline, turned away), wait this long before the next one. */
 const RETRY_MS = 15 * 60_000;
+/** A reset at least this close to a whole window away (4:57 or more left) is one that hasn't started counting down. */
+const FULL_SLACK_MS = 3 * 60_000;
 const PROMPT = 'Reply with just: ok';
 
 /**
@@ -35,9 +38,9 @@ export class WindowKicker {
     this.now = now;
   }
 
-  /** Look at every added provider; cheap enough to call on every usage tick. */
-  checkAll() {
-    for (const p of this.settings().providers) void this.check(p);
+  /** Look at these providers (every added one by default), right after their usage was read. */
+  checkAll(providers: readonly Provider[] = this.settings().providers) {
+    for (const p of providers) void this.check(p);
   }
 
   /** Resolves true when a ping was sent. */
@@ -55,10 +58,13 @@ export class WindowKicker {
     const w = st.window;
     const prev = this.seen.get(p);
     if (w.resetsAt !== null && w.resetsAt > now) this.seen.set(p, w.resetsAt);
-    // Some providers report a reset even for a window nothing has used yet: a known window that ended with
-    // nothing used since counts as idle too.
+    // Some providers report a reset even for a window nothing has used yet, always a full window from now
+    // (4:59 left): nothing used with a whole window to go counts as not started, as does a known window that
+    // ended with nothing used since. A window that really did just start looks the same for a few minutes,
+    // which RETRY_MS covers: by the next try its reset has stayed put and is no longer a full window away.
     const ended = prev !== undefined && prev <= now;
-    const idle = w.resetsAt === null || w.resetsAt <= now || (w.usedPct === 0 && (ended || this.retry.has(p)));
+    const full = w.resetsAt !== null && w.resetsAt - now >= WINDOW_MS - FULL_SLACK_MS;
+    const idle = w.resetsAt === null || w.resetsAt <= now || (w.usedPct === 0 && (full || ended || this.retry.has(p)));
     if (!idle) {
       this.retry.delete(p);
       return false;

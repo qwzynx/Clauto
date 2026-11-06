@@ -215,6 +215,8 @@ export function createApp(
       lastRead.set(p, { at: now, ok: r.status === 'fulfilled' && r.value });
     });
     pushState();
+    // Each provider's reading is taken once a minute: right after it, see whether its window has started (see WindowKicker).
+    kicker.checkAll(due);
   }
   const kicker = new WindowKicker(db, runner, settings);
 
@@ -1287,11 +1289,7 @@ export function createApp(
     autopilot.boot();
     // The usage reports are free to read: keep the limits current, including use from outside Clauto.
     void pollUsage();
-    usageTimer = setInterval(() => {
-      void pollUsage();
-      // A window that reset with nothing using it yet: start the next one now (see WindowKicker).
-      kicker.checkAll();
-    }, USAGE_TICK_MS);
+    usageTimer = setInterval(() => void pollUsage(), USAGE_TICK_MS);
     usageTimer.unref();
     live.start();
     // Once shortly after start (a server that restarts often would never reach a daily timer), then daily.
