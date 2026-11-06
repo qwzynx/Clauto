@@ -52,6 +52,7 @@
     lastOrder = o;
     return d;
   });
+  const cockpitFull = $derived(page === '' && layout.sidebar);
   const skeleton = $derived(
     page === '' ? 'dashboard' : page === 'runs' && route.parts[1] ? 'run' : page === 'projects' && route.parts[1] ? 'project' : page,
   );
@@ -104,7 +105,7 @@
   }
 </script>
 
-<div class="shell {mode}" class:dock={layout.dock} class:side={layout.sidebar} class:dashboard={page === ''}>
+<div class="shell {mode}" class:dock={layout.dock} class:side={layout.sidebar} class:dashboard={page === ''} class:bare={cockpitFull}>
   <a class="skip" href="#main-content" onclick={skipToMain}>Skip to content</a>
   <div class="backdrop" aria-hidden="true"></div>
 
@@ -142,12 +143,13 @@
   {#if layout.dock}
     <TabBar wide={!media.phone} />
   {/if}
-  <PlayerBar bind:el={statusEl} />
+  <!-- Beside the sidebar the Cockpit's own Autopilot panel is the player: the bar would only repeat it. -->
+  {#if !cockpitFull}<PlayerBar bind:el={statusEl} />{/if}
   <ComposeWindow />
 
   <div class="sr-only" role="status" aria-live="polite">{announce}</div>
 
-  <StatusSurface anchor={statusEl} />
+  <StatusSurface anchor={cockpitFull ? undefined : statusEl} />
   <CommandPalette />
   <ShortcutsDialog />
   <NavGuard />
@@ -215,6 +217,14 @@
   }
   .side .main {
     padding-top: 26px;
+  }
+  /* The Cockpit beside the sidebar: no player bar, and an even margin round a page that is one screen tall. */
+  .shell.bare {
+    --player-h: 0px;
+  }
+  .bare .main {
+    padding-top: 20px;
+    padding-bottom: 20px;
   }
   .swap {
     display: grid;

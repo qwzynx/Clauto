@@ -11,17 +11,18 @@
   import { clockTime } from '../lib/format.ts';
   import { newPrompt } from '../lib/commands.svelte.ts';
   import OnboardingCallout from '../components/OnboardingCallout.svelte';
-  import LimitBanner from '../components/now/LimitBanner.svelte';
-  import NowCard from '../components/now/NowCard.svelte';
-  import UsageCard from '../components/now/UsageCard.svelte';
-  import QueuePanel from '../components/now/QueuePanel.svelte';
-  import ActivityPanel from '../components/ActivityPanel.svelte';
+  import Instruments from '../components/cockpit/Instruments.svelte';
+  import AutopilotConsole from '../components/cockpit/AutopilotConsole.svelte';
+  import ProjectsPanel from '../components/cockpit/ProjectsPanel.svelte';
+  import TodayPanel from '../components/cockpit/TodayPanel.svelte';
   import Icon from '../components/Icon.svelte';
+  import Keys from '../shell/Keys.svelte';
   import { autopilotView } from '../shell/status.svelte.ts';
   import { layout } from '../lib/media.svelte.ts';
 
-  // The Cockpit: a sentence on where things stand, then what autopilot is doing beside every account's gauges,
-  // then what comes next beside what happened today. Graphs live on Insights.
+  // The Cockpit, an instrument panel read top to bottom: a sentence on where things stand; a dial per account
+  // (can I keep going, how fast am I spending); then autopilot on its own, the projects it works through, and the day.
+  // Beside the sidebar it fits one screen: the lists scroll inside their panels, never the page.
   const s = $derived(app.state!);
   const intro = !introduced;
   onMount(() => {
@@ -44,10 +45,10 @@
     const cur = s.autopilot.current && s.autopilot.current.taskId ? s.autopilot.current : null;
     if (ap?.working && cur) {
       const project = s.projects.find((p) => p.id === cur.projectId)?.name;
-      parts.push(['Autopilot is on ', null], [cur.title, 'em'], [project ? ` in ${project}. ` : '. ', null]);
+      parts.push(['Autopilot is working', null], [project ? ' in ' : '', null], [project ?? '', 'em'], ['. ', null]);
     } else if (ap) {
       const word = ap.mode === 'off' ? 'off' : ap.headline.toLowerCase();
-      parts.push(['Autopilot is ', null], [word, 'em'], [ap.time ? ` (${ap.time}). ` : '. ', null]);
+      parts.push(['Autopilot is ', null], [word, ap.mode === 'paused' ? 'warn' : 'em'], [ap.time ? ` (${ap.time}). ` : '. ', null]);
     }
     const p = providers()[0];
     if (p) {
@@ -70,58 +71,62 @@
   });
 </script>
 
-<div class="cockpit">
-  <header class="head">
-    <div class="hl">
-      <!-- The top bar carries the greeting where there is one; beside the sidebar it sits here. -->
-      {#if layout.sidebar}<div class="when">{greeting} · {date}</div>{/if}
-      <h1 tabindex="-1">{#each brief as [t, kind], k (k)}{#if kind}<span class={kind}>{t}</span>{:else}{t}{/if}{/each}</h1>
+<div class="frame">
+  <div class="cockpit" class:fit={layout.sidebar}>
+    <header class="head">
+      <div class="hl">
+        <!-- The top bar carries the greeting where there is one; beside the sidebar it sits here. -->
+        {#if layout.sidebar}<div class="when">{greeting} · {date}</div>{/if}
+        <h1 tabindex="-1">{#each brief as [t, kind], k (k)}{#if kind}<span class={kind}>{t}</span>{:else}{t}{/if}{/each}</h1>
+      </div>
+      <button type="button" class="btn btn-primary np" onclick={() => void newPrompt()}><Icon name="plus" size={16} />New prompt<Keys keys="/" /></button>
+    </header>
+
+    <OnboardingCallout {s} class={rise} style={i(0)} />
+
+    <div class="cluster {rise}" style={i(1)}><Instruments {s} /></div>
+
+    <div class="deck">
+      <div class="col ap {rise}" style={i(2)}><AutopilotConsole {s} /></div>
+      <div class="col pr {rise}" style={i(3)}><ProjectsPanel {s} /></div>
+      <div class="col td {rise}" style={i(4)}><TodayPanel {s} /></div>
     </div>
-    <button type="button" class="btn btn-primary" onclick={() => void newPrompt()}><Icon name="plus" size={16} />New prompt</button>
-  </header>
-
-  <OnboardingCallout {s} class={rise} style={i(0)} />
-  {#each providers() as p (p)}<LimitBanner usage={s.providerUsage[p]} settings={s.settings} provider={PROVIDER_SHORT[p]} />{/each}
-
-  <div class="crow">
-    <div class="main {rise}" style={i(1)}><NowCard {s} /></div>
-    <div class="side {rise}" style={i(2)}><UsageCard {s} /></div>
-  </div>
-  <div class="crow">
-    <div class="main {rise}" style={i(3)}><QueuePanel {s} /></div>
-    <div class="side {rise}" style={i(4)}><ActivityPanel {s} class="today" /></div>
   </div>
 </div>
 
 <style>
+  /* The frame is what the layout measures: one row of panels needs about 1110px. */
+  .frame {
+    container-type: inline-size;
+    min-width: 0;
+  }
   .cockpit {
     display: flex;
     flex-direction: column;
-    gap: 20px;
+    gap: 16px;
     min-width: 0;
   }
   .head {
     display: flex;
-    flex-wrap: wrap;
     align-items: flex-end;
     justify-content: space-between;
-    gap: 14px 24px;
+    gap: 12px 24px;
   }
   .hl {
-    flex: 1 1 480px;
+    flex: 1 1 auto;
     min-width: 0;
   }
   .when {
-    margin-bottom: 6px;
-    font-size: calc(13px * var(--fs));
+    margin-bottom: 3px;
+    font-size: calc(12.5px * var(--fs));
     color: var(--ink-3);
   }
   h1 {
-    max-width: 52rem;
-    font-size: calc(21px * var(--fs));
-    line-height: calc(30px * var(--fs));
+    max-width: 60rem;
+    font-size: calc(19px * var(--fs));
+    line-height: calc(27px * var(--fs));
     font-weight: 500;
-    letter-spacing: -0.015em;
+    letter-spacing: -0.01em;
     color: var(--ink-2);
     outline: none;
     text-wrap: pretty;
@@ -134,53 +139,78 @@
     color: var(--warning-ink);
     font-weight: 600;
   }
-  /* Two columns that wrap: the wide one for what is happening, the narrow one for the gauges and the day.
-     Panels in a row share its height, so the row's bottoms line up. */
-  .crow {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 20px;
-    align-items: stretch;
-  }
-  .main {
-    flex: 999 1 560px;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-  }
-  .side {
-    flex: 1 1 360px;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-  }
-  .main > :global(*),
-  .side > :global(*) {
-    flex: 1;
-  }
-  /* Today scrolls inside its panel: new events never grow the page under the pointer. */
-  .side :global(.today) {
-    height: calc(360px * min(var(--fs), 1.25));
+  .np {
     flex: none;
   }
-  @media (min-width: 1024px) {
-    .side :global(.today) {
-      height: auto;
-      flex: 1;
-      min-height: calc(300px * min(var(--fs), 1.25));
+  .cluster {
+    flex: none;
+    min-width: 0;
+  }
+  .cluster > :global(*) {
+    height: 100%;
+  }
+  .deck {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: 16px;
+    min-width: 0;
+  }
+  .col {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .col > :global(*) {
+    flex: 1 1 auto;
+  }
+  .ap {
+    flex: 3 1 440px;
+  }
+  .pr {
+    flex: 2 1 300px;
+  }
+  .td {
+    flex: 2 1 340px;
+  }
+  /* Two rows of panels (a narrower window): each list keeps a height of its own and scrolls inside it. */
+  .pr > :global(*),
+  .td > :global(*) {
+    max-height: 560px;
+  }
+  /* Beside the sidebar, with room for one row of panels: the Cockpit is one screen tall. The cluster and the brief
+     keep their height; the row takes the rest, and the terminal, the projects and the day scroll inside their panels. */
+  @container (min-width: 1110px) {
+    .cockpit.fit {
+      min-height: calc(100dvh - 40px);
+    }
+    /* A window too short for that still gets panels that work: the page scrolls instead. */
+    .fit .deck {
+      flex: 1 1 0;
+      flex-wrap: nowrap;
+      min-height: 380px;
+    }
+    .fit .col > :global(*) {
+      flex: 1 1 0;
+      min-height: 0;
+      max-height: none;
     }
   }
   @media (max-width: 767.98px) {
     .cockpit,
-    .crow {
+    .deck {
       gap: 12px;
     }
     h1 {
-      font-size: calc(18px * var(--fs));
-      line-height: calc(27px * var(--fs));
+      font-size: calc(16px * var(--fs));
+      line-height: calc(23px * var(--fs));
     }
-    .head .btn {
+    .np {
       display: none;
+    }
+    .pr > :global(*),
+    .td > :global(*) {
+      max-height: none;
     }
   }
 </style>

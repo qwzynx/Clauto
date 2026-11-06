@@ -3,7 +3,7 @@
  * `buildCommands(query)` reads reactive state, so call it inside a $derived.
  */
 import { tick } from 'svelte';
-import { PROVIDER_SHORT, type AutopilotProvider, type Project } from '../../../shared/types.ts';
+import { PROVIDER_SHORT, type AutopilotProvider, type Project, type Provider } from '../../../shared/types.ts';
 import { app, ui } from './store.svelte.ts';
 import { route, go } from './router.svelte.ts';
 import { autopilot, refreshUsage, setAutopilotProvider, stopRun } from './actions.ts';
@@ -55,6 +55,16 @@ export async function newPrompt() {
   ui.composerMin = false;
   await tick();
   ui.focusComposer++;
+}
+
+/**
+ * A new prompt on one account (the Cockpit's "Most room"). The prompt window keeps its provider while a prompt runs
+ * or a follow-up is set up, so it only opens then.
+ */
+export async function newPromptOn(provider: Provider) {
+  const busy = (ui.activeRunId !== null && !(ui.activeRunId in app.finished)) || ui.followUp !== null;
+  if (!busy) writePref(PREF.provider, provider);
+  await newPrompt();
 }
 
 /** Open the status panel (popover, or sheet on a phone). */

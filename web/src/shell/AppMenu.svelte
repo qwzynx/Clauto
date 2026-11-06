@@ -15,6 +15,8 @@
 
   // The app's own menu, opened from the Clauto mark at the start of the top bar (a sheet on a phone): updates, theme,
   // and the few app-wide actions that have no page of their own. A dot on the mark says an update is waiting.
+  // `compact`: the mark alone (the Cockpit's folded sidebar).
+  let { compact = false }: { compact?: boolean } = $props();
   let open = $state(false);
   let trigger = $state<HTMLButtonElement>();
 
@@ -42,6 +44,7 @@
   bind:this={trigger}
   type="button"
   class="brand-btn"
+  class:compact
   aria-haspopup="dialog"
   aria-expanded={open}
   aria-label={hasUpdate ? 'Clauto menu, an update is available' : 'Clauto menu'}
@@ -147,6 +150,14 @@
     margin-left: -2px;
     color: var(--ink-3);
     transition: transform var(--dur-3) var(--ease-out);
+  }
+.brand-btn.compact {
+    margin-left: 0;
+    padding: 5px;
+  }
+  .brand-btn.compact .word,
+  .brand-btn.compact .chev {
+    display: none;
   }
   .brand-btn[aria-expanded='true'] .chev {
     transform: rotate(180deg);

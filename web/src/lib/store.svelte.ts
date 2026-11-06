@@ -22,6 +22,8 @@ export interface Toast {
 export interface LogLine {
   line: string;
   kind: 'text' | 'tool' | 'info' | 'error';
+  /** When a streamed line arrived (ms); lines read back from a stored log have none. */
+  at?: number;
 }
 
 export type Link = 'live' | 'reconnecting' | 'offline';
@@ -282,7 +284,7 @@ export function connect() {
         seedEvents();
         break;
       case 'run-log':
-        pushLog(e.runId, { line: e.line, kind: e.kind });
+        pushLog(e.runId, { line: e.line, kind: e.kind, at: Date.now() });
         break;
       case 'run-done':
         finishRun(e.run);

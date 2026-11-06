@@ -7,6 +7,8 @@ export const PREF = {
   dial: 'clauto-dial',
   project: 'clauto-project',
   sidebar: 'clauto.ui.sidebar',
+  /** The sidebar left open on the Cockpit, where it folds to a rail of icons by default. */
+  cockpitSidebar: 'clauto.ui.cockpitSidebar',
   historyFilters: 'clauto.ui.historyFilters',
   runsFilters: 'clauto.ui.runsFilters',
   insightsTab: 'clauto.ui.insightsTab',

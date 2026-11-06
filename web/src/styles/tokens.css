@@ -48,6 +48,9 @@
   --axis: #c9cfd8;
   --series-aqua: #1baf7a;
   --series-violet: #8b5cf6;
+  /* The Cockpit's day: your prompt runs and autopilot's moves (a validated pair, apart under every CVD). */
+  --lane-prompt: #2a78d6;
+  --lane-auto: #d4497e;
   --knob: #ffffff;
   --knob-off: #ffffff;
 
@@ -147,6 +150,8 @@
     --axis: #2f3540;
     --series-aqua: #199e70;
   --series-violet: #a78bfa;
+    --lane-prompt: #3987e5;
+    --lane-auto: #d55181;
     --knob: #e8ebf0;
     --knob-off: #8a93a2;
     --e1: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 1px 2px rgb(0 0 0 / 0.4);
@@ -200,6 +205,8 @@
   --axis: #2f3540;
   --series-aqua: #199e70;
   --series-violet: #a78bfa;
+  --lane-prompt: #3987e5;
+  --lane-auto: #d55181;
   --knob: #e8ebf0;
   --knob-off: #8a93a2;
   --e1: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 1px 2px rgb(0 0 0 / 0.4);

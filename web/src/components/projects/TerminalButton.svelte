@@ -5,7 +5,7 @@
   import Icon from '../Icon.svelte';
   import Spinner from '../../ui/Spinner.svelte';
 
-  let { project, small = true }: { project: Project; small?: boolean } = $props();
+  let { project, small = true, label = 'Open terminal' }: { project: Project; small?: boolean; label?: string } = $props();
   let opening = $state(false);
 
   async function open() {
@@ -26,5 +26,5 @@
   aria-label="Open terminal for {project.name}"
   title="Open a terminal in {project.dir} on the computer running Clauto" onclick={open}>
   {#if opening}<Spinner size={16} />{:else}<Icon name="terminal" size={16} />{/if}
-  Open terminal
+  {label}
 </button>

@@ -27,16 +27,14 @@
 
 <div class="rs" aria-busy="true" aria-label="Loading">
   {#if route === 'dashboard'}
-    <!-- The Cockpit's frame: the briefing, the card beside the gauges, then Up next beside Activity. -->
+    <!-- The Cockpit's frame: the briefing, a pod of dials per account, then Autopilot beside Projects and Today. -->
     <div class="dash">
       <div class="brief"><Skeleton w={200} h={12} /><Skeleton w="70%" h={22} class="mt-s" /></div>
-      <div class="row">
-        <div class="panel main"><Skeleton w={110} h={11} /><Skeleton w="60%" h={26} class="mt" /><Skeleton h={4} r={2} class="mt" /><Skeleton h={150} r={12} class="mt" /></div>
-        <div class="panel side">{#each [0, 1] as k (k)}<div class="gauges">{@render track(164, 9)}{@render track(112, 7)}</div>{/each}</div>
-      </div>
-      <div class="row">
-        <div class="panel panel-flush main">{@render listRows(5)}</div>
-        <div class="panel panel-flush side">{@render listRows(4)}</div>
+      <div class="panel cl">{#each [0, 1] as k (k)}<div class="gauges">{@render track(132, 11)}{@render track(104, 9)}</div>{/each}</div>
+      <div class="deck">
+        <div class="panel ap"><Skeleton w={110} h={11} /><Skeleton w="60%" h={22} class="mt" /><Skeleton h={120} r={12} class="mt" /></div>
+        <div class="panel panel-flush pr">{@render listRows(3)}</div>
+        <div class="panel panel-flush td">{@render listRows(5)}</div>
       </div>
     </div>
   {:else if route === 'project' || route === 'settings'}
@@ -76,30 +74,38 @@
   .dash {
     display: flex;
     flex-direction: column;
-    gap: 20px;
+    gap: 16px;
   }
   .brief {
-    min-height: 56px;
+    min-height: 50px;
   }
-  .row {
+  .cl {
     display: flex;
     flex-wrap: wrap;
-    gap: 20px;
+    gap: 16px 40px;
   }
-  .main {
-    flex: 999 1 560px;
+  .deck {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+  }
+  .ap {
+    flex: 3 1 440px;
     min-width: 0;
   }
-  .side {
-    flex: 1 1 360px;
+  .pr {
+    flex: 2 1 300px;
+    min-width: 0;
+  }
+  .td {
+    flex: 2 1 340px;
     min-width: 0;
   }
   .gauges {
     display: flex;
     align-items: flex-end;
-    justify-content: space-evenly;
     gap: 16px;
-    margin: 22px 0;
+    margin: 8px 0;
   }
   .sk-row {
     display: grid;

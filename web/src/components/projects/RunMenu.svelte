@@ -11,10 +11,20 @@
 
   // Run the project: pick a branch from the menu and its version of the app starts with the project's run
   // commands, in a checkout of its own (see server/src/autopilot/preview.ts). Then open it, switch branch or stop it.
-  let { project, small = true }: { project: Project; small?: boolean } = $props();
+  // `compact`: a running app is a pill with its port (the Cockpit's project cards), the branch behind its menu button.
+  let { project, small = true, compact = false }: { project: Project; small?: boolean; compact?: boolean } = $props();
 
   const preview = $derived(previewFor(project.id));
   const live = $derived(!!preview && (preview.state === 'preparing' || preview.state === 'running'));
+  const port = $derived.by(() => {
+    if (!preview?.url) return '';
+    try {
+      const u = new URL(preview.url);
+      return u.port ? `:${u.port}` : u.host;
+    } catch {
+      return preview.url;
+    }
+  });
   let open = $state(false);
   let trigger = $state<HTMLButtonElement>();
   let list = $state<RunBranches | null>(null);
@@ -73,7 +83,11 @@
 
 <span class="run">
   {#if live && preview}
-    {#if preview.url}
+    {#if preview.url && compact}
+      <button type="button" class="live" onclick={() => openPreview(preview)} title="Open {preview.url} · running {preview.branch}" aria-label="Open {project.name} ({preview.branch}) at {preview.url}">
+        <span class="ld" aria-hidden="true"></span>{port}
+      </button>
+    {:else if preview.url}
       <button type="button" class="btn btn-secondary" class:btn-sm={small} onclick={() => openPreview(preview)} title="Open {preview.url}" aria-label="Open {project.name} ({preview.branch})">
         <Icon name="external" size={15} />Open
       </button>
@@ -95,7 +109,7 @@
       title="Running {preview.branch}{preview.commands > 1 ? ` with ${preview.commands} commands` : ''}. Choose another branch"
       onclick={toggle}
     >
-      <Icon name="branch" size={14} /><span class="bname">{preview.branch}</span><Icon name="chevron-down" size={13} />
+      <Icon name="branch" size={14} />{#if !compact}<span class="bname">{preview.branch}</span>{/if}<Icon name="chevron-down" size={13} />
     </button>
     <button type="button" class="btn btn-ghost btn-icon" class:btn-sm={small} onclick={stop} disabled={busy} aria-label="Stop {project.name}" title="Stop the app">
       <Icon name="stop" size={14} />
@@ -182,6 +196,30 @@
   }
   .why {
     color: var(--warning-ink);
+  }
+  .live {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: var(--ctl-sm);
+    padding: 0 10px 0 8px;
+    border-radius: var(--r-sm);
+    background: var(--good-wash);
+    color: var(--good-ink);
+    font-family: var(--font-mono);
+    font-size: calc(11.5px * var(--fs, 1));
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .live:hover {
+    background: color-mix(in srgb, var(--good) 22%, transparent);
+  }
+  .ld {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--good);
+    box-shadow: 0 0 0 3px var(--good-wash);
   }
   .why-text {
     margin: 0;
