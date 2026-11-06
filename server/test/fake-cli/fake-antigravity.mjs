@@ -8,7 +8,17 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs
 import { randomUUID } from 'node:crypto';
 
 const args = process.argv.slice(2);
-const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+// FAKE_AGY_WRAPPED: write events the way agy 1.5 does, `{"event":"result","result":{…}}`, with `state` for a step's
+// status, its text delta on the step itself and statuses in capitals.
+const wrap = ({ type, ...o }) => {
+  if (!type || o.command) return { type, ...o };
+  const { conversation_id, delta, status, step, ...rest } = o;
+  const inner = { ...rest, ...(conversation_id ? { conversation_id } : {}) };
+  if (type === 'step_update') Object.assign(inner, { state: status, ...(delta ? { text_delta: delta.text_delta } : {}), ...(step?.tool_call ? { tool_call: step.tool_call } : {}) });
+  else if (status) inner.status = String(status).toUpperCase();
+  return type === 'init' ? { event: type, conversation_id, init: rest } : { event: type, [type]: inner };
+};
+const out = (o) => process.stdout.write(JSON.stringify(process.env.FAKE_AGY_WRAPPED ? wrap(o) : o) + '\n');
 const val = (f) => {
   const i = args.indexOf(f);
   return i >= 0 ? args[i + 1] : undefined;

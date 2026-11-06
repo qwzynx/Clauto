@@ -29,8 +29,15 @@ function setup(over: Partial<Settings> = {}, ok = true) {
     },
   };
   const settings = () => ({ ...DEFAULT_SETTINGS, ...over });
-  const k = new WindowKicker(db, runner, settings, () => now);
-  return { k, usage, sent, setNow: (t: number) => (now = t), now: () => now };
+  const models = async () => ({
+    models: [{ id: 'default', label: 'Default' }, { id: 'gemini-4-argon', label: 'Argon' }, { id: 'gemini-3.8-flash', label: 'Flash' }, { id: 'claude-sonnet-5-5', label: 'Sonnet' }],
+    error: null,
+  });
+  const k = new WindowKicker(db, runner, settings, () => now, models);
+  /** A run of the user's own (a prompt, a card) that started at `at`. */
+  const ran = (provider: string, at: number, status = 'done') =>
+    db.sql.prepare("INSERT INTO runs (kind, model, effort, preset, prompt, appended, status, started_at, provider) VALUES ('prompt', 'sonnet', 'low', 'low', 'hi', '', ?, ?, ?)").run(status, at, provider);
+  return { k, usage, sent, ran, setNow: (t: number) => (now = t), now: () => now };
 }
 
 test('a window that has reset gets the cheapest message, once', async () => {
@@ -109,6 +116,19 @@ test('a window the message started, read at 0% for a while, is not sent another'
   assert.equal(t.sent.length, 1);
 });
 
+test('a window something else just started, still reading 4:59, gets no message', async () => {
+  const t = setup();
+  t.ran('claude', t.now() - 2 * 60_000); // your own prompt, two minutes ago
+  t.usage.applyRate(rate(0, t.now() + WINDOW_MS - 60_000));
+  assert.equal(await t.k.check('claude'), false);
+  // A run that failed may never have reached the provider, and one on another provider says nothing about this one.
+  const u = setup();
+  u.ran('claude', u.now() - 60_000, 'error');
+  u.ran('codex', u.now() - 60_000);
+  u.usage.applyRate(rate(0, u.now() + WINDOW_MS - 60_000));
+  assert.equal(await u.k.check('claude'), true);
+});
+
 test('off, on API billing, with the week used up or no data: nothing is sent', async () => {
   for (const [over, r] of [
     [{ startNextWindow: false }, rate(0, null)],
@@ -131,6 +151,15 @@ test('a ping that fails waits before trying again', async () => {
   t.setNow(t.now() + 16 * 60_000);
   assert.equal(await t.k.check('claude'), true);
   assert.equal(t.sent.length, 2);
+});
+
+test('Antigravity is sent its Flash model, which has the 5-hour window, not the default', async () => {
+  const t = setup({ providers: ['antigravity'], defaultProvider: 'antigravity' });
+  t.usage.applyRate(rate(0, t.now() + WINDOW_MS));
+  assert.equal(await t.k.check('antigravity'), true);
+  assert.deepEqual([t.sent[0].choice.model, t.sent[0].choice.effort], ['gemini-3.8-flash', 'low']);
+  const list = [{ id: 'default', label: 'Default' }, { id: 'gemini-4-argon', label: 'Argon' }];
+  assert.equal(cheapest(DEFAULT_SETTINGS, 'antigravity', list).model, 'default'); // no Flash listed: the ladder's bottom rung
 });
 
 test('cheapest picks the bottom rung of the other ladders', () => {

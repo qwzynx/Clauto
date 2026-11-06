@@ -104,6 +104,18 @@ function parseStructured(text: string): Record<string, unknown> | null {
   return null;
 }
 
+/**
+ * One line of agy's stream-json output in the flat shape the parser reads. agy 1.5 wraps each event,
+ * `{"event":"result","result":{…}}` with the conversation id next to it, where earlier versions wrote
+ * `{"type":"result",…}`; both are read.
+ */
+export function flatEvent(line: any): any {
+  if (!line || typeof line !== 'object' || typeof line.event !== 'string') return line;
+  const inner = line[line.event];
+  const { event, [event]: _inner, ...rest } = line;
+  return { ...rest, ...(inner && typeof inner === 'object' && !Array.isArray(inner) ? inner : {}), type: event };
+}
+
 export async function runAntigravity(opts: RunOptions & { readOnly?: boolean; deniedPaths?: string[] }): Promise<RunResult> {
   const res: RunResult = {
     ok: false,
@@ -131,7 +143,8 @@ export async function runAntigravity(opts: RunOptions & { readOnly?: boolean; de
     env: antigravityEnv(opts.apiKey),
     signal: opts.signal,
     stdin: JSON.stringify({ event: 'user', message: { text: fullPrompt, content: fullPrompt } }) + '\n',
-    onJson: (d: any) => {
+    onJson: (line: any) => {
+      const d = flatEvent(line);
       if (d.type === 'init') {
         const cid =
           typeof d.conversation_id === 'string' && d.conversation_id
@@ -145,11 +158,13 @@ export async function runAntigravity(opts: RunOptions & { readOnly?: boolean; de
         }
         if (typeof d.model === 'string' && d.model) emit({ kind: 'info', text: `model ${d.model}` });
       } else if (d.type === 'step_update') {
-        if (d.step_type === 'agent_response' && typeof d.delta?.text_delta === 'string' && d.delta.text_delta) {
-          res.text += d.delta.text_delta;
-          emit({ kind: 'text', text: d.delta.text_delta });
-        } else if (d.step_type === 'tool' && d.status === 'ACTIVE' && d.step?.tool_call) {
-          emit({ kind: 'tool', text: describeTool(d.step.tool_call) });
+        const delta = d.delta?.text_delta ?? d.text_delta;
+        const call = d.step?.tool_call ?? d.tool_call;
+        if (d.step_type === 'agent_response' && typeof delta === 'string' && delta) {
+          res.text += delta;
+          emit({ kind: 'text', text: delta });
+        } else if (d.step_type === 'tool' && String(d.status ?? d.state).toUpperCase() === 'ACTIVE' && call) {
+          emit({ kind: 'tool', text: describeTool(call) });
         }
       } else if (d.type === 'result') {
         completed = true;
@@ -173,7 +188,7 @@ export async function runAntigravity(opts: RunOptions & { readOnly?: boolean; de
           cacheWrite: Number(u.cache_write_tokens ?? 0),
           thinking: Number(u.thinking_tokens ?? 0),
         };
-        if (d.status === 'error' || d.error) {
+        if (String(d.status).toLowerCase() === 'error' || d.error) {
           res.error = String(
             typeof d.error === 'string' ? d.error : d.error?.message ?? d.response ?? 'Antigravity run failed',
           );

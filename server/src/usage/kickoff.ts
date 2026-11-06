@@ -1,16 +1,19 @@
 import { existsSync } from 'node:fs';
 import type { Db } from '../db.ts';
 import type { Runner } from '../runner.ts';
-import type { Choice, Provider, Settings } from '../../../shared/types.ts';
+import type { Choice, ModelOption, ModelOptions, Provider, Settings } from '../../../shared/types.ts';
 import { added, metaKey } from '../providers.ts';
 import { billsApi } from '../billing.ts';
 import { dataDir } from '../db.ts';
 import { WINDOW_MS } from './limits.ts';
+import { fetchAntigravityModels } from '../antigravity/models.ts';
 
 /** After a ping that didn't start a window (offline, turned away), wait this long before the next one. */
 const RETRY_MS = 15 * 60_000;
 /** A reset at least this close to a whole window away (4:57 or more left) is one that hasn't started counting down. */
 const FULL_SLACK_MS = 3 * 60_000;
+/** A run this recent on a provider means its window has started, whatever the reading says. */
+const RECENT_RUN_MS = 10 * 60_000;
 const PROMPT = 'Reply with just: ok';
 
 /**
@@ -31,11 +34,21 @@ export class WindowKicker {
   private settings: () => Settings;
   private now: () => number;
 
-  constructor(db: Db, runner: Pick<Runner, 'run' | 'usageFor'>, settings: () => Settings, now: () => number = Date.now) {
+  private antigravityModels: () => Promise<ModelOptions>;
+
+  /** `antigravityModels`: stands in for `agy models` in tests. */
+  constructor(
+    db: Db,
+    runner: Pick<Runner, 'run' | 'usageFor'>,
+    settings: () => Settings,
+    now: () => number = Date.now,
+    antigravityModels: () => Promise<ModelOptions> = () => fetchAntigravityModels(),
+  ) {
     this.db = db;
     this.runner = runner;
     this.settings = settings;
     this.now = now;
+    this.antigravityModels = antigravityModels;
   }
 
   /** Look at these providers (every added one by default), right after their usage was read. */
@@ -70,6 +83,9 @@ export class WindowKicker {
       return false;
     }
     if (now < (this.nextTry.get(p) ?? 0)) return false;
+    // Anything that ran on it just now (a prompt, a card, a usage check) started the window already, though
+    // for a few minutes that window still looks like a full one nothing has used.
+    if (this.ranSince(p, now - RECENT_RUN_MS)) return false;
     const cwd = dataDir();
     if (!existsSync(cwd)) return false;
 
@@ -80,7 +96,7 @@ export class WindowKicker {
         kind: 'probe',
         projectId: null,
         taskId: null,
-        choice: cheapest(s, p),
+        choice: cheapest(s, p, p === 'antigravity' ? (await this.antigravityModels().catch(() => null))?.models : undefined),
         prompt: PROMPT,
         append: '',
         cwd,
@@ -102,10 +118,21 @@ export class WindowKicker {
     }
     return true;
   }
+
+  /** Whether a run that is going or got an answer started on the provider after `t`; a failed one may never have reached it. */
+  private ranSince(p: Provider, t: number): boolean {
+    return !!this.db.sql.prepare(`SELECT 1 FROM runs WHERE provider = ? AND started_at > ? AND status != 'error' LIMIT 1`).get(p, t);
+  }
 }
 
-/** The weakest model at the lowest effort: Haiku for Claude, the cheapest rung's model on the others' ladders. */
-export function cheapest(s: Settings, p: Provider): Choice {
-  const model = p === 'claude' ? 'haiku' : ((p === 'codex' ? s.codexLadder : s.antigravityLadder)[0]?.model ?? 'default');
+/**
+ * The weakest model at the lowest effort: Haiku for Claude, Gemini Flash for Antigravity, the cheapest rung's model
+ * on Codex's ladder. Antigravity's 5-hour windows belong to its quota groups, and its default model (Argon) sits in
+ * a group with only a weekly limit, so a message on it starts no window at all; Flash is in the group whose 5-hour
+ * window is the one shown. `models`: what `agy models` lists, to find Flash's current id.
+ */
+export function cheapest(s: Settings, p: Provider, models?: readonly ModelOption[]): Choice {
+  const flash = p === 'antigravity' ? models?.find((m) => /flash/i.test(m.id))?.id : undefined;
+  const model = p === 'claude' ? 'haiku' : flash ?? ((p === 'codex' ? s.codexLadder : s.antigravityLadder)[0]?.model ?? 'default');
   return { provider: p, model, effort: 'low', appendNote: '', complexity: 0, preset: 'low' };
 }

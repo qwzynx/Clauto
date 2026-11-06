@@ -9,6 +9,7 @@ import {
   antigravityEnv,
   antigravityInstalled,
   baseAntigravityModel,
+  flatEvent,
   runAntigravity,
 } from '../src/antigravity/antigravity.ts';
 import { fetchAntigravityUsage, parseAntigravityRate } from '../src/antigravity/usage.ts';
@@ -57,6 +58,36 @@ test('Antigravity streams results, tokens and its conversation session; resumes 
   assert.equal(calls.at(-1).hasApiKey, false);
   assert.equal(calls.at(-1).hasGoogleKey, false);
   assert.equal(calls.at(-1).resume, r.sessionId);
+});
+
+test('Antigravity 1.5 output, each event wrapped under its name, is read the same way', async () => {
+  process.env.FAKE_AGY_WRAPPED = '1';
+  try {
+    const events: string[] = [];
+    const r = await runAntigravity({ ...options, jsonSchema: RESULT_SCHEMA, onEvent: (e) => events.push(e.kind) });
+    assert.equal(r.ok, true, r.error ?? '');
+    assert.equal(r.structured?.status, 'done');
+    assert.deepEqual(r.tokens, { input: 80, output: 40, cacheRead: 20, cacheWrite: 0, thinking: 10 });
+    assert.ok(events.includes('session') && events.includes('tool') && events.includes('text'));
+    const failed = await runAntigravity({ ...options, prompt: 'do it [error]' });
+    assert.equal(failed.ok, false);
+    assert.match(failed.error ?? '', /simulated antigravity failure/);
+  } finally {
+    delete process.env.FAKE_AGY_WRAPPED;
+  }
+});
+
+test('flatEvent reads the lines agy 1.5.2 really writes', () => {
+  const lines = [
+    { event: 'init', conversation_id: 'c1', init: { cwd: '/x', permission_mode: 'request-review' } },
+    { event: 'step_update', step_update: { conversation_id: 'c1', step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'ok' } },
+    { event: 'result', result: { conversation_id: 'c1', status: 'SUCCESS', response: 'ok\n', usage: { input_tokens: 6960, output_tokens: 5 } } },
+  ].map(flatEvent);
+  assert.deepEqual([lines[0].type, lines[0].conversation_id], ['init', 'c1']);
+  assert.deepEqual([lines[1].type, lines[1].step_type, lines[1].text_delta], ['step_update', 'agent_response', 'ok']);
+  assert.deepEqual([lines[2].type, lines[2].status, lines[2].response, lines[2].usage.input_tokens], ['result', 'SUCCESS', 'ok\n', 6960]);
+  // The flat lines older versions write pass through untouched.
+  assert.deepEqual(flatEvent({ type: 'result', status: 'success' }), { type: 'result', status: 'success' });
 });
 
 test('Antigravity on API billing runs on the chosen Gemini key alone and counts spend against budgets', async () => {
