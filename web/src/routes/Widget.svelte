@@ -78,6 +78,13 @@
   const LOOSE_GAP = 14;
   /** Gone from under the pointer this long, the opened widget folds. */
   const LINGER_MS = 1400;
+  /**
+   * The folded widget answers the mouse only once it rests on it this long, within REST_PX. A pointer passing
+   * over it, such as the cursor flashing at the screen's edge while turning fast in a full-screen game, never
+   * opens the hover step or takes a click from the game.
+   */
+  const REST_MS = 350;
+  const REST_PX = 6;
   /** How close its middle may come to the screen's top or bottom. */
   const HALF = 80;
   /** How long a step takes to grow (the --dur-4 token). */
@@ -205,17 +212,40 @@
     void bridge?.setInteractive(on);
   }
   let linger: ReturnType<typeof setTimeout> | undefined;
+  let resting: ReturnType<typeof setTimeout> | undefined;
+  let restAt: { x: number; y: number } | null = null;
+  function unrest() {
+    clearTimeout(resting);
+    resting = undefined;
+    restAt = null;
+  }
   function track(e: MouseEvent) {
     if (press) return;
     const over = !!(document.elementFromPoint(e.clientX, e.clientY) as Element | null)?.closest('.wg-hit');
-    hovering = over;
-    setInteractive(over);
+    if (!over) {
+      unrest();
+      hovering = false;
+      setInteractive(false);
+    } else if (open || hovering) {
+      setInteractive(true);
+    } else if (!restAt || Math.hypot(e.screenX - restAt.x, e.screenY - restAt.y) > REST_PX) {
+      // Still moving: the wait starts again from here.
+      restAt = { x: e.screenX, y: e.screenY };
+      clearTimeout(resting);
+      resting = setTimeout(() => {
+        resting = undefined;
+        restAt = null;
+        hovering = true;
+        setInteractive(true);
+      }, REST_MS);
+    }
     if (!open) return;
     clearTimeout(linger);
     if (!over) linger = setTimeout(collapse, LINGER_MS);
   }
   function left() {
     if (press) return;
+    unrest();
     hovering = false;
     setInteractive(false);
     if (open) {

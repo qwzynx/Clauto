@@ -395,7 +395,7 @@ Switch on **Desktop widget** at the top of the dashboard to put a small upright 
 
 Folded it stays small, a thin bar per provider. Each step grows out of the one before rather than swapping pages: the same bars get bigger, the box widens, and the words unroll around them.
 
-- **Point at it** for a glance: the verdict in words, and beside each provider's week bar its **5-hour bar** (in the usage blue, with autopilot's 5-hour budget marked, turning red past it), with both percentages and when the 5-hour window resets.
+- **Rest the pointer on it** (about a third of a second; a cursor only passing over it, such as one flashing at the screen's edge in a full-screen game, changes nothing) for a glance: the verdict in words, and beside each provider's week bar its **5-hour bar** (in the usage blue, with autopilot's 5-hour budget marked, turning red past it), with both percentages and when the 5-hour window resets.
 - **Click it** for the two bars, larger, with the words for each under it: the week's use, what is expected by now and when the week resets; the 5-hour use and when it resets. **Open Clauto** sits at the top beside a refresh button, which reads every provider's usage again at once, and a strip down the widget's outer side, its whole height, folds it back.
 - **Details**, a button the widget's whole width, adds under each provider the week day by day (each day's use, the days ahead as the current pace would fill them, and a dashed line at an even day's share), where the week will land at the reset, what it will leave unused or when it reaches the cap, and whether autopilot's pacing is raising or lowering effort. The same button takes the details away again.
 
