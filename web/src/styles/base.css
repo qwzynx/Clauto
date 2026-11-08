@@ -45,8 +45,10 @@ html.widget-mode body {
   overflow: hidden;
 }
 
-/* Tailwind's preflight sets buttons to the default cursor. */
+/* Tailwind's preflight sets buttons to the default cursor. In-app links have no href, so no browser pointer either
+   (lib/quiet-links.ts). */
 button:not(:disabled),
+a[role='link'],
 [role='button']:not([aria-disabled='true']),
 [role='tab'],
 [role='radio'],
