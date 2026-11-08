@@ -746,6 +746,103 @@ test("a board can be created in Clauto's own folder, and a name already there ge
   assert.match(readFileSync(made.kanbanPath, 'utf8'), /^## To do$/m, "the other project's board is untouched");
 });
 
+type Shown = { lanes: { name: string; cards: { id: string | null; title: string; checked: boolean; section?: string }[] }[] };
+const titles = (b: Shown, lane: string) => b.lanes.find((l) => l.name === lane)!.cards.map((c) => c.title);
+
+test('cards are added, moved and deleted on a Kanban board, named by their lane, place and title', async () => {
+  const inst = fixture();
+  const p = await addProject(inst);
+  writeFileSync(p.kanbanPath, readFileSync(join(import.meta.dirname, 'fixtures/board.md'), 'utf8'));
+  const url = `/api/projects/${p.id}/board/cards`;
+
+  const added = await call(inst, url, { json: { lane: 'This week', title: '  Add   a search box\n' } });
+  assert.equal(added.status, 200);
+  let board = (await added.json()) as Shown;
+  assert.deepEqual(titles(board, 'This week'), ['Fix login redirect', 'Write README section [[Setup]] #docs @{2026-10-01}', 'Add a search box']);
+  assert.match(readFileSync(p.kanbanPath, 'utf8'), /^- \[ \] Add a search box %%clauto:[a-z0-9]+%%$/m);
+  assert.equal((await call(inst, url, { json: { lane: 'This week', title: '  ' } })).status, 400);
+  assert.equal((await call(inst, url, { json: { lane: 'Nowhere', title: 'x' } })).status, 400);
+
+  // Reorder within a lane: to the top.
+  let res = await call(inst, `${url}/move`, { json: { card: { lane: 'This week', index: 2, title: 'Add a search box' }, to: 'This week', index: 0 } });
+  assert.equal(res.status, 200);
+  board = (await res.json()) as Shown;
+  assert.deepEqual(titles(board, 'This week')[0], 'Add a search box');
+
+  // Into Done between its cards: ticked off, after the **Complete** marker.
+  res = await call(inst, `${url}/move`, { json: { card: { lane: 'This week', index: 1, title: 'Fix login redirect' }, to: 'Done', index: 1 } });
+  board = (await res.json()) as Shown;
+  assert.deepEqual(titles(board, 'Done'), ['Initial scaffold', 'Fix login redirect']);
+  assert.equal(board.lanes.find((l) => l.name === 'Done')!.cards[1].checked, true);
+  assert.match(readFileSync(p.kanbanPath, 'utf8'), /\*\*Complete\*\*\n- \[x\] Initial scaffold\n- \[x\] Fix login redirect\n/);
+
+  // Back out of Done, to an empty lane, without a place: its top.
+  res = await call(inst, `${url}/move`, { json: { card: { lane: 'Done', index: 1, title: 'Fix login redirect' }, to: 'Blocked' } });
+  board = (await res.json()) as Shown;
+  assert.deepEqual(titles(board, 'Blocked'), ['Fix login redirect']);
+  assert.equal(board.lanes.find((l) => l.name === 'Blocked')!.cards[0].checked, false);
+
+  // A card that is no longer where the board showed it is not touched.
+  const stale = await call(inst, `${url}/delete`, { json: { card: { lane: 'Blocked', index: 0, title: 'Something else' } } });
+  assert.equal(stale.status, 409);
+  assert.equal((await call(inst, `${url}/delete`, { json: { card: { lane: 'Blocked', index: -1, title: 'x' } } })).status, 400);
+
+  res = await call(inst, `${url}/delete`, { json: { card: { lane: 'Blocked', index: 0, title: 'Fix login redirect' } } });
+  assert.equal(res.status, 200);
+  board = (await res.json()) as Shown;
+  assert.deepEqual(titles(board, 'Blocked'), []);
+  assert.doesNotMatch(readFileSync(p.kanbanPath, 'utf8'), /Fix login redirect/);
+  assert.match(readFileSync(p.kanbanPath, 'utf8'), /\n## Archive\n\n- \[x\] Old thing\n\n%% kanban:settings/, 'the archive and settings stay as they were');
+});
+
+test('cards are added, moved and deleted on a plain Markdown list, in its sections', async () => {
+  const inst = fixture();
+  const p = await addProject(inst);
+  writeFileSync(p.kanbanPath, '# Tasks\n\n## Bugs\n\n- crash on save\n- typo\n\n## Ideas\n\n- dark mode\n');
+  const url = `/api/projects/${p.id}/board/cards`;
+
+  // This week's bottom is the last section's bottom.
+  let board = (await (await call(inst, url, { json: { lane: 'This week', title: 'export' } })).json()) as Shown;
+  assert.deepEqual(titles(board, 'This week'), ['crash on save', 'typo', 'dark mode', 'export']);
+  assert.equal(board.lanes.find((l) => l.name === 'This week')!.cards[3].section, 'Ideas');
+
+  // Moving within This week across sections puts it in the other section.
+  board = (await (await call(inst, `${url}/move`, { json: { card: { lane: 'This week', index: 3, title: 'export' }, to: 'This week', index: 1 } })).json()) as Shown;
+  assert.deepEqual(titles(board, 'This week'), ['crash on save', 'export', 'typo', 'dark mode']);
+  assert.equal(board.lanes.find((l) => l.name === 'This week')!.cards[1].section, 'Bugs');
+
+  // To Doing: Clauto's section is added at the end, and a move back returns it to its section.
+  board = (await (await call(inst, `${url}/move`, { json: { card: { lane: 'This week', index: 3, title: 'dark mode' }, to: 'Doing' } })).json()) as Shown;
+  assert.deepEqual(titles(board, 'Doing'), ['dark mode']);
+  assert.match(readFileSync(p.kanbanPath, 'utf8'), /## Doing\n\n- dark mode <!-- clauto:[a-z0-9]+ § Ideas -->\n/);
+  board = (await (await call(inst, `${url}/move`, { json: { card: { lane: 'Doing', index: 0, title: 'dark mode' }, to: 'This week' } })).json()) as Shown;
+  assert.deepEqual(titles(board, 'This week'), ['crash on save', 'export', 'typo', 'dark mode']);
+  assert.equal(board.lanes.find((l) => l.name === 'This week')!.cards[3].section, 'Ideas');
+
+  board = (await (await call(inst, url, { json: { lane: 'Done', title: 'set up CI' } })).json()) as Shown;
+  assert.deepEqual(titles(board, 'Done'), ['set up CI']);
+  assert.equal(board.lanes.find((l) => l.name === 'Done')!.cards[0].checked, true);
+
+  board = (await (await call(inst, `${url}/delete`, { json: { card: { lane: 'This week', index: 0, title: 'crash on save' } } })).json()) as Shown;
+  assert.deepEqual(titles(board, 'This week'), ['export', 'typo', 'dark mode']);
+  assert.doesNotMatch(readFileSync(p.kanbanPath, 'utf8'), /crash on save/);
+});
+
+test('a card autopilot is working on is not moved or deleted from the board', async () => {
+  const inst = fixture();
+  const p = await addProject(inst);
+  writeFileSync(p.kanbanPath, readFileSync(join(import.meta.dirname, 'fixtures/board.md'), 'utf8').replace('- [ ] Fix login redirect', '- [ ] Fix login redirect %%clauto:abc123%%'));
+  task(inst, p.id, 'running');
+  inst.db.sql.prepare("UPDATE tasks SET card_id = 'abc123'").run();
+  const card = { lane: 'This week', index: 0, title: 'Fix login redirect' };
+  assert.equal((await call(inst, `/api/projects/${p.id}/board/cards/delete`, { json: { card } })).status, 409);
+  assert.equal((await call(inst, `/api/projects/${p.id}/board/cards/move`, { json: { card, to: 'Done' } })).status, 409);
+  assert.match(readFileSync(p.kanbanPath, 'utf8'), /## This week\n\n- \[ \] Fix login redirect %%clauto:abc123%%/);
+  // Its other cards still move.
+  const other = { lane: 'This week', index: 1, title: 'Write README section [[Setup]] #docs @{2026-10-01}' };
+  assert.equal((await call(inst, `/api/projects/${p.id}/board/cards/move`, { json: { card: other, to: 'Backlog' } })).status, 200);
+});
+
 test('deleting the board file leaves the project without a board, which autopilot skips', async () => {
   const inst = fixture();
   const p = await addProject(inst);

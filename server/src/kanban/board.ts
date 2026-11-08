@@ -14,7 +14,13 @@ import {
   appendNote,
   detectIndent,
   insertCardBottom,
+  insertCardTop,
+  isCompleteLane,
   moveCard,
+  movePlain,
+  ownLane,
+  queueLane,
+  setChecked,
   removeCard,
   addMissingLanes,
   collectDone,
@@ -27,6 +33,7 @@ import {
   laneCards,
   laneKey,
   missingLanes,
+  QUEUE,
   type Board,
   type CardItem,
   type Lane,
@@ -74,6 +81,48 @@ function viewIn(b: Board, card: CardItem): CardView {
   return lane ? viewOf(b, lane, card) : cardView(card);
 }
 
+/** A card the person picked on the board: its lane and place there as view() showed them, and its title to check that it is still there. */
+export interface CardRef {
+  lane: string;
+  index: number;
+  title: string;
+}
+
+/** The board changed since it was shown, so a card picked on it is no longer where it was. */
+export class BoardChangedError extends Error {
+  constructor() {
+    super('The board changed since it was shown (autopilot or another editor). It has been reloaded: try again.');
+  }
+}
+
+type Placed = { lane: Lane; card: CardItem };
+
+/**
+ * The lanes as the board shows them, each with its cards and the section each is in. On a board, its lanes.
+ * A plain list as the standard lanes: This week always, the others when the file has them or a card is in them.
+ */
+function shownLanes(b: Board): { name: string; cards: Placed[] }[] {
+  if (!b.plain) return b.lanes.map((l) => ({ name: l.name, cards: cards(l).map((card) => ({ lane: l, card })) }));
+  const by = new Map<string, Placed[]>(LANES.map((n) => [laneKey(n), []]));
+  for (const lane of b.lanes) for (const card of cards(lane)) by.get(laneKey(cardLane(b, lane, card)))?.push({ lane, card });
+  return LANES.filter((n) => n === 'This week' || findLane(b, n) || by.get(laneKey(n))!.length).map((n) => ({ name: n, cards: by.get(laneKey(n))! }));
+}
+
+/** Lane `name` as shown. A plain list's own lanes it hasn't got yet (Doing, Blocked…) are added when a card goes there. */
+function laneFor(b: Board, lanes: { name: string; cards: Placed[] }[], name: string): { name: string; cards: Placed[] } {
+  const shown = lanes.find((l) => laneKey(l.name) === laneKey(name));
+  if (shown) return shown;
+  const standard = b.plain && LANES.find((n) => laneKey(n) === laneKey(name));
+  if (standard) return { name: standard, cards: [] };
+  throw new Error(`lane "${name}" not found on board`);
+}
+
+function locate(b: Board, ref: CardRef): Placed {
+  const hit = shownLanes(b).find((l) => laneKey(l.name) === laneKey(ref.lane))?.cards[ref.index];
+  if (!hit || cardView(hit.card).title !== ref.title) throw new BoardChangedError();
+  return hit;
+}
+
 /**
  * Reads and edits board files directly (Obsidian doesn't need to be open).
  * Every edit re-reads the file, applies the change and writes atomically; if
@@ -96,34 +145,23 @@ export class BoardStore {
 
   view(file: string): BoardView {
     const { board } = this.read(file);
-    if (!board.plain) {
-      return {
-        path: file,
-        format: 'kanban',
-        lanes: board.lanes.map((l) => ({ name: l.name, cards: cards(l).map(cardView) })),
-        missingLanes: missingLanes(board),
-      };
-    }
-    // A plain list as the standard lanes: This week always, the others when the file has them or a card is in them.
-    const by = new Map<string, CardView[]>(LANES.map((n) => [laneKey(n), []]));
-    for (const lane of board.lanes) for (const card of cards(lane)) by.get(laneKey(cardLane(board, lane, card)))?.push(viewOf(board, lane, card));
     return {
       path: file,
-      format: 'list',
-      lanes: LANES.filter((n) => n === 'This week' || findLane(board, n) || by.get(laneKey(n))!.length).map((n) => ({ name: n, cards: by.get(laneKey(n))! })),
-      missingLanes: [],
+      format: board.plain ? 'list' : 'kanban',
+      lanes: shownLanes(board).map((l) => ({ name: l.name, cards: l.cards.map((c) => (board.plain ? viewOf(board, c.lane, c.card) : cardView(c.card))) })),
+      missingLanes: missingLanes(board),
     };
   }
 
   /** Apply `fn` to a fresh copy of the board and write it back. Returns fn's result. */
-  mutate<T>(file: string, fn: (b: Board) => T): T {
+  mutate<T>(file: string, fn: (b: Board) => T, own = true): T {
     for (let attempt = 0; ; attempt++) {
       const { board, text, mtimeMs } = this.read(file);
       const result = fn(board);
       const next = serializeBoard(board);
       if (next === text) return result;
       if (statSync(file).mtimeMs !== mtimeMs && attempt < 3) continue;
-      this.writeAtomic(file, next);
+      this.writeAtomic(file, next, own);
       return result;
     }
   }
@@ -248,6 +286,87 @@ export class BoardStore {
         return id;
       });
     });
+  }
+
+  // --- edits the person makes on the board in the app ---
+  // Written like an edit made in Obsidian, not as one of Clauto's own: the watcher records the cards they moved.
+
+  /** Add a card with `title` at the bottom of lane `laneName` (a lane as view() shows it). */
+  addCard(file: string, laneName: string, title: string): CardView {
+    return this.mutate(
+      file,
+      (b) => {
+        const shown = laneFor(b, shownLanes(b), laneName);
+        const card = newCard(b, title, newCardId());
+        const last = shown.cards.at(-1);
+        if (last) {
+          // After the lane's last card, in whichever section of a plain list that card is.
+          last.lane.items.splice(last.lane.items.indexOf(last.card) + 1, 0, card);
+        } else {
+          const lane = b.plain ? (laneKey(shown.name) === laneKey(QUEUE) ? queueLane(b, null) : ownLane(b, shown.name)) : findLane(b, shown.name)!;
+          insertCardBottom(lane, card);
+        }
+        if (b.plain ? laneKey(shown.name) === 'done' : isCompleteLane(findLane(b, shown.name)!)) setChecked(card, true);
+        return viewIn(b, card);
+      },
+      false,
+    );
+  }
+
+  /** Take the card `ref` points at off the board. Returns it as it was. */
+  deleteCard(file: string, ref: CardRef): CardView {
+    return this.mutate(
+      file,
+      (b) => {
+        const hit = locate(b, ref);
+        const view = viewIn(b, hit.card);
+        removeCard(hit.lane, hit.card);
+        return view;
+      },
+      false,
+    );
+  }
+
+  /**
+   * Move the card `ref` points at to lane `toLane`, before the card now at `index` there (counted without the
+   * card itself), or to the bottom when `index` is past the end. Moving within a lane reorders it. Without an
+   * index it goes where autopilot's moves put a card: the top of the lane, or on a plain list back to its section.
+   */
+  moveCardTo(file: string, ref: CardRef, toLane: string, index?: number): { from: string; to: string } {
+    return this.mutate(
+      file,
+      (b) => {
+        const hit = locate(b, ref);
+        const lanes = shownLanes(b);
+        const from = lanes.find((l) => laneKey(l.name) === laneKey(ref.lane))!;
+        const target = laneFor(b, lanes, toLane);
+        const others = target.cards.filter((c) => c.card !== hit.card);
+        if (from !== target) {
+          if (b.plain) {
+            // An id, so the section it leaves is remembered and a move back returns it there.
+            if (!cardId(hit.card)) setCardId(hit.card, newCardId());
+            movePlain(b, hit.lane, hit.card, target.name);
+          }
+          else {
+            const lane = findLane(b, target.name)!;
+            removeCard(hit.lane, hit.card);
+            setChecked(hit.card, isCompleteLane(lane));
+            insertCardTop(lane, hit.card);
+          }
+        }
+        if (index === undefined) return { from: from.name, to: target.name };
+        // Then into its place among the lane's cards (on a plain list, that may be another section of it).
+        const at = Math.max(0, Math.min(Math.floor(index), others.length));
+        const anchor = others[at] ?? others.at(-1);
+        if (anchor) {
+          const now = b.lanes.find((l) => l.items.includes(hit.card))!;
+          removeCard(now, hit.card);
+          anchor.lane.items.splice(anchor.lane.items.indexOf(anchor.card) + (others[at] ? 0 : 1), 0, hit.card);
+        }
+        return { from: from.name, to: target.name };
+      },
+      false,
+    );
   }
 
   addMissingLanes(file: string) {

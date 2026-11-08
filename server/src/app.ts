@@ -11,7 +11,7 @@ import { Auth, COOKIE, HostAllowlist, csrfProblem, forwardedClient, isLoopback, 
 import { pickPath } from './pick.ts';
 import { openTerminal } from './terminal.ts';
 import { PathGuard, resolveBoardFile, isDir } from './paths.ts';
-import { BoardStore, hash } from './kanban/board.ts';
+import { BoardStore, BoardChangedError, hash, type CardRef } from './kanban/board.ts';
 import { BoardWatcher } from './kanban/watcher.ts';
 import { UsageTracker } from './usage/limits.ts';
 import { LocalSpend } from './usage/spend.ts';
@@ -869,6 +869,63 @@ export function createApp(
     if (!file || !existsSync(file)) return c.json({ error: 'board file not found' }, 404);
     return c.json(store.view(file));
   });
+  // Cards added, moved and deleted on the board in the app. A card is named by its lane and place on the board as
+  // it was shown, with its title, so cards without a Clauto id work too; a board that changed since gets a 409.
+  function boardEdit(c: Context, edit: (file: string, p: Project) => unknown) {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    let file: string | null = null;
+    try {
+      file = p.kanbanPath ? resolveBoardFile(p.kanbanPath, guard) : null;
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, 400);
+    }
+    if (!file || !existsSync(file)) return c.json({ error: 'board file not found' }, 404);
+    try {
+      edit(file, p);
+    } catch (e) {
+      if (e instanceof BoardChangedError || e instanceof CardBusyError) return c.json({ error: e.message }, 409);
+      return c.json({ error: (e as Error).message }, 400);
+    }
+    pushState();
+    return c.json(store.view(file));
+  }
+  class CardBusyError extends Error {}
+  function cardRef(v: unknown): CardRef {
+    const r = (v ?? {}) as Partial<CardRef>;
+    if (typeof r.lane !== 'string' || typeof r.title !== 'string' || !Number.isInteger(r.index) || r.index! < 0) throw new Error('card must name its lane, index and title');
+    return { lane: r.lane, index: r.index!, title: r.title };
+  }
+  /** Autopilot works on the card `ref` points at (or is about to resume it): it moves that card itself. */
+  function assertFree(file: string, p: Project, ref: CardRef) {
+    const id = store.view(file).lanes.find((l) => l.name.toLowerCase() === ref.lane.toLowerCase())?.cards[ref.index]?.id;
+    if (id && autopilot.tasks.waiting().some((t) => t.project_id === p.id && t.card_id === id))
+      throw new CardBusyError('Autopilot is working on this card. Wait for it to finish, or stop it, then try again.');
+  }
+  app.post('/api/projects/:id/board/cards', async (c) => {
+    const { lane, title } = await c.req.json<{ lane?: unknown; title?: unknown }>().catch(() => ({ lane: undefined, title: undefined }));
+    const text = typeof title === 'string' ? title.replace(/\s+/g, ' ').trim() : '';
+    if (typeof lane !== 'string' || !text) return c.json({ error: 'A card needs a lane and a title' }, 400);
+    if (text.length > MAX_CARD_TITLE) return c.json({ error: `A card title can be ${MAX_CARD_TITLE} characters at most` }, 400);
+    return boardEdit(c, (file) => store.addCard(file, lane, text));
+  });
+  app.post('/api/projects/:id/board/cards/move', async (c) => {
+    const body = await c.req.json<{ card?: unknown; to?: unknown; index?: unknown }>().catch(() => ({}) as { card?: unknown; to?: unknown; index?: unknown });
+    return boardEdit(c, (file, p) => {
+      const ref = cardRef(body.card);
+      if (typeof body.to !== 'string') throw new Error('to must name a lane');
+      assertFree(file, p, ref);
+      store.moveCardTo(file, ref, body.to, typeof body.index === 'number' && Number.isFinite(body.index) ? body.index : undefined);
+    });
+  });
+  app.post('/api/projects/:id/board/cards/delete', async (c) => {
+    const body = await c.req.json<{ card?: unknown }>().catch(() => ({}) as { card?: unknown });
+    return boardEdit(c, (file, p) => {
+      const ref = cardRef(body.card);
+      assertFree(file, p, ref);
+      store.deleteCard(file, ref);
+    });
+  });
   // `format: 'list'` starts a missing board as a plain Markdown list instead of an Obsidian Kanban board.
   app.post('/api/projects/:id/board/init', async (c) => {
     const p = db.getProject(Number(c.req.param('id')));
@@ -1551,6 +1608,7 @@ const boardsDir = () => join(dataDir(), 'boards');
 
 /** The longest board the editor or a dropped file may write. */
 const MAX_BOARD_CHARS = 2_000_000;
+const MAX_CARD_TITLE = 500;
 
 /** A project name as a file name: nothing a file system or a path would take for something else. */
 function safeFileName(name: string): string {

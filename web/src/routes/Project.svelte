@@ -4,11 +4,11 @@
   import { PROVIDER_SHORT } from '../../../shared/types.ts';
   import Icon from '../components/Icon.svelte';
   import Toggle from '../components/Toggle.svelte';
-  import TryButton from '../components/TryButton.svelte';
   import RunMenu from '../components/projects/RunMenu.svelte';
   import TerminalButton from '../components/projects/TerminalButton.svelte';
   import ProjectReport from '../components/projects/ProjectReport.svelte';
   import BoardEditor from '../components/projects/BoardEditor.svelte';
+  import BoardLanes from '../components/projects/BoardLanes.svelte';
   import RunRow from '../components/runs/RunRow.svelte';
   import { fitOf } from '../components/runs/fit.ts';
   import Tabs from '../ui/Tabs.svelte';
@@ -106,7 +106,6 @@
       { label: 'Runs, last 7 days', value: runs === null ? '–' : String(recent.length), unit: judged.length ? `${judged.filter((f) => f.ok).length} of ${judged.length} on estimate` : '' },
     ];
   });
-  const TONE: Record<string, string> = { 'this week': 'week', doing: 'usage', blocked: 'critical', testing: 'warning', done: 'good' };
 
   let editing = $state(false);
   let sync = $state(0);
@@ -183,24 +182,7 @@
       {:else if !board}
         <div class="lanes">{#each Array(6) as _, k (k)}<div class="lane"><Skeleton w={90} h={12} /><Skeleton h={56} r={10} /><Skeleton h={56} r={10} /></div>{/each}</div>
       {:else}
-        <div class="lanes-scroll">
-          <div class="lanes">
-            {#each board.lanes as l (l.name)}
-              <section class="lane tone-{TONE[l.name.toLowerCase()] ?? 'neutral'}" class:thin={!l.cards.length} aria-label="{l.name}, {l.cards.length} cards">
-                <div class="lh"><span class="ld" aria-hidden="true"></span><span class="ln">{l.name}</span><span class="lc tabular">{l.cards.length}</span></div>
-                {#each l.cards as c, i (c.id ?? `${l.name}:${i}:${c.title}`)}
-                  <div class="bcard" class:done={c.checked || l.name.toLowerCase() === 'done'}>
-                    <span class="ct">{c.title}</span>
-                    {#if c.section}<span class="cs">{c.section}</span>{/if}
-                    {#if l.name.toLowerCase() === 'testing' && c.id}<span class="ctry"><TryButton project={p} cardId={c.id} title={c.title} /></span>{/if}
-                  </div>
-                {:else}
-                  <div class="none">Empty</div>
-                {/each}
-              </section>
-            {/each}
-          </div>
-        </div>
+        <BoardLanes project={p} bind:board reload={loadBoard} />
         {#if board.missingLanes.length}<p class="miss"><Icon name="alert" size={14} />The board has no {board.missingLanes.join(', ')} lane{board.missingLanes.length > 1 ? 's' : ''}. <a class="link" href="#/projects/{id}?tab=settings">Add them in Settings</a></p>{/if}
       {/if}
     {:else if tab === 'runs'}
@@ -362,16 +344,11 @@
   .tabpanel {
     min-width: 0;
   }
-  .lanes-scroll {
-    overflow-x: auto;
-    margin: 0 calc(-1 * var(--gutter, 24px));
-    padding: 0 var(--gutter, 24px) 8px;
-    overscroll-behavior-x: contain;
-  }
+  /* The skeleton while the board loads; BoardLanes draws the board itself. */
   .lanes {
     display: flex;
     gap: 12px;
-    min-width: min-content;
+    overflow: hidden;
   }
   .lane {
     flex: 0 0 240px;
@@ -384,73 +361,6 @@
     border-radius: 14px;
     background: var(--surface-2);
     box-sizing: border-box;
-  }
-  .lane.thin {
-    flex-basis: 140px;
-  }
-  .lh {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 0 2px 4px;
-  }
-  .ld {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--tone, var(--ink-4));
-  }
-  .tone-week { --tone: var(--ink-3); }
-  .tone-usage { --tone: var(--usage); }
-  .tone-critical { --tone: var(--critical); }
-  .tone-warning { --tone: var(--warning); }
-  .tone-good { --tone: var(--good); }
-  .ln {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: calc(13px * var(--fs));
-    font-weight: 600;
-  }
-  .lc {
-    font-size: calc(12px * var(--fs));
-    color: var(--ink-3);
-  }
-  .bcard {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 10px 12px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--surface-1);
-  }
-  .bcard.done .ct {
-    color: var(--ink-3);
-  }
-  .ct {
-    font-size: calc(13px * var(--fs));
-    line-height: calc(19px * var(--fs));
-    overflow-wrap: anywhere;
-  }
-  .cs {
-    font-size: calc(11.5px * var(--fs));
-    color: var(--ink-3);
-  }
-  .ctry {
-    display: flex;
-  }
-  .none {
-    flex: 1;
-    display: grid;
-    place-items: center;
-    padding: 12px;
-    border: 1px dashed var(--line-strong);
-    border-radius: 10px;
-    font-size: calc(12px * var(--fs));
-    color: var(--ink-3);
   }
   .miss {
     display: flex;

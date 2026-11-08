@@ -351,7 +351,7 @@ export function moveCard(b: Board, id: string, toLane: string): { from: string; 
  * A move on a plain list. To This week, a task goes back to the top of the section it came from;
  * to any other lane, to that section at the end of the file, which is added when it isn't there yet.
  */
-function movePlain(b: Board, lane: Lane, card: CardItem, toLane: string): { from: string; to: string } {
+export function movePlain(b: Board, lane: Lane, card: CardItem, toLane: string): { from: string; to: string } {
   const from = cardLane(b, lane, card);
   const requeue = laneKey(toLane) === laneKey(QUEUE);
   const to = requeue ? QUEUE : (findLane(b, toLane)?.name ?? toLane);
@@ -387,7 +387,7 @@ export function collectDone(b: Board): number {
 }
 
 /** The work section a requeued task goes to: the one it came from if it's still there, else the first one. */
-function queueLane(b: Board, origin: string | null): Lane {
+export function queueLane(b: Board, origin: string | null): Lane {
   const work = b.lanes.filter((l) => isQueue(b, l));
   const back = origin && work.find((l) => l.heading !== null && laneKey(l.name) === laneKey(origin));
   if (back) return back;
@@ -398,7 +398,7 @@ function queueLane(b: Board, origin: string | null): Lane {
 }
 
 /** One of Clauto's sections of a plain list, added among the ones that end the file (in lane order) when it isn't there yet. */
-function ownLane(b: Board, name: string): Lane {
+export function ownLane(b: Board, name: string): Lane {
   const have = findLane(b, name);
   if (have) return have;
   const order = (n: string) => LANES.findIndex((l) => laneKey(l) === laneKey(n));
