@@ -9,6 +9,7 @@
   import { route } from '../lib/router.svelte.ts';
   import { tooltip } from '../lib/tooltip.ts';
   import { monogram } from '../lib/monogram.ts';
+  import { projectIcon } from '../lib/projectIcon.ts';
   import { pending, setDesktopWidget } from '../lib/actions.ts';
   import { PREF, persisted } from '../lib/prefs.svelte.ts';
   import { NAV, activeIndex } from './nav.ts';
@@ -85,7 +86,7 @@
             aria-label={rail ? `${x.p.name}${x.working ? ', autopilot working here' : x.error ? ', board error' : !x.p.enabled ? ', off' : ''}` : undefined}
             use:tooltip={tip(`${x.p.name}${x.working ? ' · autopilot working here' : x.error ? ' · board error' : !x.p.enabled ? ' · off' : ''}`)}
           >
-            <span class="mono" style="--c: {x.mark.color}" aria-hidden="true">{x.mark.letters}</span>
+            <span class="mono" style="--c: {x.mark.color}" aria-hidden="true" use:projectIcon={x.p.id}>{x.mark.letters}</span>
             <span class="pname">{x.p.name}</span>
             {#if x.working}
               <span class="pmeta live"><Spinner size={11} label="Working" /></span>

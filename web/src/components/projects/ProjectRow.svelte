@@ -8,6 +8,8 @@
   import TerminalButton from './TerminalButton.svelte';
   import Toggle from '../Toggle.svelte';
   import Spinner from '../../ui/Spinner.svelte';
+  import { monogram } from '../../lib/monogram.ts';
+  import { projectIcon } from '../../lib/projectIcon.ts';
 
   let {
     p,
@@ -43,6 +45,7 @@
     ondragend?: (e: DragEvent) => void;
   } = $props();
 
+  const mark = $derived(monogram(p.name));
   const working = $derived(app.state?.autopilot.current?.projectId === p.id ? app.state.autopilot.current : null);
   const ready = $derived(board?.ready ?? 0);
   const counts = $derived(board?.counts ?? {});
@@ -99,6 +102,7 @@
 
   <div class="main">
     <div class="name-line">
+      <span class="pmark" style="--c: {mark.color}" aria-hidden="true" use:projectIcon={p.id}>{mark.letters}</span>
       <a class="name" href="#/projects/{p.id}">{p.name}</a>
       {#if !p.enabled}<span class="tag">paused</span>{/if}
     </div>
@@ -252,6 +256,21 @@
     gap: 8px;
     min-width: 0;
     min-height: 28px;
+  }
+  .pmark {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--c) 18%, transparent);
+    color: var(--c);
+    font-size: 10px;
+    font-weight: 700;
+  }
+  .paused .pmark {
+    opacity: 0.55;
   }
   .name {
     min-width: 0;

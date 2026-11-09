@@ -22,6 +22,7 @@
   import { route, go } from '../lib/router.svelte.ts';
   import { setProjectEnabled } from '../lib/actions.ts';
   import { monogram } from '../lib/monogram.ts';
+  import { projectIcon } from '../lib/projectIcon.ts';
   import { shell } from '../lib/commands.svelte.ts';
 
   // A project's own page: who it is and its actions, a strip of numbers, then its board, its runs, what it shipped,
@@ -122,7 +123,7 @@
   <Panel><EmptyState icon="folder" title="Project not found" description="It may have been removed.">{#snippet action()}<a href="#/projects" class="btn btn-secondary">All projects</a>{/snippet}</EmptyState></Panel>
 {:else}
   <header class="phead">
-    {#if mark}<span class="mono" style="--c: {mark.color}" aria-hidden="true">{mark.letters}</span>{/if}
+    {#if mark}<span class="mono" style="--c: {mark.color}" aria-hidden="true" use:projectIcon={p?.id}>{mark.letters}</span>{/if}
     <div class="who">
       <div class="nl">
         <h1 tabindex="-1">{p.name}</h1>

@@ -831,3 +831,21 @@
 .tooltip-bubble[data-show] {
   opacity: 1;
 }
+
+/* A project's icon laid over its letter mark (lib/projectIcon.ts). Outside the layer, and important, because each mark's
+   size, tint and corner radius are scoped to its own component: the icon takes the box and its radius, not the tint. */
+.picon {
+  position: relative;
+  overflow: hidden;
+  background: none !important;
+  color: transparent !important;
+}
+.picon > .picon-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+}

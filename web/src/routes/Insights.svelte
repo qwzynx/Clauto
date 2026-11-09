@@ -10,6 +10,7 @@
   import { persisted } from '../lib/prefs.svelte.ts';
   import { clockTime, pct } from '../lib/format.ts';
   import { monogram } from '../lib/monogram.ts';
+  import { projectIcon } from '../lib/projectIcon.ts';
 
   // Insights: the numbers that matter at a glance, usage over time, how good the estimates are, what got done, where
   // the usage went, and where the window and the week are heading.
@@ -146,7 +147,7 @@
         const name = id === null ? 'Prompts without a project' : (s.projects.find((p) => p.id === id)?.name ?? 'Removed project');
         const mk = monogram(name);
         const share = total ? (v / total) * 100 : 0;
-        return { name, mark: id === null ? null : mk, share: pct(share, 0), w: `${share.toFixed(1)}%`, used: pct(v, 1) };
+        return { id, name, mark: id === null ? null : mk, share: pct(share, 0), w: `${share.toFixed(1)}%`, used: pct(v, 1) };
       });
   });
   const FAMILY_COLOR: Record<string, string> = { Opus: '#a78bfa', Sonnet: 'var(--usage)', Haiku: '#2dd4bf', Codex: '#10a37f', Flash: '#38bdf8', Argon: '#8b5cf6', 'GPT-OSS': '#f59e0b' };
@@ -298,7 +299,7 @@
       <ol class="wl">
         {#each where as w (w.name)}
           <li>
-            <div class="wr">{#if w.mark}<span class="mono" style="--c: {w.mark.color}" aria-hidden="true">{w.mark.letters}</span>{:else}<span class="mono none" aria-hidden="true"></span>{/if}<span class="wn">{w.name}</span><span class="wv tabular" title="{w.used} of a window in all">{w.share}</span></div>
+            <div class="wr">{#if w.mark}<span class="mono" style="--c: {w.mark.color}" aria-hidden="true" use:projectIcon={w.id}>{w.mark.letters}</span>{:else}<span class="mono none" aria-hidden="true"></span>{/if}<span class="wn">{w.name}</span><span class="wv tabular" title="{w.used} of a window in all">{w.share}</span></div>
             <div class="wb" aria-hidden="true"><span style="width: {w.w}; --c: {w.mark?.color ?? 'var(--ink-3)'}"></span></div>
           </li>
         {/each}

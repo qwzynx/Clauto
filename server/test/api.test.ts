@@ -1239,3 +1239,23 @@ test('connecting a plain task list moves its ticked tasks into Done, once', asyn
   await call(inst, `/api/projects/${id}`, { method: 'PUT', json: { kanbanPath: other } });
   assert.equal(readFileSync(other, 'utf8'), '- b\n\n## Done\n\n- [x] a\n');
 });
+
+test('a project icon is served as an image: found or made, revalidated by ETag, and never as a page', async () => {
+  const inst = fixture();
+  const p = await addProject(inst, 'Icon Test');
+  const made = await call(inst, `/api/projects/${p.id}/icon`);
+  assert.equal(made.status, 200);
+  assert.equal(made.headers.get('content-type'), 'image/svg+xml');
+  assert.equal(made.headers.get('x-clauto-icon'), 'made');
+  assert.match(made.headers.get('content-security-policy') ?? '', /sandbox/);
+  assert.match(await made.text(), />IT<\/text>/);
+  const again = await call(inst, `/api/projects/${p.id}/icon`, { headers: { 'if-none-match': made.headers.get('etag')! } });
+  assert.equal(again.status, 304);
+  assert.equal((await call(inst, '/api/projects/9999/icon')).status, 404);
+  writeFileSync(join(p.dir, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"/>');
+  const other = fixture(); // a fresh server, so the 30 s lookup cache doesn't hide the new file
+  const q = await call(other, '/api/projects', { json: { name: 'Icon Test', dir: p.dir, kanbanPath: join(p.dir, 'Board.md') } });
+  const found = await call(other, `/api/projects/${((await q.json()) as { id: number }).id}/icon`);
+  assert.equal(found.headers.get('x-clauto-icon'), 'app');
+  assert.match(await found.text(), /viewBox="0 0 8 8"/);
+});

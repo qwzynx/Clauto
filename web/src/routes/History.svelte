@@ -20,6 +20,7 @@
   import { persisted } from '../lib/prefs.svelte.ts';
   import { ago, clockTime, dateTime, modelName, pct } from '../lib/format.ts';
   import { monogram } from '../lib/monogram.ts';
+  import { projectIcon } from '../lib/projectIcon.ts';
 
   // Activity: every run and every card move in one timeline, newest first, a day at a time. On a wide window the
   // picked item opens beside it; on a phone a run opens its own page.
@@ -184,7 +185,7 @@
                   <span class="ic run"><RunStatus status={r.status} size={14} /></span>
                   <span class="mid">
                     <span class="t">{firstLine(r.prompt)}</span>
-                    <span class="m"><span class="chip-k">{r.kind}</span>{#if pn}{@const mk = monogram(pn)}<span class="pj"><span class="mono" style="--c: {mk.color}" aria-hidden="true">{mk.letters}</span>{pn}</span>{/if}<span>{PROVIDER_SHORT[r.provider]} · {r.model}</span><span class="tabular" title={dateTime(r.startedAt)}>{clockTime(r.startedAt)}</span></span>
+                    <span class="m"><span class="chip-k">{r.kind}</span>{#if pn}{@const mk = monogram(pn)}<span class="pj"><span class="mono" style="--c: {mk.color}" aria-hidden="true" use:projectIcon={r.projectId}>{mk.letters}</span>{pn}</span>{/if}<span>{PROVIDER_SHORT[r.provider]} · {r.model}</span><span class="tabular" title={dateTime(r.startedAt)}>{clockTime(r.startedAt)}</span></span>
                   </span>
                   <span class="end">
                     <span class="v tabular">{r.status === 'running' ? 'running' : pct(r.actualWindow, 2)}</span>
@@ -198,7 +199,7 @@
                   <span class="ic" class:ai={e.actor === 'ai'}><Icon name={e.actor === 'ai' ? 'sparkle' : 'user'} size={14} /></span>
                   <span class="mid">
                     <span class="t">{e.title}</span>
-                    <span class="m"><span class="lanes"><LaneChip lane={e.fromLane} /><Icon name="arrow" size={11} /><LaneChip lane={e.toLane} /></span>{#if pn}{@const mk = monogram(pn)}<span class="pj"><span class="mono" style="--c: {mk.color}" aria-hidden="true">{mk.letters}</span>{pn}</span>{/if}<span class="tabular" title={dateTime(e.ts)}>{clockTime(e.ts)}</span></span>
+                    <span class="m"><span class="lanes"><LaneChip lane={e.fromLane} /><Icon name="arrow" size={11} /><LaneChip lane={e.toLane} /></span>{#if pn}{@const mk = monogram(pn)}<span class="pj"><span class="mono" style="--c: {mk.color}" aria-hidden="true" use:projectIcon={e.projectId}>{mk.letters}</span>{pn}</span>{/if}<span class="tabular" title={dateTime(e.ts)}>{clockTime(e.ts)}</span></span>
                   </span>
                   <span class="end">
                     {#if e.usagePct !== null}<span class="v tabular">{pct(e.usagePct, 2)}</span>{/if}

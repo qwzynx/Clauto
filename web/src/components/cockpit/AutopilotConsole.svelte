@@ -13,6 +13,7 @@
   import { autopilot, pending } from '../../lib/actions.ts';
   import { clock, clockTight, countdownShort, modelName } from '../../lib/format.ts';
   import { monogram } from '../../lib/monogram.ts';
+  import { projectIcon } from '../../lib/projectIcon.ts';
   import { openStatus } from '../../lib/commands.svelte.ts';
   import { tooltip } from '../../lib/tooltip.ts';
   import { STAGES, nextCard, stageOf } from '../../lib/stages.ts';
@@ -188,7 +189,7 @@
       <div class="kick">
         {#if kicker}<span class="kl">{kicker}</span>{/if}
         {#if project && mark}
-          <a class="pchip" href="#/projects/{project.id}" title={project.dir}><span class="mono" style="--c: {mark.color}" aria-hidden="true">{mark.letters}</span>{project.name}</a>
+          <a class="pchip" href="#/projects/{project.id}" title={project.dir}><span class="mono" style="--c: {mark.color}" aria-hidden="true" use:projectIcon={project.id}>{mark.letters}</span>{project.name}</a>
         {/if}
         {#if where}<span class="where">{where}</span>{/if}
       </div>
@@ -248,7 +249,7 @@
           {#each queue.slice(0, QUEUE_SHOWN) as q, i (`${q.p.id}:${q.title}:${i}`)}
             <li class:first={i === 0}>
               <span class="qn tabular">{i + 1}</span>
-              <span class="mono sm" style="--c: {q.mark.color}" aria-hidden="true">{q.mark.letters}</span>
+              <span class="mono sm" style="--c: {q.mark.color}" aria-hidden="true" use:projectIcon={q.p.id}>{q.mark.letters}</span>
               <span class="qt" title={q.title}>{q.title}</span>
               <span class="qp">{q.p.name}</span>
             </li>

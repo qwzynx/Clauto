@@ -5,6 +5,7 @@
   import TerminalButton from '../projects/TerminalButton.svelte';
   import EmptyState from '../../ui/EmptyState.svelte';
   import { monogram } from '../../lib/monogram.ts';
+  import { projectIcon } from '../../lib/projectIcon.ts';
   import { shell } from '../../lib/commands.svelte.ts';
   import { tooltip } from '../../lib/tooltip.ts';
   import { nextCard } from '../../lib/stages.ts';
@@ -80,7 +81,7 @@
       {#each cards as c (c.p.id)}
         <li class="pc" class:live={c.live} class:working={c.live && working}>
           <div class="top">
-            <span class="mono" style="--c: {c.mark.color}" aria-hidden="true">{c.mark.letters}</span>
+            <span class="mono" style="--c: {c.mark.color}" aria-hidden="true" use:projectIcon={c.p.id}>{c.mark.letters}</span>
             <div class="id">
               <div class="nm"><span class="rank tabular">{c.rank}</span><a href="#/projects/{c.p.id}" title={c.p.dir}>{c.p.name}</a></div>
               <div class="st tone-{c.status.tone}"><span class="sd" aria-hidden="true"></span>{c.status.text}</div>

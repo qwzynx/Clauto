@@ -15,6 +15,7 @@
   import { autopilot, pending, setProjectEnabled } from '../lib/actions.ts';
   import { elapsed } from '../lib/format.ts';
   import { monogram } from '../lib/monogram.ts';
+  import { projectIcon } from '../lib/projectIcon.ts';
   import { openStatus } from '../lib/commands.svelte.ts';
   import { STAGES, stageOf } from '../lib/stages.ts';
   import { autopilotView } from '../shell/status.svelte.ts';
@@ -119,7 +120,7 @@
     {#if cur && curProject}
       {@const mk = monogram(curProject.name)}
       <section class="playing" aria-label="Now playing">
-        <span class="mono lg" style="--c: {mk.color}" aria-hidden="true">{mk.letters}</span>
+        <span class="mono lg" style="--c: {mk.color}" aria-hidden="true" use:projectIcon={curProject.id}>{mk.letters}</span>
         <div class="pl-t">
           <div class="eyebrow">{working ? 'Now playing' : 'Paused on'}</div>
           <div class="pl-title" title={cur.title}>{cur.title}</div>
@@ -136,7 +137,7 @@
       <section class="group panel panel-flush" aria-labelledby="qg-{g.p.id}">
         <div class="g-head">
           <span class="rank tabular" aria-label="Priority {g.rank}">{g.rank}</span>
-          <span class="mono" style="--c: {g.mark.color}" aria-hidden="true">{g.mark.letters}</span>
+          <span class="mono" style="--c: {g.mark.color}" aria-hidden="true" use:projectIcon={g.p.id}>{g.mark.letters}</span>
           <a id="qg-{g.p.id}" class="g-name" href="#/projects/{g.p.id}">{g.p.name}</a>
           <span class="sp"></span>
           <span class="counts tabular">
@@ -178,7 +179,7 @@
         {#each empty as g (g.p.id)}
           <div class="r-row">
             <span class="rank tabular">{g.rank}</span>
-            <span class="mono sm" style="--c: {g.mark.color}" aria-hidden="true">{g.mark.letters}</span>
+            <span class="mono sm" style="--c: {g.mark.color}" aria-hidden="true" use:projectIcon={g.p.id}>{g.mark.letters}</span>
             <a class="r-name" href="#/projects/{g.p.id}">{g.p.name}</a>
             <span class="r-meta">{count(g.p, 'Backlog') ? `Nothing in This week · ${count(g.p, 'Backlog')} in Backlog` : 'Nothing in This week'}</span>
             {#key rev[g.p.id] ?? 0}<Toggle bare checked={g.p.enabled} label="Autopilot works on {g.p.name}" onchange={(on) => toggle(g.p, on)} />{/key}
@@ -188,7 +189,7 @@
           {@const mk = monogram(p.name)}
           <div class="r-row off">
             <span class="rank tabular">{s.projects.indexOf(p) + 1}</span>
-            <span class="mono sm" style="--c: {mk.color}" aria-hidden="true">{mk.letters}</span>
+            <span class="mono sm" style="--c: {mk.color}" aria-hidden="true" use:projectIcon={p.id}>{mk.letters}</span>
             <a class="r-name" href="#/projects/{p.id}">{p.name}</a>
             <span class="r-meta">Paused: autopilot skips it</span>
             {#key rev[p.id] ?? 0}<Toggle bare checked={p.enabled} label="Autopilot works on {p.name}" onchange={(on) => toggle(p, on)} />{/key}

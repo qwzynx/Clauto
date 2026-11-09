@@ -10,6 +10,7 @@
   import { elapsed, pct } from '../lib/format.ts';
   import { tooltip } from '../lib/tooltip.ts';
   import { monogram } from '../lib/monogram.ts';
+  import { projectIcon } from '../lib/projectIcon.ts';
   import { newPrompt, openStatus } from '../lib/commands.svelte.ts';
   import { EFFORT_LABEL, STAGES, nextCard, stageOf } from '../lib/stages.ts';
   import { autopilotView, gauges, isOver } from './status.svelte.ts';
@@ -25,6 +26,7 @@
   const next = $derived(s && !cur ? nextCard(s) : null);
   const projectName = $derived(cur ? (s?.projects.find((p) => p.id === cur.projectId)?.name ?? 'Task') : (next?.project ?? null));
   const mark = $derived(projectName ? monogram(projectName) : null);
+  const markId = $derived(cur ? cur.projectId : (next?.projectId ?? null));
   const title = $derived(cur?.title ?? next?.title ?? (s && s.projects.some((p) => p.enabled) ? 'Nothing in This week' : 'No project enabled'));
   const sub = $derived.by(() => {
     if (!ap) return '';
@@ -49,7 +51,7 @@
 {#if s && ap}
   <footer class="player" class:mini={layout.dock} class:phone={media.phone} aria-label="Autopilot">
     <a class="now" href={cur ? `#/projects/${cur.projectId}` : next ? `#/projects/${next.projectId}` : '#/projects'}>
-      {#if mark}<span class="mono" style="--c: {mark.color}" aria-hidden="true">{mark.letters}</span>{:else}<span class="mono empty" aria-hidden="true"><Icon name="board" size={16} /></span>{/if}
+      {#if mark}<span class="mono" style="--c: {mark.color}" aria-hidden="true" use:projectIcon={markId}>{mark.letters}</span>{:else}<span class="mono empty" aria-hidden="true"><Icon name="board" size={16} /></span>{/if}
       <span class="txt">
         <span class="t">{title}</span>
         <span class="sub tabular">{sub}</span>

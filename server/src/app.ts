@@ -44,6 +44,7 @@ import { inShell, shellService, shellWidget, showShellWindow } from './shell.ts'
 import { checkForUpdates, UpdateConflict, Updates, type UpdateDriver } from './updates.ts';
 import { update } from './launcher.ts';
 import { Tailscale } from './tailscale.ts';
+import { ProjectIcons } from './projectIcon.ts';
 import type {
   AppState,
   AutopilotEffort,
@@ -92,6 +93,7 @@ export function createApp(
   const auth = new Auth(db);
   const guard = new PathGuard(db.listProjects(), [dataDir()]);
   const store = new BoardStore(guard);
+  const icons = new ProjectIcons();
   const settings = () => db.getSettings();
   const usage = new UsageTracker(
     db,
@@ -856,6 +858,22 @@ export function createApp(
     if (!p.dir || !isDir(p.dir)) return c.json({ error: 'Project directory does not exist or is not a folder' }, 400);
     await (opts.openTerminal ?? openTerminal)(p.dir);
     return c.json({ ok: true });
+  });
+  // The app's own icon from its folder, or one made from the project's name. A found SVG is the project's file:
+  // the headers keep it an image (no scripts, no sniffing) even when opened on its own.
+  app.get('/api/projects/:id/icon', (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    const icon = icons.get(p);
+    const headers = {
+      'Cache-Control': 'no-cache',
+      ETag: icon.etag,
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox",
+      'X-Clauto-Icon': icon.made ? 'made' : 'app',
+    };
+    if (c.req.header('if-none-match') === icon.etag) return c.body(null, 304, headers);
+    return c.body(new Uint8Array(icon.body), 200, { ...headers, 'Content-Type': icon.type });
   });
   app.get('/api/projects/:id/branches', async (c) => {
     const p = db.getProject(Number(c.req.param('id')));
