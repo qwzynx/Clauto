@@ -849,3 +849,15 @@
   pointer-events: none;
   user-select: none;
 }
+.picon-plate-light {
+  background: #fff !important;
+}
+.picon-plate-dark {
+  background: #18181b !important;
+}
+.picon-plate-light > .picon-img,
+.picon-plate-dark > .picon-img {
+  inset: 14%;
+  width: 72%;
+  height: 72%;
+}

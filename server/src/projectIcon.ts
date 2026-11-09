@@ -1,5 +1,6 @@
 import { closeSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { inflateSync } from 'node:zlib';
 import { extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { monogram } from '../../shared/monogram.ts';
 
@@ -41,18 +42,30 @@ const DIRS = [
   'frontend/public',
   'site/public',
   'www',
+  'src-tauri',
   'src-tauri/icons',
   'app/src/main/res/mipmap-xxxhdpi',
   'android/app/src/main/res/mipmap-xxxhdpi',
   'ios/Runner/Assets.xcassets/AppIcon.appiconset',
   '.github',
   'docs',
+  // A project whose app sits one folder down (app/, frontend/, desktop/): its own public files and Tauri icons.
+  '*/public',
+  '*/static',
+  '*/assets',
+  '*/src/app',
+  '*/src-tauri',
+  '*/src-tauri/icons',
   'apps/*/public',
   'apps/*/static',
   'packages/*/public',
   'packages/*/static',
 ];
 const MANIFESTS = new Set(['manifest.webmanifest', 'manifest.json', 'site.webmanifest']);
+/** Files every new app of a kind starts with, not the app's own: Next.js's default favicon. */
+const BOILERPLATE = new Set(['9ecfcc8f0ead0bf3d2d7c39e084b88f41cc89a2e']);
+const BOILERPLATE_SIZES = new Set([25931]);
+
 /** Variants of an icon that look wrong as the app's face: padded for masking, single-color, or not square. */
 const SKIP = /maskable|monochrome|badge|mask-icon|safari-pinned|splash|og[-_]?image|social|banner|wordmark|screenshot/i;
 
@@ -103,6 +116,77 @@ export function imageSize(file: string, type: string): { w: number; h: number } 
   return null;
 }
 
+/**
+ * Whether a PNG is one color all over (or fully transparent), like the plain square a new Tauri app ships as its
+ * icon. Decodes the pixels: how well a file compresses can't tell a placeholder from a simple logo.
+ */
+export function isBlankPng(file: string | Buffer): boolean {
+  try {
+    const buf = typeof file === 'string' ? readFileSync(file) : file;
+    if (buf.length < 33 || buf.readUInt32BE(12) !== 0x49484452) return false;
+    const w = buf.readUInt32BE(16);
+    const h = buf.readUInt32BE(20);
+    const depth = buf[24];
+    const channels = ({ 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 } as Record<number, number>)[buf[25]];
+    if (!channels || buf[28] !== 0 || w * h > 4096 * 4096) return false; // interlaced or odd: assume it's real
+    const idat: Buffer[] = [];
+    for (let at = 8; at + 8 <= buf.length; ) {
+      const len = buf.readUInt32BE(at);
+      const kind = buf.toString('ascii', at + 4, at + 8);
+      if (kind === 'IDAT') idat.push(buf.subarray(at + 8, at + 8 + len));
+      if (kind === 'IEND') break;
+      at += 12 + len;
+    }
+    const data = inflateSync(Buffer.concat(idat));
+    const bpp = Math.max(1, (channels * depth) >> 3);
+    const stride = Math.ceil((w * channels * depth) / 8);
+    if (data.length < h * (stride + 1)) return false;
+    let prev = Buffer.alloc(stride);
+    let first: Buffer | null = null;
+    for (let y = 0; y < h; y++) {
+      const f = data[y * (stride + 1)];
+      const row = Buffer.from(data.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)));
+      for (let i = 0; i < stride; i++) {
+        const a = i >= bpp ? row[i - bpp] : 0;
+        const b = prev[i];
+        const c = i >= bpp ? prev[i - bpp] : 0;
+        const add = f === 1 ? a : f === 2 ? b : f === 3 ? (a + b) >> 1 : f === 4 ? paeth(a, b, c) : 0;
+        row[i] = (row[i] + add) & 0xff;
+      }
+      first ??= row.subarray(0, bpp);
+      // Sub-byte depths compare whole bytes, which is the same test when every pixel matches.
+      for (let i = 0; i < stride; i += bpp) if (row.compare(first, 0, bpp, i, Math.min(i + bpp, stride)) !== 0) return false;
+      prev = row;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+/** An .ico whose every image is a blank PNG. Icons stored as bitmaps aren't checked: they count as real. */
+export function isBlankIco(file: string): boolean {
+  try {
+    const buf = readFileSync(file);
+    const n = buf.readUInt16LE(4);
+    if (buf.readUInt16LE(2) !== 1 || n === 0) return false;
+    for (let i = 0; i < n; i++) {
+      const size = buf.readUInt32LE(6 + i * 16 + 8);
+      const at = buf.readUInt32LE(6 + i * 16 + 12);
+      if (!isBlankPng(buf.subarray(at, at + size))) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+function paeth(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+}
+
 /** How good a file looks as the app's icon, by its name, kind and size; null when it shouldn't be used at all. */
 function score(name: string, file: string, type: string, base: number | null): number | null {
   const n = name.toLowerCase();
@@ -118,15 +202,20 @@ function score(name: string, file: string, type: string, base: number | null): n
           ? 70
           : /^logo([-_.]?\d+)?$/.test(stem)
             ? 65
-            : /^favicon/.test(stem)
-              ? 55
-              : /^(app[-_ ]?)?(icon|logo)/.test(stem) || /^\d+x\d+(@\dx)?$/.test(stem)
-                ? 35
-                : null);
+            : /^\d+x\d+(@\dx)?$/.test(stem) // Tauri and Electron icon sets
+              ? 60
+              : /(^|[^a-z])logo/.test(stem) || /logo$/.test(stem) // "Acme_Logo", "logo-dark"
+                ? 58
+                : /^favicon/.test(stem)
+                  ? 55
+                  : /^(app[-_ ]?)?icon/.test(stem)
+                    ? 35
+                    : null);
   if (s === null) return null;
   if (type === 'image/svg+xml') s += 18;
-  else if (type === 'image/x-icon') s -= 10;
+  else if (type === 'image/x-icon') s -= 25; // often only 16 or 32 pixels
   const size = imageSize(file, type);
+  if ((type === 'image/png' && size && isBlankPng(file)) || (type === 'image/x-icon' && isBlankIco(file))) return null; // a placeholder: one color all over
   if (size && size.w > 0 && size.h > 0) {
     const ratio = Math.max(size.w, size.h) / Math.min(size.w, size.h);
     if (ratio > 1.6) return null; // a wide logo or banner, not an icon
@@ -143,7 +232,9 @@ function usable(file: string): string | null {
   if (!type) return null;
   try {
     const st = statSync(file);
-    return st.isFile() && st.size > 0 && st.size <= MAX_BYTES ? type : null;
+    if (!st.isFile() || st.size === 0 || st.size > MAX_BYTES) return null;
+    if (BOILERPLATE_SIZES.has(st.size) && BOILERPLATE.has(createHash('sha1').update(readFileSync(file)).digest('hex'))) return null;
+    return type;
   } catch {
     return null;
   }

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { deflateSync } from 'node:zlib';
 import { join } from 'node:path';
 import { findProjectIcon, madeIcon, ProjectIcons } from '../src/projectIcon.ts';
 
@@ -74,4 +75,50 @@ test('a project without an icon gets one made from its name, the same every time
   const found = icons.get({ name: 'App', dir: project({ 'icon.svg': svg(64, 64) }) });
   assert.equal(found.made, false);
   assert.match(found.body.toString(), /<svg/);
+});
+
+/** A real 8-bit RGBA PNG, w×h, with each pixel from `at`. */
+function realPng(w: number, h: number, at: (x: number, y: number) => [number, number, number, number]): Buffer {
+  const raw = Buffer.alloc(h * (w * 4 + 1));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) Buffer.from(at(x, y)).copy(raw, y * (w * 4 + 1) + 1 + x * 4);
+  const chunk = (kind: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    return Buffer.concat([len, Buffer.from(kind, 'ascii'), data, Buffer.alloc(4)]); // the CRC isn't checked
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+function ico(pngData: Buffer): Buffer {
+  const head = Buffer.alloc(22);
+  head.writeUInt16LE(1, 2);
+  head.writeUInt16LE(1, 4);
+  head[6] = 32;
+  head[7] = 32;
+  head.writeUInt32LE(pngData.length, 14);
+  head.writeUInt32LE(22, 18);
+  return Buffer.concat([head, pngData]);
+}
+const blank = () => realPng(64, 64, () => [100, 149, 237, 255]);
+const drawn = () => realPng(64, 64, (x, y) => (x > 16 && x < 48 && y > 16 && y < 48 ? [0, 0, 0, 255] : [0, 0, 0, 0]));
+
+test('placeholder icons in one flat color are passed over, in a PNG or inside an .ico', () => {
+  const root = project({ 'src-tauri/icons/128x128@2x.png': blank(), 'src-tauri/icons/icon.ico': ico(blank()) });
+  assert.equal(findProjectIcon(root), null);
+  const real = project({ 'src-tauri/icons/128x128@2x.png': drawn(), 'src-tauri/icons/icon.ico': ico(blank()) });
+  assert.equal(findProjectIcon(real)?.file, join(real, 'src-tauri/icons/128x128@2x.png'));
+});
+
+test('an app one folder down, a logo named after its owner, and no Next.js default favicon', () => {
+  const nested = project({ 'app/src-tauri/icons/icon.png': drawn(), 'frontend/src/app/favicon.ico': Buffer.alloc(10) });
+  assert.equal(findProjectIcon(nested)?.file, join(nested, 'app/src-tauri/icons/icon.png'));
+  const named = project({ 'public/Jane_Doe_Logo.png': drawn() });
+  assert.equal(findProjectIcon(named)?.file, join(named, 'public/Jane_Doe_Logo.png'));
+  // The default favicon is recognised by its exact bytes; any other file of that size still counts.
+  const other = project({ 'src/app/favicon.ico': Buffer.alloc(25931, 1) });
+  assert.equal(findProjectIcon(other)?.file, join(other, 'src/app/favicon.ico'));
 });
