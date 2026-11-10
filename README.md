@@ -448,10 +448,21 @@ One notification on your phone that stays up to date. Collapsed, it shows the av
 
 The status is sent with Web Push through your browser's push service (Google's on Android) and is encrypted end to end, so the push service can't read it. Updates are sent as soon as something on the notification changes, and every minute for the countdowns. The buttons reach Clauto directly, so they need your phone on the tailnet.
 
+#### Terminal on your phone
+
+A project's **Terminal** button opens a shell in its folder. On this computer it opens a terminal window on the desktop. On your phone it opens the shell inside Clauto instead: it runs on this computer and shows on the phone, full screen, above the keyboard. A row of keys gives you what a phone keyboard lacks: Esc, Tab, Ctrl and Alt (tap one, then the key it goes with), the arrows, Home, End, Page Up, Page Down and paste.
+
+- **It keeps running.** Locking the phone, losing the signal or reloading the page doesn't end the shell. Open it again and you're back where you were, with the scrollback. It ends when you end it (⋯ → *End the shell*), when it exits, when Clauto stops, or after an hour with no one watching. One shell per project, and up to six at once.
+- **Off until you turn it on.** Turn on **Settings → Access → Terminal on your other devices**, or tap *Turn on* the first time you open it on the phone. Turning it off ends every shell another device opened.
+- **Only your own devices.** Besides this computer, only a device on your tailnet that is signed in to the **same Tailscale account** as this computer can open it, as `tailscale whois` reports. A device someone shared into your tailnet, a tagged device, another account, and any PIN sign-in on the LAN are refused, even though they can use the rest of Clauto.
+- **You'll know.** Each shell opened from another device shows a notification on this computer and in the app, naming the device. **Settings → Access** lists the running shells, with an *End* button for each.
+
+Keystrokes go up as ordinary JSON requests and the screen comes down as a server-sent event stream, so the terminal passes through the same host, same-origin and sign-in checks as the rest of the API, and Tailscale's check on every request. It needs `python3` on this computer to run the shell; Linux and macOS for now.
+
 > [!WARNING]
 > **Before you open it up, know this:**
 > - On a LAN the connection is plain HTTP.
-> - Anyone with the PIN can control Clauto, and that includes running commands on this computer through project test and run commands and the AI tools.
+> - Anyone with the PIN can control Clauto, and that includes running commands on this computer through project test and run commands and the AI tools. The in-app terminal itself never opens for a PIN sign-in.
 > - Repeated wrong PINs lock PIN login for 15 minutes and send a notification.
 
 > [!CAUTION]

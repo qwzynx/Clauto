@@ -35,6 +35,7 @@
   import RungPicker from '../components/settings/RungPicker.svelte';
   import ApiBilling from '../components/settings/ApiBilling.svelte';
   import PhoneApp from '../components/settings/PhoneApp.svelte';
+  import TerminalAccess from '../components/settings/TerminalAccess.svelte';
   import { install } from '../lib/install.svelte.ts';
 
   const SECTIONS = [
@@ -969,6 +970,7 @@
       <!-- 8 · Access -->
       <Section id="access" icon="lock" title="Access from other devices" intro="This computer and your Tailscale tailnet get in without a PIN. Other devices on your LAN enter the PIN once.">
         <PhoneApp {trusted} />
+        <TerminalAccess />
         {#if systemError && !system}
           <ErrorState compact title="Couldn't load the addresses" description={systemError} onretry={loadSystem} retrying={loadingSystem} />
         {/if}

@@ -667,7 +667,37 @@ export type PushEvent =
   | { type: 'ship'; job: ShipJob }
   | { type: 'refine'; job: RefineJob }
   | { type: 'preview'; projectId: number; preview: Preview | null }
-  | { type: 'toast'; level: 'info' | 'warn' | 'error'; title: string; body: string };
+  | { type: 'toast'; level: 'info' | 'warn' | 'error'; title: string; body: string }
+  | { type: 'terminals'; sessions: TerminalSession[] };
+
+/** A shell the in-app terminal keeps running for a project (server/src/webterm). */
+export interface TerminalSession {
+  id: string;
+  projectId: number;
+  dir: string;
+  cols: number;
+  rows: number;
+  startedAt: number;
+  lastInputAt: number | null;
+  /** Browsers showing it now. */
+  viewers: number;
+  /** "this computer", or the Tailscale name of the device that opened it. */
+  openedBy: string;
+  exited: boolean;
+}
+
+/** Whether this browser may use the in-app terminal, and if not, why (see server/src/webterm/access.ts). */
+export type TerminalAccess =
+  | { ok: true; local: boolean; device: string }
+  | { ok: false; local: false; code: 'lan' | 'off' | 'not-owner' | 'shared' | 'tagged' | 'tailscale' | 'unsupported'; reason: string };
+
+export interface TerminalOverview {
+  access: TerminalAccess;
+  /** The switch for devices other than this computer. */
+  enabled: boolean;
+  /** Every running shell; empty unless `access.ok`. */
+  sessions: TerminalSession[];
+}
 
 /** Whether a phone can reach Clauto over HTTPS inside the tailnet (`tailscale serve`), and if not, what is in the way. */
 export type PhoneAccess =

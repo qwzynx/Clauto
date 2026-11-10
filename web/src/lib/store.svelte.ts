@@ -1,4 +1,4 @@
-import type { AppState, BoardEvent, Preview, Provider, PushEvent, RefineJob, RunSummary, ShipJob } from '../../../shared/types.ts';
+import type { AppState, BoardEvent, Preview, Provider, PushEvent, RefineJob, RunSummary, ShipJob, TerminalSession } from '../../../shared/types.ts';
 import { a11y } from './a11y.svelte.ts';
 
 /** One button on a toast ("Undo"). The toast closes once it has run. */
@@ -50,6 +50,8 @@ export const app = $state({
   ship: {} as Record<number, ShipJob>,
   /** Latest follow-up prompt on a card branch, per project. */
   refine: {} as Record<number, RefineJob>,
+  /** Shells the in-app terminal is running, as last pushed; null until the server says (see lib/terminal.svelte.ts). */
+  terminals: null as TerminalSession[] | null,
   now: Date.now(),
 });
 
@@ -301,6 +303,9 @@ export function connect() {
         break;
       case 'preview':
         setPreview(e.projectId, e.preview);
+        break;
+      case 'terminals':
+        app.terminals = e.sessions;
         break;
       case 'toast':
         toast(e.level, e.title, e.body);

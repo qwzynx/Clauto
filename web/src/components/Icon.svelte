@@ -70,6 +70,8 @@
     'file-text': 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h6',
     mail: 'M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM3 7l9 6.5L21 7',
     code: 'M16 18l6-6-6-6M8 6l-6 6 6 6',
+    clipboard: 'M9 4h6a1 1 0 0 1 1 1v1a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM16 5h2a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h2',
+    'text-size': 'M4 7V5h10v2M9 5v14M7 19h4M14 13v-1h7v1M17.5 12v7M16 19h3',
     circle: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z',
     // universal access: a figure with arms out inside a ring
     accessibility: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7.5h.01M7.5 10.2l4.5 1 4.5-1M12 11.2v3M12 14.2l-1.8 3.3M12 14.2l1.8 3.3',

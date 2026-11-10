@@ -10,6 +10,7 @@ import { Db, DEFAULT_PROJECT, dataDir } from './db.ts';
 import { Auth, COOKIE, HostAllowlist, csrfProblem, forwardedClient, isLoopback, isTrustedAddress } from './auth.ts';
 import { pickPath } from './pick.ts';
 import { openTerminal } from './terminal.ts';
+import { terminalRoutes, type TerminalDeps } from './webterm/routes.ts';
 import { PathGuard, resolveBoardFile, isDir } from './paths.ts';
 import { BoardStore, BoardChangedError, hash, type CardRef } from './kanban/board.ts';
 import { BoardWatcher } from './kanban/watcher.ts';
@@ -85,7 +86,7 @@ const FORECAST_TTL_MS = 20_000;
  * `pushFetch`: stands in for the push services in tests.
  */
 export function createApp(
-  opts: { db?: Db; installed?: (p: Provider) => boolean; port?: number; widget?: WidgetLauncher; openWindow?: (url: string) => void; openTerminal?: (dir: string) => Promise<void>; updates?: UpdateDriver; restart?: () => void | Promise<void>; pushFetch?: typeof fetch; tailscale?: Tailscale } = {},
+  opts: { db?: Db; installed?: (p: Provider) => boolean; port?: number; widget?: WidgetLauncher; openWindow?: (url: string) => void; openTerminal?: (dir: string) => Promise<void>; updates?: UpdateDriver; restart?: () => void | Promise<void>; pushFetch?: typeof fetch; tailscale?: Tailscale; terminal?: Pick<TerminalDeps, 'gate' | 'sessions' | 'unsupported'> } = {},
 ) {
   const db = opts.db ?? new Db();
   if (opts.installed) db.settleProviders(opts.installed);
@@ -517,6 +518,9 @@ export function createApp(
       installed: PROVIDERS.filter(installed),
     });
   });
+
+  // The in-app terminal: a shell on this computer, for this computer and your own Tailscale devices only.
+  const terminal = terminalRoutes(app, { db, hub, notifier, asker: (c) => ({ client: clientAddr(c), trusted: trusted(c) }), ...opts.terminal });
 
   // Phone access: Clauto over HTTPS inside the tailnet (tailscale serve), which a phone can install as an app.
   const tailscale = opts.tailscale ?? new Tailscale(opts.port ?? 4711);
@@ -1387,6 +1391,7 @@ export function createApp(
     if (pushTimer) clearTimeout(pushTimer);
     watcher.close();
     previews.stopAll();
+    terminal.close();
     widget.stop();
     live.stop();
     if (usageTimer) clearInterval(usageTimer);
@@ -1398,7 +1403,7 @@ export function createApp(
   const drain = () => autopilot.drain();
   const restartBlocked = () => updates.busy;
 
-  return { app, boot, close, drain, idle, restartBlocked, updates, prune, db, autopilot, shipper, hub, usage, runner, store, estimator, calibrator, auth, webPush, live, notifier };
+  return { app, boot, close, drain, idle, restartBlocked, updates, prune, db, autopilot, shipper, hub, usage, runner, store, estimator, calibrator, auth, webPush, live, notifier, terminal };
 }
 
 /** A request the client got wrong: the message is shown to them as is. */

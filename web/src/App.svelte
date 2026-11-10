@@ -8,6 +8,7 @@
   import AppShell from './shell/AppShell.svelte';
   import Login from './routes/Login.svelte';
   import NotFound from './routes/NotFound.svelte';
+  import ErrorState from './ui/ErrorState.svelte';
   import Dashboard from './routes/Dashboard.svelte';
   import History from './routes/History.svelte';
   import RunDetail from './routes/RunDetail.svelte';
@@ -28,11 +29,23 @@
   let Kit = $state<Component | null>(null);
   if (import.meta.env.DEV) void import('./ui/dev/Kit.svelte').then((m) => (Kit = m.default));
 
+  // The terminal (and xterm with it) loads the first time it is opened: most visits never need it. The service worker
+  // caches the chunk like every other hashed asset.
+  let TerminalPage = $state<Component<{ projectId: number }> | null>(null);
+  let terminalError = $state('');
+  function loadTerminalPage() {
+    terminalError = '';
+    import('./routes/Terminal.svelte').then((m) => (TerminalPage = m.default), (e: Error) => (terminalError = e.message));
+  }
+
   const page = $derived(route.parts[0] ?? '');
   const arg = $derived(route.parts[1]);
   const isId = (s: string | undefined) => !!s && /^\d+$/.test(s);
   // The dev kit mounts its own copy of the shared defs and tooltip bubble.
   const shared = $derived(page !== '_kit');
+  $effect(() => {
+    if (page === 'terminal' && !TerminalPage && !terminalError) loadTerminalPage();
+  });
 
   let checkedUpdates = false;
   $effect(() => {
@@ -70,6 +83,14 @@
     <Login />
   {/if}
   <Toasts />
+{:else if page === 'terminal' && isId(arg)}
+  <!-- Full screen, without the shell's bars: on a phone every row counts, and the keyboard takes half of them. -->
+  {#if terminalError}
+    <div class="term-fail"><ErrorState title="Couldn't load the terminal" description={terminalError} onretry={loadTerminalPage} /></div>
+  {:else if app.state && TerminalPage}
+    <TerminalPage projectId={Number(arg)} />
+  {/if}
+  <Toasts />
 {:else}
   <AppShell>
     {#if page === ''}
@@ -101,3 +122,12 @@
     {/if}
   </AppShell>
 {/if}
+
+<style>
+  .term-fail {
+    display: grid;
+    place-items: center;
+    min-height: 100dvh;
+    padding: 16px;
+  }
+</style>

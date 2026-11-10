@@ -24,6 +24,8 @@ export const PREF = {
   provider: 'clauto.provider',
   chartProvider: 'clauto.chart-provider',
   usageView: 'clauto.usage-view',
+  /** The in-app terminal's text size on this device (routes/Terminal.svelte). */
+  termFont: 'clauto.ui.termFont',
   // Settings › Accessibility (lib/a11y.svelte.ts). index.html reads these before first paint, so keep the names.
   a11yMotion: 'clauto.a11y.motion',
   a11yTextSize: 'clauto.a11y.textSize',

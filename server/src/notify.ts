@@ -9,7 +9,7 @@ export class Notifier {
   private hub: Hub;
   private settings: () => Settings;
   /** Each event that is switched on, whether or not desktop notifications are: the phone's live status shows it. */
-  onAlert: ((kind: NotifyKind, title: string, body: string) => void) | null = null;
+  onAlert: ((kind: NotifyKind | 'security', title: string, body: string) => void) | null = null;
 
   constructor(hub: Hub, settings: () => Settings) {
     this.hub = hub;
@@ -24,6 +24,17 @@ export class Notifier {
     if (enabled) this.onAlert?.(kind, title, body);
     if (!s.desktop || !enabled || process.env.CLAUTO_NO_DESKTOP) return;
     desktopNotify(title, body, kind === 'blocked' || kind === 'errors');
+  }
+
+  /**
+   * Something you'd want to know about even with every event switched off, such as a shell opened from another
+   * device: shown in the app, on the phone's live status, and on the desktop when desktop notifications are on.
+   */
+  security(title: string, body: string) {
+    this.hub.send({ type: 'toast', level: 'warn', title, body });
+    this.onAlert?.('security', title, body);
+    if (!this.settings().notifications.desktop || process.env.CLAUTO_NO_DESKTOP) return;
+    desktopNotify(title, body, false);
   }
 }
 
