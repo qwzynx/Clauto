@@ -45,12 +45,13 @@
   // The new page slides in from the side it lies on (a later tab or a detail from the right, going back from the left).
   const order = (parts: string[]) => Math.max(0, activeIndex(parts[0])) * 10 + (parts[1] ? 1 : 0);
   let lastOrder = order(route.parts);
-  const enterDir = $derived.by(() => {
+  let enterDir = $state(0);
+  // Runs before the page is drawn, so the new page already knows which way to slide in.
+  $effect.pre(() => {
     void pageKey;
     const o = order(route.parts);
-    const d = Math.sign(o - lastOrder);
+    enterDir = Math.sign(o - lastOrder);
     lastOrder = o;
-    return d;
   });
   const cockpitFull = $derived(page === '' && layout.sidebar);
   const skeleton = $derived(

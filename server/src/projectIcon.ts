@@ -1,7 +1,7 @@
 import { closeSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
-import { extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { monogram } from '../../shared/monogram.ts';
 
 /**
@@ -372,14 +372,33 @@ export interface IconResponse {
 /** Looks up icons at most this often per folder: a project's icon changes rarely, and the lookup reads a few dozen folders. */
 const TTL_MS = 30_000;
 
+/**
+ * The image a project's settings name as its icon: a path inside the project folder. One that leads out of the
+ * folder (through `..` or a link), is missing, too large or not an image is not used.
+ */
+export function chosenIcon(projectDir: string, iconFile: string | undefined): FoundIcon | null {
+  const rel = iconFile?.trim();
+  if (!rel) return null;
+  try {
+    const root = realpathSync(projectDir);
+    const file = realpathSync(resolve(root, rel));
+    if (file !== root && !file.startsWith(root + sep)) return null;
+    const type = usable(file);
+    return type ? { file, type } : null;
+  } catch {
+    return null;
+  }
+}
+
 export class ProjectIcons {
   private cache = new Map<string, { at: number; icon: FoundIcon | null }>();
 
-  get(project: { name: string; dir: string }): IconResponse {
-    const key = project.dir;
+  get(project: { name: string; dir: string; iconFile?: string }): IconResponse {
+    const key = `${project.dir}\0${project.iconFile ?? ''}`;
     let hit = this.cache.get(key);
     if (!hit || Date.now() - hit.at > TTL_MS) {
-      hit = { at: Date.now(), icon: project.dir ? findProjectIcon(project.dir) : null };
+      // The image chosen in the project's settings comes first; one that is gone or unusable falls back to the search.
+      hit = { at: Date.now(), icon: project.dir ? (chosenIcon(project.dir, project.iconFile) ?? findProjectIcon(project.dir)) : null };
       this.cache.set(key, hit);
     }
     if (hit.icon) {

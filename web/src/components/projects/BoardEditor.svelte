@@ -22,6 +22,8 @@
   let confirmClose = $state(false);
   let dropHover = $state(false);
   let area = $state<HTMLTextAreaElement | null>(null);
+  // Tab types a tab character in the text. Esc lets go of it first, so the keyboard can leave the box; a second Esc closes.
+  let captureTab = $state(true);
 
   const dirty = $derived(!!file && text !== file.text);
   const lines = $derived(text ? text.split('\n').length : 0);
@@ -75,9 +77,10 @@
     } else if (e.key === 'Escape') {
       e.preventDefault();
       if (confirmClose) confirmClose = false;
+      else if (captureTab && e.target === area) captureTab = false;
       else requestClose();
-    } else if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.target === area && area) {
-      // A tab character, as Obsidian's cards indent with one. Shift+Tab, or Esc then Tab, still moves the focus on.
+    } else if (e.key === 'Tab' && captureTab && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.target === area && area) {
+      // A tab character, as Obsidian's cards indent with one. Shift+Tab, or Esc then Tab, moves the focus on.
       e.preventDefault();
       area.setRangeText('\t', area.selectionStart, area.selectionEnd, 'end');
       text = area.value;
@@ -130,9 +133,11 @@
           autocapitalize="off"
           autocomplete="off"
           readonly={saving}
+          onfocus={() => (captureTab = true)}
         ></textarea>
         {#if dropHover}<div class="drop" aria-hidden="true"><Icon name="file-text" size={18} />Drop to replace the text</div>{/if}
       </div>
+      <p class="keys" aria-live="polite">{captureTab ? 'Tab types a tab character. Press Esc once to let Tab move on, again to close.' : 'Tab now moves on. Press Esc again to close.'}</p>
       {#if conflict}
         <div class="err" role="alert">
           <Icon name="alert" size={16} />
@@ -209,6 +214,10 @@
     color: var(--usage-ink);
     font-weight: 550;
     pointer-events: none;
+  }
+  .keys {
+    font-size: calc(12px * var(--fs, 1));
+    color: var(--ink-3);
   }
   .err {
     display: flex;

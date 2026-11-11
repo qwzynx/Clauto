@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { slide } from 'svelte/transition';
-  import { CODEX_EFFORTS, EFFORTS, PROVIDERS, PROVIDER_INFO, PROVIDER_NAMES, PROVIDER_SHORT, type ModelOption, type ModelOptions, type Provider, type Rung, type Settings } from '../../../shared/types.ts';
+  import { CODEX_EFFORTS, EFFORTS, PROVIDERS, PROVIDER_INFO, PROVIDER_NAMES, PROVIDER_SHORT, type ModelOption, type Provider, type WindowInfo, type Rung, type Settings } from '../../../shared/types.ts';
   import { api, ApiError } from '../lib/api.ts';
   import { tooltip } from '../lib/tooltip.ts';
   import { ago, plural } from '../lib/format.ts';
@@ -37,6 +37,7 @@
   import PhoneApp from '../components/settings/PhoneApp.svelte';
   import TerminalAccess from '../components/settings/TerminalAccess.svelte';
   import { install } from '../lib/install.svelte.ts';
+  import { loadModels, models } from '../lib/models.svelte.ts';
 
   const SECTIONS = [
     { id: 'account', label: 'Providers & billing', group: 'Accounts' },
@@ -112,7 +113,8 @@
     installed: Provider[];
   } | null>(null);
   // Each provider's models, as /models/options lists them; null until it has answered.
-  let modelOptions = $state<Record<Provider, ModelOptions | null>>({ claude: null, codex: null, antigravity: null });
+  const modelOptions = models.options;
+  const loadingModels = models.loading;
   let pin = $state('');
   let pinDialog = $state(false);
   let savingKey = $state(false);
@@ -134,7 +136,6 @@
   // What /system and /models/options answered; a failure is shown (with Retry) where the missing data would leave a blank.
   let systemError = $state('');
   let loadingSystem = $state(false);
-  let loadingModels = $state<Record<Provider, boolean>>({ claude: false, codex: false, antigravity: false });
   async function loadSystem() {
     loadingSystem = true;
     try {
@@ -146,18 +147,34 @@
       loadingSystem = false;
     }
   }
-  /** A provider's models. Codex is asked for its list, which takes a few seconds; `fresh` asks it again now. */
-  async function loadModels(p: Provider, fresh = false) {
-    loadingModels[p] = true;
+  // Clauto's window: what GET /api/window says (null where the server has no such answer, or off this computer).
+  let win = $state<WindowInfo | null>(null);
+  let winTimer: ReturnType<typeof setTimeout> | undefined;
+  let installingWin = $state(false);
+  async function loadWindow() {
+    clearTimeout(winTimer);
     try {
-      modelOptions[p] = await api.get<ModelOptions>(`/models/options?provider=${p}${fresh ? '&refresh=1' : ''}`);
-    } catch (e) {
-      modelOptions[p] = { models: modelOptions[p]?.models ?? [], error: e instanceof Error ? e.message : 'Request failed' };
-    } finally {
-      loadingModels[p] = false;
+      win = await api.get<WindowInfo>('/window');
+      // The runtime installs in the background: look again until it is done.
+      if (win.installing) winTimer = setTimeout(loadWindow, 2000);
+    } catch {
+      win = null;
     }
   }
+  async function installRuntime() {
+    installingWin = true;
+    try {
+      win = await api.post<WindowInfo>('/window/runtime');
+      if (win.installing) winTimer = setTimeout(loadWindow, 2000);
+    } catch (e) {
+      toast('error', "Couldn't install the desktop window", e instanceof Error ? e.message : '');
+    } finally {
+      installingWin = false;
+    }
+  }
+  onDestroy(() => clearTimeout(winTimer));
   onMount(() => {
+    void loadWindow();
     void liveState().then((v) => (live = v)).catch(() => (live = 'off'));
     void loadSystem();
     for (const p of s.providers) void loadModels(p);
@@ -1019,6 +1036,26 @@
           </div>
         {:else if system}
           <p class="svc"><span class="ok"><Icon name="circle-check" size={16} /></span>{system.service.description}</p>
+        {/if}
+        <!-- Like the desktop widget switch, only on the computer Clauto runs on. -->
+        {#if win && app.state?.widget}
+          <div class="zone">
+            <div class="row-between">
+              <span class="b-title" id="appwin-l">Clauto's window</span>
+              {#if win.kind !== 'app'}
+                <Segmented options={[['own', 'Its own window'], ['browser', 'A browser app window']] as const} bind:value={s.appWindow} label="Clauto's window" size="sm" />
+              {/if}
+            </div>
+            {#if win.kind === 'app'}
+              <p class="note">The Clauto desktop app owns the window.</p>
+            {:else if s.appWindow === 'own' && !win.runtime}
+              <p class="note">A window of its own needs Clauto's desktop runtime (about 100 MB, the same one the desktop widget uses).</p>
+              <button type="button" class="btn btn-secondary btn-sm" disabled={win.installing || installingWin} aria-busy={win.installing || installingWin || undefined} onclick={installRuntime}>
+                {#if win.installing || installingWin}<Spinner size={14} />Installing…{:else}Install{/if}
+              </button>
+            {/if}
+            <p class="note">Opening Clauto again always brings this one window forward.</p>
+          </div>
         {/if}
       </Section>
 

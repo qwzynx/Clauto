@@ -1,19 +1,24 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
-  import type { BoardView, CardView, Project } from '../../../shared/types.ts';
+  import type { Project, QueueItem } from '../../../shared/types.ts';
+  import { PROVIDER_SHORT } from '../../../shared/types.ts';
   import { limitsFor } from '../../../shared/limits.ts';
   import Icon from '../components/Icon.svelte';
+  import StopMenu from '../components/StopMenu.svelte';
   import Toggle from '../components/Toggle.svelte';
   import TryButton from '../components/TryButton.svelte';
   import AutopilotDial from '../components/AutopilotDial.svelte';
   import AutopilotProvider from '../components/AutopilotProvider.svelte';
+  import EmptyState from '../ui/EmptyState.svelte';
+  import ErrorState from '../ui/ErrorState.svelte';
   import Skeleton from '../ui/Skeleton.svelte';
   import Spinner from '../ui/Spinner.svelte';
   import StatusDot from '../ui/StatusDot.svelte';
-  import { api } from '../lib/api.ts';
   import { app, toast } from '../lib/store.svelte.ts';
-  import { autopilot, pending, setProjectEnabled } from '../lib/actions.ts';
-  import { elapsed } from '../lib/format.ts';
+  import { autopilot, cardPending, pending, runNext, setProjectEnabled } from '../lib/actions.ts';
+  import { queue, refreshQueue, useQueue } from '../lib/queue.svelte.ts';
+  import { aheadTime, elapsed, modelName, range } from '../lib/format.ts';
+  import { media } from '../lib/media.svelte.ts';
+  import { tooltip } from '../lib/tooltip.ts';
   import { monogram } from '../lib/monogram.ts';
   import { projectIcon } from '../lib/projectIcon.ts';
   import { openStatus } from '../lib/commands.svelte.ts';
@@ -22,59 +27,67 @@
 
   // Autopilot as a playlist: what is playing, then every enabled project's This week in the order autopilot takes
   // them (projects by priority, cards by board order), and beside it what steers it: effort, account, hours, limits.
+  // The cards, and what each would run on, come from the server's own read of the queue (lib/queue.svelte.ts).
+  useQueue();
   const s = $derived(app.state!);
   const ap = $derived(autopilotView());
   const cur = $derived(s.autopilot.current && s.autopilot.current.taskId ? s.autopilot.current : null);
   const working = $derived(!!ap?.working && !!cur);
   const curProject = $derived(cur ? s.projects.find((p) => p.id === cur.projectId) : null);
   const stage = $derived(cur ? stageOf(cur.step) : -1);
+  const multi = $derived(s.settings.providers.length > 1);
 
-  // Each project's This week, read from its board; reloaded when a card moves on it.
-  let weeks = $state<Record<number, CardView[] | 'error'>>({});
-  function load(p: Project) {
-    api.get<BoardView>(`/projects/${p.id}/board`)
-      .then((v) => (weeks[p.id] = v.lanes.find((l) => l.name.toLowerCase() === 'this week')?.cards.filter((c) => !c.checked) ?? []))
-      .catch(() => (weeks[p.id] = 'error'));
-  }
-  $effect(() => {
-    const ids = s.projects.map((p) => p.id).join(',');
-    void ids;
-    untrack(() => s.projects.forEach(load));
+  // A card is told apart by its Clauto id; one autopilot hasn't touched yet has none, and goes by its place.
+  const keyOf = (projectId: number, it: QueueItem) => `${projectId}:${it.id ?? `#${it.index}`}`;
+  // The card the server will take first: the one you asked for, else the top one of the first project that has one.
+  const nextKey = $derived.by(() => {
+    const v = queue.view;
+    if (!v) return null;
+    if (v.next) return `${v.next.projectId}:${v.next.cardId}`;
+    for (const qp of v.projects) {
+      if (qp.problem) continue;
+      const it = qp.items.find((i) => !i.running);
+      if (it) return keyOf(qp.projectId, it);
+    }
+    return null;
   });
-  $effect(() => {
-    const e = app.lastBoardEvent;
-    if (!e) return;
-    untrack(() => {
-      const p = s.projects.find((x) => x.id === e.projectId);
-      if (p) load(p);
-    });
-  });
+  const asked = $derived(queue.view?.next ? `${queue.view.next.projectId}:${queue.view.next.cardId}` : null);
 
   const count = (p: Project, lane: string) => s.boards.find((b) => b.projectId === p.id)?.counts?.[lane] ?? 0;
   const boardError = (p: Project) => s.boards.find((b) => b.projectId === p.id)?.error ?? null;
-  // Numbered across the whole queue, the card in hand first.
+  // Numbered across the whole queue, in the order autopilot takes the cards.
   const groups = $derived.by(() => {
-    let n = cur ? 1 : 0;
-    return s.projects
-      .filter((p) => p.enabled)
-      .map((p, i) => {
-        const w = weeks[p.id];
-        const cards = Array.isArray(w) ? w.filter((c) => !(cur && cur.projectId === p.id && c.title === cur.title)).map((c) => ({ c, n: ++n })) : [];
-        return { p, rank: s.projects.indexOf(p) + 1, i, mark: monogram(p.name), cards, loading: w === undefined, failed: w === 'error' };
-      });
+    let n = 0;
+    return (queue.view?.projects ?? []).flatMap((qp) => {
+      const p = s.projects.find((x) => x.id === qp.projectId);
+      if (!p) return [];
+      const items = qp.items.map((it) => ({ it, n: ++n }));
+      return [{ p, qp, rank: s.projects.indexOf(p) + 1, mark: monogram(p.name), items, more: Math.max(0, qp.total - qp.items.length) }];
+    });
   });
-  const queued = $derived(groups.reduce((t, g) => t + g.cards.length, 0));
-  const full = $derived(groups.filter((g) => g.cards.length || g.loading || g.failed || g.p.id === cur?.projectId));
+  const full = $derived(groups.filter((g) => g.items.length || g.qp.problem || g.p.id === cur?.projectId));
   const empty = $derived(groups.filter((g) => !full.includes(g)));
-  const paused = $derived(s.projects.filter((p) => !p.enabled));
+    const paused = $derived(s.projects.filter((p) => !p.enabled));
 
-  // The switches: a failed change redraws from what the server has.
+  // The switches: a failed change redraws from what the server has; a good one can be undone.
   let rev = $state<Record<number, number>>({});
+  const redraw = (id: number) => (rev[id] = (rev[id] ?? 0) + 1);
   async function toggle(p: Project, on: boolean) {
-    const ok = await setProjectEnabled(p, on);
-    if (!ok) rev[p.id] = (rev[p.id] ?? 0) + 1;
-    else toast('info', `${p.name} ${on ? 'enabled' : 'paused'}`, '');
+    if (!(await setProjectEnabled(p, on))) return redraw(p.id);
+    toast('info', `${p.name} ${on ? 'enabled' : 'paused'}`, '', {
+      action: {
+        label: 'Undo',
+        run: async () => {
+          await setProjectEnabled(p, !on);
+          redraw(p.id);
+        },
+      },
+    });
   }
+
+  const cardKey = (projectId: number, it: QueueItem) => `${projectId}:This week:${it.index}`;
+  const effortName = (e: string) => e[0].toUpperCase() + e.slice(1);
+  const waitText = (w: NonNullable<QueueItem['wait']>) => `${w.reason} · ${w.until ? `until ${aheadTime(w.until, app.now)}` : 'until you change something'}`;
 
   const lim = $derived(limitsFor(s.settings, s.settings.providers[0] ?? 'claude'));
   const hours = $derived(s.settings.activeHours);
@@ -92,23 +105,24 @@
     const len = ((e0 - s0) + 1440) % 1440 || 1440;
     return { d: `M ${p(s0)} A 40 40 0 ${len > 720 ? 1 : 0} 1 ${p(e0 === s0 ? s0 - 1 : e0)}`, label: `${Math.round(len / 60)} h` };
   });
-  const statusText = $derived(ap ? (working ? `Working · card 1 of ${queued + 1}` : ap.time ? `${ap.headline} · ${ap.time}` : ap.headline) : '');
+  const statusText = $derived(ap ? (ap.time ? `${ap.headline} · ${ap.time}` : ap.headline) : '');
 </script>
 
 <header class="qhead">
   <div class="qt">
-    <h1 tabindex="-1">Queue</h1>
+    <h1 id="page-title" tabindex="-1">Queue</h1>
     <p>Autopilot plays This week from the top: projects in priority order, cards in board order.</p>
   </div>
   <div class="qctl">
     {#if ap}<span class="pill tone-{ap.tone}"><StatusDot tone={ap.tone} size="sm" /><span class="tabular">{statusText}</span></span>{/if}
-    <button type="button" class="btn btn-ghost" disabled={!ap?.stoppable} onclick={() => openStatus(true)}>Stop now…</button>
+    {#if ap?.stoppable}<StopMenu working={ap.mode === 'working'} tip={ap.mode === 'working' ? '' : 'Give up on the paused card'} onstopnow={() => openStatus(true)} />{/if}
     {#if s.autopilot.enabled}
-      <button type="button" class="btn btn-secondary" aria-busy={pending.autopilot === 'pause' || undefined} onclick={() => autopilot('pause')}>
-        {#if pending.autopilot === 'pause'}<Spinner size={15} />{:else}<Icon name="pause" size={15} />{/if}{working ? 'Pause after this card' : 'Pause'}
+      {@const pausing = pending.autopilot === 'pause' || pending.autopilot === 'pause-after'}
+      <button type="button" class="btn btn-secondary" aria-busy={pausing || undefined} disabled={!!pending.autopilot} onclick={() => autopilot(working ? 'pause-after' : 'pause')}>
+        {#if pausing}<Spinner size={15} />{:else}<Icon name="pause" size={15} />{/if}{working ? 'Pause after this card' : 'Pause'}
       </button>
     {:else}
-      <button type="button" class="btn btn-primary" disabled={!s.projects.some((p) => p.enabled)} aria-busy={pending.autopilot === 'start' || undefined} onclick={() => autopilot('start')}>
+      <button type="button" class="btn btn-primary" disabled={!s.projects.some((p) => p.enabled) || !!pending.autopilot} aria-busy={pending.autopilot === 'start' || undefined} onclick={() => autopilot('start')}>
         {#if pending.autopilot === 'start'}<Spinner size={15} />{:else}<Icon name="play" size={15} fill />{/if}{s.autopilot.mode === 'paused' ? 'Resume' : 'Start autopilot'}
       </button>
     {/if}
@@ -133,46 +147,89 @@
       </section>
     {/if}
 
-    {#each full as g (g.p.id)}
-      <section class="group panel panel-flush" aria-labelledby="qg-{g.p.id}">
-        <div class="g-head">
-          <span class="rank tabular" aria-label="Priority {g.rank}">{g.rank}</span>
-          <span class="mono" style="--c: {g.mark.color}" aria-hidden="true" use:projectIcon={g.p.id}>{g.mark.letters}</span>
-          <a id="qg-{g.p.id}" class="g-name" href="#/projects/{g.p.id}">{g.p.name}</a>
-          <span class="sp"></span>
-          <span class="counts tabular">
-            <span>Backlog <b>{count(g.p, 'Backlog')}</b></span><span>This week <b>{count(g.p, 'This week')}</b></span><span>Doing <b>{count(g.p, 'Doing')}</b></span><span class:bad={count(g.p, 'Blocked') > 0}>Blocked <b>{count(g.p, 'Blocked')}</b></span><span>Testing <b>{count(g.p, 'Testing')}</b></span>
-          </span>
-          {#key rev[g.p.id] ?? 0}<Toggle bare checked={g.p.enabled} label="Autopilot works on {g.p.name}" onchange={(on) => toggle(g.p, on)} />{/key}
-        </div>
-        {#if boardError(g.p) || g.failed}
-          <p class="g-err"><Icon name="alert" size={14} />{boardError(g.p) ?? 'The board could not be read'}</p>
-        {:else if g.loading}
-          <div class="g-sk"><Skeleton h={44} r={10} /><Skeleton h={44} r={10} /></div>
-        {:else if g.cards.length}
-          <ol class="cards">
-            {#each g.cards as { c, n } (c.id ?? `${g.p.id}:${c.title}`)}
-              <li class="crow">
-                <span class="num tabular">{n}</span>
-                <span class="ct" title={c.title}>{c.title}</span>
-                {#if c.section}<span class="sec">{c.section}</span>{/if}
-                <TryButton project={g.p} cardId={c.id} title={c.title} />
-              </li>
-            {/each}
-          </ol>
-        {:else}
-          <p class="g-none">Nothing else in This week. <a class="link" href="#/projects/{g.p.id}">Open the board</a></p>
-        {/if}
-      </section>
+    {#if !queue.view && queue.error}
+      <section class="panel"><ErrorState title="Couldn't read the queue" description={queue.error} onretry={refreshQueue} retrying={queue.loading} compact /></section>
+    {:else if !queue.view}
+      <div class="g-sk" aria-busy="true" aria-label="Loading the queue"><Skeleton h={56} r={12} /><Skeleton h={120} r={12} /><Skeleton h={120} r={12} /></div>
     {:else}
-      {#if !cur}
-        <section class="panel empty-q">
-          <Icon name="board" size={20} />
-          <div><strong>The queue is empty.</strong><span>{s.projects.length ? 'Move a card into This week on a board, or turn a project on.' : 'Connect a project to give autopilot work.'}</span></div>
-          <a class="btn btn-secondary btn-sm" href={s.projects.length ? '#/projects' : '#/projects/new'}>{s.projects.length ? 'Open projects' : 'Connect a project'}</a>
+      {#if queue.error}<p class="stale" role="status"><Icon name="alert" size={14} />Showing the last read: {queue.error}</p>{/if}
+      {#each full as g (g.p.id)}
+        <section class="group panel panel-flush" aria-labelledby="qg-{g.p.id}">
+          <div class="g-head">
+            <span class="rank tabular" aria-label="Priority {g.rank}">{g.rank}</span>
+            <span class="mono" style="--c: {g.mark.color}" aria-hidden="true" use:projectIcon={g.p.id}>{g.mark.letters}</span>
+            <a id="qg-{g.p.id}" class="g-name" href="#/projects/{g.p.id}">{g.p.name}</a>
+            <span class="sp"></span>
+            <span class="counts tabular">
+              <span>Backlog <b>{count(g.p, 'Backlog')}</b></span><span>This week <b>{count(g.p, 'This week')}</b></span><span>Doing <b>{count(g.p, 'Doing')}</b></span><span class:bad={count(g.p, 'Blocked') > 0}>Blocked <b>{count(g.p, 'Blocked')}</b></span><span>Testing <b>{count(g.p, 'Testing')}</b></span>
+            </span>
+            {#key rev[g.p.id] ?? 0}<Toggle bare checked={g.p.enabled} label="Autopilot works on {g.p.name}" onchange={(on) => toggle(g.p, on)} />{/key}
+          </div>
+          {#if g.qp.problem}
+            <div class="callout warn" role="note"><Icon name="alert" size={16} /><span>{g.qp.problem}</span></div>
+          {:else if boardError(g.p)}
+            <p class="g-err"><Icon name="alert" size={14} />{boardError(g.p)}</p>
+          {:else if g.items.length}
+            <ol class="cards">
+              {#each g.items as { it, n } (it.id ?? `${g.p.id}:${it.index}`)}
+                {@const key = keyOf(g.p.id, it)}
+                {@const isNext = !!asked && key === asked}
+                {@const busy = !!cardPending.runNext[cardKey(g.p.id, it)]}
+                <li class="crow" class:running={it.running}>
+                  <span class="num tabular">{n}</span>
+                  <div class="cbody">
+                    <span class="ct" title={it.title}>{it.title}</span>
+                    {#if it.running || isNext || it.pick || it.est || it.wait}
+                      <div class="meta">
+                        {#if it.running}<span class="ptag live">Running now</span>{/if}
+                        {#if isNext}<span class="ptag next">Runs next</span>{/if}
+                        {#if multi && it.provider}<span class="ptag acct {it.provider}" use:tooltip={'The account it runs on'}>{PROVIDER_SHORT[it.provider]}</span>{/if}
+                        {#if it.pick}
+                          {@const [model, effort] = it.pick.split('/')}
+                          <span class="ptag model" use:tooltip={'Model'}>{modelName(model)}</span>
+                          {#if effort}<span class="ptag" use:tooltip={'Effort'}>{effortName(effort)}</span>{/if}
+                        {/if}
+                        {#if it.est}<span class="est tabular" use:tooltip={'What it is expected to use of that account'}>{range(it.est.lo, it.est.hi)} of the window</span>{/if}
+                      </div>
+                    {/if}
+                    {#if it.wait}<div class="wait"><Icon name="clock" size={13} />Waiting: {waitText(it.wait)}</div>{/if}
+                    {#if it.why}<div class="why">{it.why}</div>{/if}
+                  </div>
+                  <div class="cact">
+                    {#if !it.running && !isNext && key !== nextKey}
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-sm"
+                        class:btn-icon={media.phone}
+                        aria-label="Run next: {it.title}"
+                        aria-busy={busy || undefined}
+                        disabled={busy}
+                        use:tooltip={media.phone ? 'Run next' : 'Move to the top of This week and take it next'}
+                        onclick={() => runNext(g.p.id, { lane: 'This week', index: it.index, title: it.title })}
+                      >
+                        {#if busy}<Spinner size={14} />{:else}<Icon name="arrow-up" size={14} />{/if}{#if !media.phone}Run next{/if}
+                      </button>
+                    {/if}
+                    <TryButton project={g.p} cardId={it.id} title={it.title} />
+                  </div>
+                </li>
+              {/each}
+            </ol>
+            {#if g.more}<p class="g-more"><a class="link" href="#/projects/{g.p.id}">{g.more} more in This week</a></p>{/if}
+          {:else}
+            <p class="g-none">Nothing else in This week. <a class="link" href="#/projects/{g.p.id}">Open the board</a></p>
+          {/if}
         </section>
-      {/if}
-    {/each}
+      {:else}
+        {#if !cur}
+          <section class="panel">
+            <EmptyState icon="board" title="The queue is empty" description={s.projects.length ? 'Move a card into This week on a board, or turn a project on.' : 'Connect a project to give autopilot work.'}>
+              {#snippet action()}<a class="btn btn-secondary btn-sm" href={s.projects.length ? '#/projects' : '#/projects/new'}>{s.projects.length ? 'Open projects' : 'Connect a project'}</a>{/snippet}
+            </EmptyState>
+          </section>
+        {/if}
+      {/each}
+    {/if}
 
     {#if empty.length || paused.length}
       <section class="panel panel-flush rest" aria-label="Projects with nothing queued">
@@ -437,7 +494,7 @@
   }
   .crow {
     display: grid;
-    grid-template-columns: 28px minmax(0, 1fr) auto auto;
+    grid-template-columns: 28px minmax(0, 1fr) auto;
     align-items: center;
     gap: 12px;
     min-height: 48px;
@@ -449,14 +506,121 @@
     color: var(--ink-3);
     text-align: right;
   }
+  .cbody {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    padding: 7px 0;
+  }
   .ct {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .sec {
+  .crow.running .ct {
+    font-weight: 600;
+  }
+  .cact {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 6px;
+    min-width: 0;
+  }
+  .ptag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 20px;
+    padding: 0 7px;
+    border-radius: 6px;
+    background: var(--surface-3);
+    color: var(--ink-2);
+    font-size: calc(11.5px * var(--fs));
+    font-weight: 550;
+    white-space: nowrap;
+  }
+  .ptag.live {
+    background: var(--good-wash);
+    color: var(--good-ink);
+  }
+  .ptag.next {
+    background: var(--usage-wash);
+    color: var(--usage-ink);
+  }
+  .ptag.model::before,
+  .ptag.acct::before {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border-radius: 2px;
+    background: var(--usage);
+  }
+  .ptag.acct::before {
+    background: var(--limit);
+  }
+  .ptag.acct.codex::before {
+    background: var(--series-aqua);
+  }
+  .ptag.acct.antigravity::before {
+    background: var(--series-violet);
+  }
+  .est {
     font-size: calc(12px * var(--fs));
     color: var(--ink-3);
+  }
+  .wait {
+    display: flex;
+    align-items: flex-start;
+    gap: 5px;
+    font-size: calc(12px * var(--fs));
+    color: var(--warning-ink);
+  }
+  .wait :global(svg) {
+    flex: none;
+    margin-top: 2px;
+  }
+  .why {
+    font-size: calc(12px * var(--fs));
+    line-height: calc(17px * var(--fs));
+    color: var(--ink-3);
+  }
+  .g-more {
+    margin: 0;
+    padding: 4px 16px 14px 48px;
+    font-size: calc(13px * var(--fs));
+  }
+  .callout {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin: 0 14px 14px 48px;
+    padding: 10px 12px;
+    border-radius: var(--r-md);
+    font-size: calc(13px * var(--fs));
+    line-height: calc(19px * var(--fs));
+  }
+  .callout :global(svg) {
+    flex-shrink: 0;
+    margin-top: 1.5px;
+  }
+  .callout.warn {
+    background: var(--warning-wash);
+    color: var(--warning-ink);
+  }
+  .stale {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    font-size: calc(12.5px * var(--fs));
+    color: var(--warning-ink);
   }
   .g-sk {
     display: grid;
@@ -480,21 +644,6 @@
     border-color: var(--line);
     color: var(--warning-ink);
     overflow-wrap: anywhere;
-  }
-  .empty-q {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 12px 16px;
-    color: var(--ink-3);
-  }
-  .empty-q div {
-    flex: 1 1 240px;
-    display: flex;
-    flex-direction: column;
-  }
-  .empty-q strong {
-    color: var(--ink-1);
   }
   .rest {
     padding: 4px 0;
@@ -610,9 +759,16 @@
     }
     .crow {
       grid-template-columns: 22px minmax(0, 1fr) auto;
+      gap: 8px;
     }
-    .sec {
-      display: none;
+    .g-none,
+    .g-more,
+    .callout {
+      margin-left: 14px;
+      padding-left: 0;
+    }
+    .callout {
+      padding-left: 12px;
     }
   }
 </style>

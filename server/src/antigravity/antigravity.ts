@@ -38,8 +38,8 @@ export function antigravityBin(): string {
  * Auto-update is off: on Windows its background updater runs `agy --version` in a visible console, so every
  * check from Clauto's hidden server flashed a terminal window. `agy update` still updates by hand.
  */
-export function antigravityEnv(apiKey?: string | null): NodeJS.ProcessEnv {
-  const { GEMINI_API_KEY: _gemini, GOOGLE_API_KEY: _google, ...env } = process.env;
+export function antigravityEnv(apiKey?: string | null, extra?: Record<string, string>): NodeJS.ProcessEnv {
+  const { GEMINI_API_KEY: _gemini, GOOGLE_API_KEY: _google, ...env } = { ...process.env, ...extra };
   env.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
   if (apiKey) env.GEMINI_API_KEY = apiKey;
   return env;
@@ -126,6 +126,7 @@ export async function runAntigravity(opts: RunOptions & { readOnly?: boolean; de
     costUnits: 0,
     models: {},
     rate: null,
+    ctxTokens: null,
     denials: [],
     rateLimited: false,
     unavailable: false,
@@ -140,7 +141,7 @@ export async function runAntigravity(opts: RunOptions & { readOnly?: boolean; de
     bin: antigravityBin(),
     args: antigravityArgs(opts),
     cwd: opts.cwd,
-    env: antigravityEnv(opts.apiKey),
+    env: antigravityEnv(opts.apiKey, opts.env),
     signal: opts.signal,
     stdin: JSON.stringify({ event: 'user', message: { text: fullPrompt, content: fullPrompt } }) + '\n',
     onJson: (line: any) => {
@@ -198,7 +199,7 @@ export async function runAntigravity(opts: RunOptions & { readOnly?: boolean; de
   });
 
   res.killed = out.killed;
-  res.ok = completed && out.code === 0 && !res.killed && !res.error;
+  res.ok = completed && out.code === 0 && !res.killed && !res.error && !out.timedOut;
   if (opts.jsonSchema && res.ok && !res.structured) {
     res.structured = parseStructured(res.text);
     if (!res.structured) {
@@ -207,9 +208,9 @@ export async function runAntigravity(opts: RunOptions & { readOnly?: boolean; de
     }
   }
   if (!res.ok) {
-    res.error = res.killed
+    res.error = out.timedOut ?? (res.killed
       ? 'stopped'
-      : res.error || out.stderrTail || out.nonJson.join('\n') || `agy exited with code ${out.code}`;
+      : res.error || out.stderrTail || out.nonJson.join('\n') || `agy exited with code ${out.code}`);
     res.rateLimited =
       !res.killed && (RATE_LIMIT_RE.test(res.error) || /resource[ _-]?exhausted|quota.*exceeded/i.test(res.error));
     res.unavailable =

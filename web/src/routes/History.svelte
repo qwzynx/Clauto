@@ -14,10 +14,10 @@
   import EmptyState from '../ui/EmptyState.svelte';
   import ErrorState from '../ui/ErrorState.svelte';
   import { api } from '../lib/api.ts';
-  import { app } from '../lib/store.svelte.ts';
+  import { app, toast } from '../lib/store.svelte.ts';
   import { route, go } from '../lib/router.svelte.ts';
   import { media } from '../lib/media.svelte.ts';
-  import { persisted } from '../lib/prefs.svelte.ts';
+  import { PREF, persistedFrom } from '../lib/prefs.svelte.ts';
   import { ago, clockTime, dateTime, modelName, pct } from '../lib/format.ts';
   import { monogram } from '../lib/monogram.ts';
   import { projectIcon } from '../lib/projectIcon.ts';
@@ -28,31 +28,47 @@
   type Item = { key: string; ts: number; run: RunSummary; ev?: undefined } | { key: string; ts: number; ev: BoardEvent; run?: undefined };
 
   const show = $derived<Show>(route.query.view === 'runs' ? 'runs' : route.query.view === 'moves' ? 'moves' : 'all');
-  const filters = persisted<{ projectId: number | null; who: 'all' | 'user' | 'ai' }>('clauto.activity.filters', { projectId: null, who: 'all' });
+  type Filters = { projectId: number | null; who: 'all' | 'user' | 'ai' };
+  // The filters used to live under their own key outside PREF (so "clear saved view preferences" missed them).
+  const filters = persistedFrom<Filters>(PREF.historyFilters, 'clauto.activity.filters', { projectId: null, who: 'all' });
   const projects = $derived(app.state?.projects ?? []);
   const projectId = $derived(filters.value.projectId !== null && projects.some((p) => p.id === filters.value.projectId) ? filters.value.projectId : null);
   let search = $state('');
 
   const PAGE = 100;
-  let limit = $state(PAGE);
   let events = $state<BoardEvent[]>([]);
   let runs = $state<RunSummary[]>([]);
+  // A page that came back full means there may be older ones behind it.
+  let moreEvents = $state(false);
+  let moreRuns = $state(false);
   let loaded = $state(false);
   let loading = $state(false);
   let error = $state('');
   let seq = 0;
-  async function load() {
+  const eventsUrl = (before?: number) => `/history?limit=${PAGE}${projectId ? `&projectId=${projectId}` : ''}${before ? `&before=${before}` : ''}`;
+  const runsUrl = (before?: number) => `/runs?limit=${PAGE}${before ? `&before=${before}` : ''}`;
+  const byId = <T extends { id: number }>(...lists: T[][]) => {
+    const seen = new Set<number>();
+    return lists.flat().filter((x) => !seen.has(x.id) && (seen.add(x.id), true));
+  };
+
+  /** The newest page. `keep` keeps what older pages were already loaded (a new run arrived); otherwise start over. */
+  async function load(keep = false) {
     const mine = ++seq;
     loading = true;
     error = '';
     try {
-      const [ev, rs] = await Promise.all([
-        api.get<BoardEvent[]>(`/history?limit=${limit}${projectId ? `&projectId=${projectId}` : ''}`),
-        api.get<RunSummary[]>(`/runs?limit=${limit}`),
-      ]);
+      const [ev, rs] = await Promise.all([api.get<BoardEvent[]>(eventsUrl()), api.get<RunSummary[]>(runsUrl())]);
       if (mine !== seq) return;
-      events = ev;
-      runs = rs;
+      if (keep) {
+        events = byId(ev, events);
+        runs = byId(rs, runs);
+      } else {
+        events = ev;
+        runs = rs;
+        moreEvents = ev.length >= PAGE;
+        moreRuns = rs.length >= PAGE;
+      }
       loaded = true;
     } catch (e) {
       if (mine === seq) error = e instanceof Error ? e.message : 'Request failed';
@@ -60,12 +76,34 @@
       if (mine === seq) loading = false;
     }
   }
+  /** One page older than what is shown, appended. */
+  async function older() {
+    if (loading) return;
+    const mine = ++seq;
+    loading = true;
+    try {
+      const oldestEvent = events.reduce<number>((m, e) => Math.min(m, e.id), Infinity);
+      const oldestRun = runs.reduce<number>((m, r) => Math.min(m, r.id), Infinity);
+      const [ev, rs] = await Promise.all([
+        moreEvents && Number.isFinite(oldestEvent) ? api.get<BoardEvent[]>(eventsUrl(oldestEvent)) : Promise.resolve([] as BoardEvent[]),
+        moreRuns && Number.isFinite(oldestRun) ? api.get<RunSummary[]>(runsUrl(oldestRun)) : Promise.resolve([] as RunSummary[]),
+      ]);
+      if (mine !== seq) return;
+      events = byId(events, ev);
+      runs = byId(runs, rs);
+      moreEvents = moreEvents && ev.length >= PAGE;
+      moreRuns = moreRuns && rs.length >= PAGE;
+    } catch (e) {
+      if (mine === seq) toast('error', "Couldn't load older activity", e instanceof Error ? e.message : '');
+    } finally {
+      if (mine === seq) loading = false;
+    }
+  }
   $effect(() => {
     void projectId;
-    void limit;
-    untrack(load);
+    untrack(() => load());
   });
-  // A run this list hasn't seen (one just started) brings a reload; finished runs update in place from app.finished.
+  // A run this list hasn't seen (one just started) brings a reload of the newest page; finished runs update in place from app.finished.
   const asked = new Set<number>();
   $effect(() => {
     const ids = [...Object.keys(app.logs), ...Object.keys(app.finished)].map(Number);
@@ -75,7 +113,7 @@
       const fresh = ids.filter((id) => !known.has(id) && !asked.has(id));
       if (!fresh.length) return;
       fresh.forEach((id) => asked.add(id));
-      void load();
+      void load(true);
     });
   });
 
@@ -103,7 +141,7 @@
   });
 
   const dayLabel = (t: number) => {
-    const d = new Date(t), now = new Date(app.now);
+    const d = new Date(t), now = new Date(app.minute);
     const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
     const diff = Math.round((day(now) - day(d)) / 864e5);
     return diff === 0 ? 'Today' : diff === 1 ? 'Yesterday' : d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
@@ -128,7 +166,7 @@
   const split = $derived(media.lg);
   let picked = $state<string | null>(null);
   const sel = $derived(split ? (items.find((i) => i.key === picked) ?? items[0] ?? null) : null);
-  const hasMore = $derived(runs.length >= limit || events.length >= limit);
+  const hasMore = $derived(moreEvents || moreRuns);
 
   function setShow(v: Show) {
     go(v === 'all' ? '/history' : `/history?view=${v}`);
@@ -145,7 +183,7 @@
 
 <header class="ahead">
   <div class="at">
-    <h1 tabindex="-1">Activity</h1>
+    <h1 id="page-title" tabindex="-1">Activity</h1>
     <p>Every run and every card move, newest first.</p>
   </div>
   <label class="search">
@@ -165,7 +203,7 @@
 <div class="cols" class:split>
   <section class="feed panel panel-flush" aria-label="Timeline">
     {#if error && !loaded}
-      <ErrorState title="Couldn't load activity" description={error} onretry={load} retrying={loading} />
+      <ErrorState title="Couldn't load activity" description={error} onretry={() => load()} retrying={loading} />
     {:else if !loaded}
       <div class="sk">{#each Array(8) as _, k (k)}<Skeleton h={52} r={10} />{/each}</div>
     {:else if !items.length}
@@ -212,7 +250,7 @@
         </ol>
       {/each}
       {#if hasMore}
-        <div class="more"><button type="button" class="btn btn-secondary btn-sm" disabled={loading} aria-busy={loading || undefined} onclick={() => (limit = Math.min(2000, limit + PAGE))}>{#if loading}<Spinner size={14} />{/if}Load older</button></div>
+        <div class="more"><button type="button" class="btn btn-secondary btn-sm" disabled={loading} aria-busy={loading || undefined} onclick={older}>{#if loading}<Spinner size={14} />{/if}Load older</button></div>
       {/if}
     {/if}
   </section>
@@ -234,7 +272,7 @@
                 {#if e.usagePct !== null}<div><dt>Used</dt><dd class="tabular">{pct(e.usagePct, 2)} of the window</dd></div>{/if}
                 {#if e.split?.length}<div><dt>Models</dt><dd>{e.split.map((x) => `${modelName(x.model)} ${pct(x.pct, 0)}`).join(', ')}</dd></div>
                 {:else if e.model}<div><dt>Model</dt><dd>{modelName(e.model)}{e.effort ? ` · ${e.effort}` : ''}</dd></div>{/if}
-                <div><dt>When</dt><dd>{ago(e.ts, app.now)}</dd></div>
+                <div><dt>When</dt><dd>{ago(e.ts, app.minute)}</dd></div>
               </dl>
               {#if e.note}<p class="mv-n">{e.note}</p>{/if}
               {#if e.projectId}<a class="btn btn-secondary btn-sm" href="#/projects/{e.projectId}">Open the board</a>{/if}
@@ -338,6 +376,11 @@
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+  /* Off-screen rows are not laid out or painted until they scroll near; 61px is a typical row, so the scrollbar stays steady. */
+  .items li {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 61px;
   }
   .it {
     display: grid;

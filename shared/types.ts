@@ -107,7 +107,32 @@ export interface ProjectConfig {
   allowPush: boolean;
   autoDone: boolean;
   enabled: boolean;
+  /**
+   * Whether a card may continue the chat of the card autopilot finished right before it in this project, on that
+   * card's branch: 'auto' asks a cheap model whether the two are related, 'always' continues without asking,
+   * 'never' gives every card a chat and a branch of its own. A card's #same-chat or #new-chat tag has the last word.
+   */
+  chat: ChatMode;
+  /** The most cards one chat may hold before the next card starts a new one, 2 to 20. */
+  chatMaxCards: number;
+  /** Whether a finished card's own chat checks its work: as Settings says, or always, or never for this project. */
+  selfCheck: 'inherit' | 'on' | 'off';
+  /** Minutes the test command may run before it is stopped, 1 to 240. */
+  testTimeoutMin: number;
+  /** How often the tests may run on one card (the first run and the repairs after it), 1 to 6. */
+  testAttempts: number;
+  /** Keep autopilot's own ideas in this project's Icebox. */
+  ideas: boolean;
+  /** Extra environment for everything Clauto runs in the project: the AI, the test command and the run commands. */
+  env: Record<string, string>;
+  /** The most cards autopilot starts in this project per day; 0 means no limit. */
+  dailyCardLimit: number;
+  /** An image in the project folder to use as its icon (a path relative to that folder); empty finds one. */
+  iconFile: string;
 }
+
+export type ChatMode = 'auto' | 'always' | 'never';
+export const CHAT_MODES: ChatMode[] = ['auto', 'always', 'never'];
 
 export interface Project extends ProjectConfig {
   id: number;
@@ -210,6 +235,24 @@ export interface Settings extends Limits {
   selfCheck: boolean;
   /** Show the window's rate left as a small always-on-top widget on this computer's desktop (see server/src/widget.ts). */
   desktopWidget: boolean;
+  /**
+   * Where Clauto opens on this computer: 'own' is a window of its own (the desktop runtime the widget uses, once
+   * that is installed), 'browser' an app window of Chrome, Edge, Brave or Chromium. Either way there is only one.
+   */
+  appWindow: 'own' | 'browser';
+}
+
+/** GET /api/window: how Clauto's window opens on this computer (see server/src/appWindow.ts). */
+export interface WindowInfo {
+  /** 'app': Clauto's desktop app owns the window. 'service': the server runs on its own and opens one on request. */
+  kind: 'app' | 'service';
+  /** The desktop runtime (Electron) is installed, so the window can be Clauto's own. */
+  runtime: boolean;
+  /** The runtime is being installed right now. */
+  installing: boolean;
+  /** A Clauto window on this computer is connected. */
+  open: boolean;
+  mode: Settings['appWindow'];
 }
 
 export interface WindowState {
@@ -287,6 +330,54 @@ export interface RunSummary {
   actualWindow: number | null;
   actualWeek: number | null;
   error: string | null;
+  /** The CLI's chat this run was part of; runs that share it continued one another. */
+  sessionId: string | null;
+}
+
+/** GET /api/runs/:id for a card's run: the card, and every run of the chat it belongs to, oldest first. */
+export interface RunTask {
+  id: number;
+  cardId: string;
+  title: string;
+  state: string;
+  round: number;
+  branch: string | null;
+  /** The card whose chat this one continued, when it did. */
+  chatOf: { taskId: number; title: string } | null;
+  chat: { runId: number; taskId: number | null; title: string; startedAt: number; status: RunStatus }[];
+}
+
+/** One card of a project's This week as autopilot sees it now (GET /api/queue). */
+export interface QueueItem {
+  /** Its place in This week, 0 at the top. */
+  index: number;
+  id: string | null;
+  title: string;
+  /** Autopilot is working on it. */
+  running: boolean;
+  /** What it would run on, e.g. "sonnet/medium", on which account and why; null for cards past the first few. */
+  provider: Provider | null;
+  pick: string | null;
+  why: string | null;
+  /** What it is expected to use of that account's window, in %. */
+  est: { lo: number; hi: number } | null;
+  /** Why it can't start right now and when that lifts (null: when you change something). */
+  wait: { reason: string; until: number | null } | null;
+}
+
+export interface QueueProject {
+  projectId: number;
+  /** Why autopilot passes the whole project over right now (no board, a repo problem, paused, its daily limit). */
+  problem: string | null;
+  items: QueueItem[];
+  /** Every card in This week, including those past `items`. */
+  total: number;
+}
+
+export interface QueueView {
+  projects: QueueProject[];
+  /** The card you asked to run next, until autopilot takes it. */
+  next: { projectId: number; cardId: string } | null;
 }
 
 export interface BoardEvent {
@@ -334,6 +425,8 @@ export interface AutopilotStatus {
     why?: string;
     /** The account it runs on. */
     provider?: Provider;
+    /** The card whose chat (and branch) this one continues. */
+    chatOf?: string;
   } | null;
   effort: AutopilotEffort;
   provider: AutopilotProvider;

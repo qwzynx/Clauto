@@ -4,7 +4,7 @@
 </script>
 
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { PROVIDER_SHORT, type AppState, type EstimateResponse, type ManualOverride, type PresetId, type Provider, type RunSummary } from '../../../../shared/types.ts';
   import { limitsFor } from '../../../../shared/limits.ts';
   import Panel from '../../ui/Panel.svelte';
@@ -23,6 +23,7 @@
   import { composerState } from './state.svelte.ts';
   import { api } from '../../lib/api.ts';
   import { app, toast, ui } from '../../lib/store.svelte.ts';
+  import { loadNames, modelsFor } from '../../lib/models.svelte.ts';
   import { persisted, PREF } from '../../lib/prefs.svelte.ts';
   import { media } from '../../lib/media.svelte.ts';
   import { motion } from '../../lib/motion.svelte.ts';
@@ -41,11 +42,38 @@
   }: { s: AppState; class?: string; style?: string; onminimize?: () => void; onclose?: () => void } = $props();
 
   // Existing storage keys: clauto-draft, clauto-dial, clauto-project (+ clauto.ui.manual).
-  const draft = persisted<string>(PREF.draft, '');
+  const draftStore = persisted<string>(PREF.draft, '');
+  // The text is kept here while typing and written to storage a moment after the last key (and on blur, send or close),
+  // not on every keystroke.
+  let draftText = $state(untrack(() => draftStore.value));
+  let draftTimer: ReturnType<typeof setTimeout> | undefined;
+  function flushDraft() {
+    clearTimeout(draftTimer);
+    draftTimer = undefined;
+    if (draftStore.value !== draftText) draftStore.value = draftText;
+  }
+  const draft = {
+    get value() {
+      return draftText;
+    },
+    set value(v: string) {
+      draftText = v;
+      clearTimeout(draftTimer);
+      draftTimer = setTimeout(flushDraft, 300);
+    },
+  };
+  // "Clear saved drafts" elsewhere empties the stored value: follow it.
+  $effect(() => {
+    const stored = draftStore.value;
+    untrack(() => {
+      if (stored === '' && draftText !== '' && draftTimer === undefined) draftText = '';
+    });
+  });
+  onDestroy(flushDraft);
   const dial = persisted<number>(PREF.dial, 0.5);
   const project = persisted<number | null>(PREF.project, null);
-  const manualOpen = persisted<boolean>('clauto.ui.manual', false);
-  const provider = persisted<Provider>('clauto.provider', untrack(() => s.settings.defaultProvider));
+  const manualOpen = persisted<boolean>(PREF.manual, false);
+  const provider = persisted<Provider>(PREF.provider, untrack(() => s.settings.defaultProvider));
   // A provider taken away since is no longer offered: prompts go to the default instead.
   $effect(() => {
     if (!s.settings.providers.includes(provider.value)) provider.value = s.settings.defaultProvider;
@@ -57,7 +85,6 @@
   let outputVisible = $state(composerState.run !== null);
   let startedAt = $state<number | null>(composerState.run?.startedAt ?? null);
   let sending = $state(false);
-  let models = $state<string[]>([]);
   let sheet = $state(false);
   let focused = $state(false);
   let ta = $state<HTMLTextAreaElement>();
@@ -67,8 +94,9 @@
     if (project.value !== null && !s.projects.some((p) => p.id === project.value)) project.value = null;
   });
   $effect(() => {
-    const selected = provider.value;
-    api.get<string[]>(`/models?provider=${selected}`).then((m) => { if (provider.value === selected) models = m; }).catch(() => {});
+    // Shared with the other screens and cached: the answer lands in modelsFor().
+    void loadNames(provider.value);
+    void s.settings.providers.join(',');
   });
   $effect(() => {
     const id = ui.followUp;
@@ -81,16 +109,13 @@
     }).catch(() => {});
   });
 
-  // Live estimate, throttled rather than debounced so the dial's caption keeps up while dragging.
-  // Only the newest request may land.
+  // Live estimate, asked a moment after the last change. Only the newest request may land.
   let timer: ReturnType<typeof setTimeout>;
-  let lastSent = 0;
   let seq = 0;
   $effect(() => {
     const body = { prompt: draft.value, dial: dial.value, projectId: project.value, provider: provider.value, manual: { ...manual } };
     clearTimeout(timer);
     timer = setTimeout(async () => {
-      lastSent = Date.now();
       const mine = ++seq;
       try {
         const res = await api.post<EstimateResponse>('/estimate', body);
@@ -98,7 +123,7 @@
       } catch {
         // offline or PIN needed; shown elsewhere
       }
-    }, Math.max(0, lastSent + 150 - Date.now()));
+    }, 300);
     return () => clearTimeout(timer);
   });
 
@@ -107,7 +132,7 @@
   const done = $derived(runId !== null ? (app.finished[runId] ?? null) : null);
   const running = $derived(runId !== null && !done);
   const isManual = $derived(!!(manual.model || manual.effort));
-  const modelOptions = $derived([...new Set([...(provider.value === 'codex' ? s.settings.codexLadder : provider.value === 'antigravity' ? s.settings.antigravityLadder : s.settings.ladder).map((r) => r.model), ...models])]);
+  const modelOptions = $derived([...new Set([...(provider.value === 'codex' ? s.settings.codexLadder : provider.value === 'antigravity' ? s.settings.antigravityLadder : s.settings.ladder).map((r) => r.model), ...modelsFor(provider.value)])]);
   const choice = $derived(est?.choice ?? null);
   const preset = $derived<PresetId>(choice?.preset ?? (dial.value < 0.34 ? 'low' : dial.value < 0.67 ? 'balanced' : 'max'));
   const AT: Record<PresetId, number> = { low: 0.15, balanced: 0.5, max: 0.9 };
@@ -176,6 +201,7 @@
       outputVisible = true;
       ui.followUp = null;
       draft.value = '';
+      flushDraft();
       await tick();
       autosize();
       if (refocus) ta?.focus();
@@ -273,7 +299,10 @@
           placeholder={`What would you like ${PROVIDER_SHORT[provider.value]} to work on?`}
           rows="2"
           onfocus={onFocus}
-          onblur={() => (focused = false)}
+          onblur={() => {
+            focused = false;
+            flushDraft();
+          }}
           onkeydown={onKey}
           oninput={autosize}
         ></textarea>

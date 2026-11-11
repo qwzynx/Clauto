@@ -67,7 +67,7 @@
       mainBtn?.focus();
     }
   }
-  async function act(action: 'start' | 'pause' | 'stop') {
+  async function act(action: 'start' | 'pause' | 'pause-after' | 'stop') {
     const wasStop = action === 'stop';
     const ok = await autopilot(action);
     if (wasStop || ok) await disarm(wasStop);
@@ -120,6 +120,7 @@
         <div class="task well">
           <div class="t-label task-eyebrow">{currentProject?.name ?? 'Task'} · {current.step}</div>
           <div class="task-title clamp-2" title={current.title}>{current.title}</div>
+          {#if current.chatOf}<div class="task-chat clamp-2">same chat as "{current.chatOf}"</div>{/if}
         </div>
       {/if}
 
@@ -129,14 +130,15 @@
             <Icon name="play" size={15} fill /> {ap.mode === 'paused' ? 'Resume' : 'Start autopilot'}
           </button>
         {:else}
-          <button bind:this={mainBtn} class="btn" type="button" onclick={() => act('pause')} disabled={offline || busy} aria-busy={pending.autopilot === 'pause'}>
-            <Icon name="pause" size={15} /> Pause
+          {@const after = !!ap.working}
+          <button bind:this={mainBtn} class="btn" type="button" onclick={() => act(after ? 'pause-after' : 'pause')} disabled={offline || busy} aria-busy={pending.autopilot === 'pause' || pending.autopilot === 'pause-after'}>
+            <Icon name="pause" size={15} /> {after ? 'Pause after this card' : 'Pause'}
           </button>
         {/if}
         {#if canStop}
           {#if confirmStop}
             <div class="confirm" role="group" aria-label="Confirm stop">
-              <button class="btn btn-danger-solid" type="button" onclick={() => act('stop')} disabled={offline || busy} aria-busy={pending.autopilot === 'stop'}>Stop now: card goes to Blocked</button>
+              <button class="btn btn-danger-solid" type="button" onclick={() => act('stop')} disabled={offline || busy} aria-busy={pending.autopilot === 'stop'}>Stop now: the card goes to Blocked</button>
               <button bind:this={cancelBtn} class="btn btn-ghost" type="button" onclick={() => disarm()}>Cancel</button>
             </div>
           {:else}
@@ -183,7 +185,7 @@
     </section>
   {/if}
 
-  <a class="open-dash link" href="#/" onclick={onclose}>Open dashboard <Icon name="chevron" size={14} /></a>
+  <a class="open-dash link" href="#/" onclick={onclose}>Open Cockpit <Icon name="chevron" size={14} /></a>
 </div>
 
 <style>
@@ -229,6 +231,11 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .task-chat {
+    margin-top: 2px;
+    font-size: calc(12px * var(--fs, 1));
+    color: var(--ink-3);
   }
   .task-title {
     margin-top: 2px;

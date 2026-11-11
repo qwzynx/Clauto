@@ -12,6 +12,9 @@ import {
   setCardId,
   findCard,
   appendNote,
+  appendBody,
+  editCardText,
+  titleProblem,
   detectIndent,
   insertCardBottom,
   insertCardTop,
@@ -39,6 +42,9 @@ import {
   type Lane,
 } from './parser.ts';
 import { LANES, type BoardView, type CardView } from '../../../shared/types.ts';
+
+/** The longest a card title may be. */
+export const MAX_CARD_TITLE = 500;
 
 export function hash(text: string) {
   return createHash('sha1').update(text).digest('hex');
@@ -121,6 +127,37 @@ function locate(b: Board, ref: CardRef): Placed {
   const hit = shownLanes(b).find((l) => laneKey(l.name) === laneKey(ref.lane))?.cards[ref.index];
   if (!hit || cardView(hit.card).title !== ref.title) throw new BoardChangedError();
   return hit;
+}
+
+/** Move the card `ref` points at inside `b` (see BoardStore.moveCardTo). */
+function moveWithin(b: Board, ref: CardRef, toLane: string, index?: number): { from: string; to: string } {
+  const hit = locate(b, ref);
+  const lanes = shownLanes(b);
+  const from = lanes.find((l) => laneKey(l.name) === laneKey(ref.lane))!;
+  const target = laneFor(b, lanes, toLane);
+  const others = target.cards.filter((c) => c.card !== hit.card);
+  if (from !== target) {
+    if (b.plain) {
+      // An id, so the section it leaves is remembered and a move back returns it there.
+      if (!cardId(hit.card)) setCardId(hit.card, newCardId());
+      movePlain(b, hit.lane, hit.card, target.name);
+    } else {
+      const lane = findLane(b, target.name)!;
+      removeCard(hit.lane, hit.card);
+      setChecked(hit.card, isCompleteLane(lane));
+      insertCardTop(lane, hit.card);
+    }
+  }
+  if (index === undefined) return { from: from.name, to: target.name };
+  // Then into its place among the lane's cards (on a plain list, that may be another section of it).
+  const at = Math.max(0, Math.min(Math.floor(index), others.length));
+  const anchor = others[at] ?? others.at(-1);
+  if (anchor) {
+    const now = b.lanes.find((l) => l.items.includes(hit.card))!;
+    removeCard(now, hit.card);
+    anchor.lane.items.splice(anchor.lane.items.indexOf(anchor.card) + (others[at] ? 0 : 1), 0, hit.card);
+  }
+  return { from: from.name, to: target.name };
 }
 
 /**
@@ -333,37 +370,36 @@ export class BoardStore {
    * index it goes where autopilot's moves put a card: the top of the lane, or on a plain list back to its section.
    */
   moveCardTo(file: string, ref: CardRef, toLane: string, index?: number): { from: string; to: string } {
+    return this.mutate(file, (b) => moveWithin(b, ref, toLane, index), false);
+  }
+
+  /** Change the title and body of the card `ref` points at. `body` is what CardView.body shows; its checkbox, id and history stay. */
+  editCard(file: string, ref: CardRef, next: { title: string; body: string }): CardView {
+    const title = next.title.replace(/\s+/g, ' ').trim();
+    const bad = titleProblem(title) ?? (title.length > MAX_CARD_TITLE ? `A card title can be ${MAX_CARD_TITLE} characters at most` : null);
+    if (bad) throw new Error(bad);
     return this.mutate(
       file,
       (b) => {
         const hit = locate(b, ref);
-        const lanes = shownLanes(b);
-        const from = lanes.find((l) => laneKey(l.name) === laneKey(ref.lane))!;
-        const target = laneFor(b, lanes, toLane);
-        const others = target.cards.filter((c) => c.card !== hit.card);
-        if (from !== target) {
-          if (b.plain) {
-            // An id, so the section it leaves is remembered and a move back returns it there.
-            if (!cardId(hit.card)) setCardId(hit.card, newCardId());
-            movePlain(b, hit.lane, hit.card, target.name);
-          }
-          else {
-            const lane = findLane(b, target.name)!;
-            removeCard(hit.lane, hit.card);
-            setChecked(hit.card, isCompleteLane(lane));
-            insertCardTop(lane, hit.card);
-          }
-        }
-        if (index === undefined) return { from: from.name, to: target.name };
-        // Then into its place among the lane's cards (on a plain list, that may be another section of it).
-        const at = Math.max(0, Math.min(Math.floor(index), others.length));
-        const anchor = others[at] ?? others.at(-1);
-        if (anchor) {
-          const now = b.lanes.find((l) => l.items.includes(hit.card))!;
-          removeCard(now, hit.card);
-          anchor.lane.items.splice(anchor.lane.items.indexOf(anchor.card) + (others[at] ? 0 : 1), 0, hit.card);
-        }
-        return { from: from.name, to: target.name };
+        editCardText(b, hit.card, title, next.body);
+        return viewIn(b, hit.card);
+      },
+      false,
+    );
+  }
+
+  /**
+   * Answer a card that asked for input: the answer goes after the card's history (the AI reads what follows a
+   * "Needs input" note as the reply) and the card to the top of This week.
+   */
+  answerCard(file: string, ref: CardRef, answer: string): { from: string; to: string } {
+    if (!answer.trim()) throw new Error('An answer cannot be empty');
+    return this.mutate(
+      file,
+      (b) => {
+        appendBody(b, locate(b, ref).card, answer);
+        return moveWithin(b, ref, QUEUE, 0);
       },
       false,
     );

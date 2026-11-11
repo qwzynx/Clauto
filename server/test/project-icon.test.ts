@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { deflateSync } from 'node:zlib';
 import { join } from 'node:path';
-import { findProjectIcon, madeIcon, ProjectIcons } from '../src/projectIcon.ts';
+import { chosenIcon, findProjectIcon, madeIcon, ProjectIcons } from '../src/projectIcon.ts';
 
 /** A PNG header that says w×h: enough for the size check, which reads only the first 24 bytes. */
 function png(w: number, h: number): Buffer {
@@ -121,4 +121,22 @@ test('an app one folder down, a logo named after its owner, and no Next.js defau
   // The default favicon is recognised by its exact bytes; any other file of that size still counts.
   const other = project({ 'src/app/favicon.ico': Buffer.alloc(25931, 1) });
   assert.equal(findProjectIcon(other)?.file, join(other, 'src/app/favicon.ico'));
+});
+
+test("the icon chosen in a project's settings is used, unless it leads out of the folder or isn't an image", () => {
+  const root = project({ 'public/favicon.svg': svg(32, 32), 'art/mark.png': png(256, 256), 'notes.txt': 'x' });
+  const outside = project({ 'secret.png': png(64, 64) });
+  assert.equal(chosenIcon(root, 'art/mark.png')?.file, join(root, 'art/mark.png'));
+  assert.equal(chosenIcon(root, ''), null);
+  assert.equal(chosenIcon(root, 'art/missing.png'), null);
+  assert.equal(chosenIcon(root, 'notes.txt'), null);
+  assert.equal(chosenIcon(root, `../${outside.split('/').pop()}/secret.png`), null);
+  // A link inside the folder that points outside it is followed before it is judged.
+  symlinkSync(join(outside, 'secret.png'), join(root, 'art/link.png'));
+  assert.equal(chosenIcon(root, 'art/link.png'), null);
+
+  const icons = new ProjectIcons();
+  assert.equal(icons.get({ name: 'App', dir: root, iconFile: 'art/mark.png' }).body.equals(png(256, 256)), true);
+  // One that can't be used falls back to the icon found in the folder.
+  assert.equal(icons.get({ name: 'App', dir: root, iconFile: 'notes.txt' }).type, 'image/svg+xml');
 });

@@ -12,8 +12,8 @@ export const codexBin = () => process.env.CLAUTO_CODEX_BIN ?? 'codex';
  * Inherited keys and tokens must not change who pays: without `apiKey` Codex runs on its saved ChatGPT login,
  * with it on that API key alone (CODEX_API_KEY, which `codex exec` reads).
  */
-export function codexEnv(apiKey?: string | null): NodeJS.ProcessEnv {
-  const { OPENAI_API_KEY: _openai, CODEX_API_KEY: _codex, CODEX_ACCESS_TOKEN: _token, ...env } = process.env;
+export function codexEnv(apiKey?: string | null, extra?: Record<string, string>): NodeJS.ProcessEnv {
+  const { OPENAI_API_KEY: _openai, CODEX_API_KEY: _codex, CODEX_ACCESS_TOKEN: _token, ...env } = { ...process.env, ...extra };
   if (apiKey) env.CODEX_API_KEY = apiKey;
   return env;
 }
@@ -56,7 +56,7 @@ export function codexArgs(opts: RunOptions & { readOnly?: boolean; deniedPaths?:
 }
 
 export async function runCodex(opts: RunOptions & { readOnly?: boolean; deniedPaths?: string[] }): Promise<RunResult> {
-  const res: RunResult = { ok: false, text: '', structured: null, sessionId: opts.resumeId ?? null, tokens: emptyTokens(), costUnits: 0, models: {}, rate: null, denials: [], rateLimited: false, unavailable: false, error: null, killed: false };
+  const res: RunResult = { ok: false, text: '', structured: null, sessionId: opts.resumeId ?? null, tokens: emptyTokens(), costUnits: 0, models: {}, rate: null, ctxTokens: null, denials: [], rateLimited: false, unavailable: false, error: null, killed: false };
   const emit = opts.onEvent ?? (() => {});
   let completed = false;
   const temp = opts.jsonSchema ? mkdtempSync(join(tmpdir(), 'clauto-codex-')) : null;
@@ -64,7 +64,7 @@ export async function runCodex(opts: RunOptions & { readOnly?: boolean; deniedPa
     const schemaFile = temp ? join(temp, 'schema.json') : undefined;
     if (schemaFile) writeFileSync(schemaFile, JSON.stringify(strictSchema(opts.jsonSchema)));
     const out = await spawnJsonLines({
-      bin: codexBin(), args: codexArgs(opts, schemaFile), cwd: opts.cwd, env: codexEnv(opts.apiKey), signal: opts.signal,
+      bin: codexBin(), args: codexArgs(opts, schemaFile), cwd: opts.cwd, env: codexEnv(opts.apiKey, opts.env), signal: opts.signal,
       stdin: opts.prompt + (opts.append ? `\n\nClauto instructions:\n${opts.append}` : ''),
       onJson: (d: any) => {
         if (d.type === 'thread.started' && typeof d.thread_id === 'string') {
@@ -91,9 +91,9 @@ export async function runCodex(opts: RunOptions & { readOnly?: boolean; deniedPa
       },
     });
     res.killed = out.killed;
-    res.ok = completed && out.code === 0 && !res.killed && !res.error;
+    res.ok = completed && out.code === 0 && !res.killed && !res.error && !out.timedOut;
     if (!res.ok) {
-      res.error = res.killed ? 'stopped' : res.error || out.stderrTail || out.nonJson.join('\n') || `codex exited with code ${out.code}`;
+      res.error = out.timedOut ?? (res.killed ? 'stopped' : res.error || out.stderrTail || out.nonJson.join('\n') || `codex exited with code ${out.code}`);
       res.rateLimited = !res.killed && RATE_LIMIT_RE.test(res.error);
       // A sandbox that cannot start is a provider/environment failure, not a
       // failed card. Let autopilot park and retry without spending card retries.

@@ -90,7 +90,6 @@ export function linkedNotes(boardFile: string, cardText: string): LinkedNote[] {
   if (!targets.length) return [];
   const root = vaultRoot(boardFile);
   const board = canonical(boardFile);
-  let index: string[] | null = null;
   const notes: LinkedNote[] = [];
   const read = new Set<string>([board]);
   let total = 0;
@@ -99,13 +98,16 @@ export function linkedNotes(boardFile: string, cardText: string): LinkedNote[] {
     if (notes.length >= MAX_NOTES || total >= MAX_TOTAL_CHARS) break;
     const name = /\.md$/i.test(target) ? target : `${target}.md`;
     let file = direct(root, dirname(board), name);
-    if (!file && !name.includes('/')) file = byName(root, dirname(board), name, (index ??= scan(root)));
-    if (!file && name.includes('/')) file = bySuffix(root, name, (index ??= scan(root)));
+    if (!file) {
+      const find = (maxAge: number) => (name.includes('/') ? bySuffix(root, name, vaultIndex(root, maxAge)) : byName(root, dirname(board), name, vaultIndex(root, maxAge)));
+      // A note added a moment ago isn't in an index kept for a while: a miss looks again, if the index is not just fresh.
+      file = find(INDEX_TTL_MS) ?? find(INDEX_RETRY_MS);
+    }
     if (!file || read.has(file)) continue;
     read.add(file);
     let text: string;
     try {
-      text = readFileSync(file, 'utf8');
+      text = noteText(file);
     } catch {
       continue;
     }
@@ -127,6 +129,36 @@ export function notesSection(notes: LinkedNote[]): string {
     'Notes linked from this card, copied here by Clauto from the Obsidian vault. They are context for the task. The vault itself is not available to you, so do not look for these notes or any other vault files on disk.',
     ...parts,
   ].join('\n\n');
+}
+
+// --- reading, remembered ---
+// A card's notes are looked up for every plan (each provider, every pass, the queue), so the vault's file
+// names are kept for a few seconds and a note's text until its file changes.
+
+const INDEX_TTL_MS = 10_000;
+const INDEX_RETRY_MS = 2_000;
+const MAX_CACHED_NOTES = 200;
+const indexes = new Map<string, { at: number; files: string[] }>();
+const texts = new Map<string, { mtimeMs: number; size: number; text: string }>();
+
+/** The vault's note names, scanned again when the last scan is older than `maxAge` ms. */
+function vaultIndex(root: string, maxAge: number): string[] {
+  const kept = indexes.get(root);
+  if (kept && Date.now() - kept.at < maxAge) return kept.files;
+  const files = scan(root);
+  indexes.set(root, { at: Date.now(), files });
+  return files;
+}
+
+/** A note's text, read again whenever its file's size or modified time differs from the last read. */
+function noteText(file: string): string {
+  const st = statSync(file);
+  const kept = texts.get(file);
+  if (kept && kept.mtimeMs === st.mtimeMs && kept.size === st.size) return kept.text;
+  const text = readFileSync(file, 'utf8');
+  if (texts.size >= MAX_CACHED_NOTES) texts.clear();
+  texts.set(file, { mtimeMs: st.mtimeMs, size: st.size, text });
+  return text;
 }
 
 // --- resolution ---

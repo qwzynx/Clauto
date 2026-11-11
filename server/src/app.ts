@@ -31,7 +31,10 @@ import { Shipper } from './autopilot/ship.ts';
 import { projectReport } from './autopilot/report.ts';
 import { Previewer } from './autopilot/preview.ts';
 import { DesktopWidget, electronLauncher, type WidgetLauncher } from './widget.ts';
-import { openAppWindow } from './platform.ts';
+import { registerWindowRoutes } from './routes/window.ts';
+import { registerControlRoutes } from './routes/controls.ts';
+import { registerChatRoutes } from './routes/chat.ts';
+import type { AppWindows, RouteDeps } from './routes/deps.ts';
 import { ACTIVE_STATES, allowedToolsFor, DEFAULT_CLAUDE_TOOLS } from './autopilot/task.ts';
 import { branchNameProblem, branchNames, isRepo } from './autopilot/git.ts';
 import { MODELS, MODEL_OPTIONS } from './claude/claude.ts';
@@ -41,7 +44,7 @@ import { WindowKicker } from './usage/kickoff.ts';
 import { computeStats } from './stats.ts';
 import { apiKeyHint, billsApi, setApiKey } from './billing.ts';
 import { repoRoot, setStartOnBoot, serviceInstalled, serviceInfo } from './service.ts';
-import { inShell, shellService, shellWidget, showShellWindow } from './shell.ts';
+import { inShell, shellService, shellWidget } from './shell.ts';
 import { checkForUpdates, UpdateConflict, Updates, type UpdateDriver } from './updates.ts';
 import { update } from './launcher.ts';
 import { Tailscale } from './tailscale.ts';
@@ -66,7 +69,7 @@ import type {
   Rung,
   Settings,
 } from '../../shared/types.ts';
-import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, CODEX_EFFORTS, EFFORTS, PROVIDERS, PROVIDER_SHORT } from '../../shared/types.ts';
+import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, CHAT_MODES, CODEX_EFFORTS, EFFORTS, PROVIDERS, PROVIDER_SHORT } from '../../shared/types.ts';
 import { planDays } from '../../shared/limits.ts';
 
 const ROOT = repoRoot();
@@ -182,12 +185,30 @@ export function createApp(
     pushTimer = setTimeout(() => {
       pushTimer = null;
       const version = pushVersion;
-      void appState().then((data) => {
-        if (!closed && version === pushVersion) hub.send({ type: 'state', data });
+      void appState().then((full) => {
+        if (closed || version !== pushVersion) return;
+        const data = changedState(full);
+        if (Object.keys(data).length) hub.send({ type: 'state', data });
       }).catch((e) => {
         if (!closed) console.error('[state]', e);
       });
     }, 250);
+  }
+  /**
+   * What the pages were last sent, part by part. A push follows every step autopilot takes, and most of the state
+   * (settings, projects, the charts) is the same as a moment ago: only the parts that changed go out, and a page
+   * keeps the rest as it has it. A page that connects gets all of it first (see /api/events).
+   */
+  const sentState = new Map<string, string>();
+  function changedState(full: AppState): Partial<AppState> {
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(full)) {
+      const json = JSON.stringify(value);
+      if (sentState.get(key) === json) continue;
+      sentState.set(key, json);
+      out[key] = value;
+    }
+    return out as Partial<AppState>;
   }
   autopilot.onChange = () => pushState();
   hub.subscribe((e) => {
@@ -196,6 +217,7 @@ export function createApp(
 
   /** The pages and widgets connected right now: while there are any, or a phone shows the live status, usage is read every minute. */
   let viewers = 0;
+  const windows: AppWindows = { count: 0, bootAt: Date.now() };
   /**
    * When each provider's usage was last read, and whether that worked. A read is due a minute after the last
    * while someone is looking, else after 5; a read that failed (logged out, offline, turned away for asking
@@ -484,6 +506,9 @@ export function createApp(
       let loaded = false;
       const off = hub.subscribe((e) => loaded ? send(e) : queued.push(e));
       viewers++;
+      // Clauto's own window on this computer says so, so opening Clauto again finds it instead of adding another.
+      const appWindow = c.req.query('win') === 'app' && isLoopback(clientAddr(c));
+      if (appWindow) windows.count++;
       const ping = setInterval(() => void stream.writeSSE({ event: 'ping', data: '' }), 25_000);
       const aborted = new Promise<void>((res) => stream.onAbort(() => res()));
       try {
@@ -494,6 +519,7 @@ export function createApp(
       } finally {
         clearInterval(ping);
         viewers--;
+        if (appWindow) windows.count--;
         off();
       }
     }),
@@ -742,9 +768,19 @@ export function createApp(
     const limit = clamp(Number(c.req.query('limit') ?? 50), 1, 500);
     const kind = c.req.query('kind');
     const provider = c.req.query('provider');
+    // One project's runs, runs older than one already shown (`before` is its id), and `slim` for the charts,
+    // which need the numbers of many runs and none of their text.
+    const projectId = Number(c.req.query('projectId'));
+    const before = Number(c.req.query('before'));
+    const slim = c.req.query('slim') === '1';
+    const where = [kind ? 'kind = ?' : "kind != 'probe'"];
+    const args: (string | number)[] = kind ? [kind] : [];
+    if (provider) (where.push('provider = ?'), args.push(provider));
+    if (Number.isInteger(projectId) && projectId > 0) (where.push('project_id = ?'), args.push(projectId));
+    if (Number.isInteger(before) && before > 0) (where.push('id < ?'), args.push(before));
     // Not SELECT *: a run's log can be megabytes and the list doesn't show it.
-    const rows = db.sql.prepare(`SELECT ${SUMMARY_COLUMNS} FROM runs WHERE ${kind ? 'kind = ?' : "kind != 'probe'"}${provider ? ' AND provider = ?' : ''} ORDER BY id DESC LIMIT ?`)
-      .all(...(kind ? [kind] : []), ...(provider ? [provider] : []), limit) as Record<string, any>[];
+    const columns = slim ? SUMMARY_COLUMNS.replace('prompt,', "'' AS prompt,").replace('result_text,', 'NULL AS result_text,') : SUMMARY_COLUMNS;
+    const rows = db.sql.prepare(`SELECT ${columns} FROM runs WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ?`).all(...args, limit) as Record<string, any>[];
     return c.json(rows.map(toSummary));
   });
   app.get('/api/runs/:id', (c) => {
@@ -756,12 +792,16 @@ export function createApp(
   // history
   app.get('/api/history', (c) => {
     const limit = clamp(Number(c.req.query('limit') ?? 200), 1, 2000);
-    const pid = c.req.query('projectId');
-    const rows = (
-      pid
-        ? db.sql.prepare('SELECT e.*, p.config AS pconfig FROM board_events e LEFT JOIN projects p ON p.id = e.project_id WHERE e.project_id = ? ORDER BY e.id DESC LIMIT ?').all(Number(pid), limit)
-        : db.sql.prepare('SELECT e.*, p.config AS pconfig FROM board_events e LEFT JOIN projects p ON p.id = e.project_id ORDER BY e.id DESC LIMIT ?').all(limit)
-    ) as Record<string, any>[];
+    const pid = Number(c.req.query('projectId'));
+    // `before`: the id of the oldest move already shown, to read the ones before it instead of everything again.
+    const before = Number(c.req.query('before'));
+    const where: string[] = [];
+    const args: number[] = [];
+    if (Number.isInteger(pid) && pid > 0) (where.push('e.project_id = ?'), args.push(pid));
+    if (Number.isInteger(before) && before > 0) (where.push('e.id < ?'), args.push(before));
+    const rows = db.sql
+      .prepare(`SELECT e.*, p.config AS pconfig FROM board_events e LEFT JOIN projects p ON p.id = e.project_id${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY e.id DESC LIMIT ?`)
+      .all(...args, limit) as Record<string, any>[];
     return c.json(rows.map(toEvent));
   });
 
@@ -1218,16 +1258,22 @@ export function createApp(
     return c.json({ ...liveStatus(), alert: null } satisfies LiveStatus);
   });
 
-  // Clauto as its own app window on this computer, the way `clauto open` and the launcher open it (the desktop
-  // widget's "Open Clauto"). Only for a page on this computer: it opens a window here, not where the request came from.
-  const openWindow = opts.openWindow ?? (inShell ? showShellWindow : openAppWindow);
-  app.post('/api/open-window', async (c) => {
-    if (!isLoopback(clientAddr(c))) return c.json({ error: 'Clauto opens its window only for this computer' }, 403);
-    // The address the page itself is on (in development, the Vite server), so the window shows the same UI.
-    const host = c.req.header('host') ?? `localhost:${opts.port ?? 4711}`;
-    await openWindow(`http://${host}`);
-    return c.json({ ok: true });
-  });
+  // Clauto's window on this computer, autopilot's controls and the chat views each have a file of their own.
+  const routeDeps: RouteDeps = {
+    app, db, hub, store, guard, autopilot, shipper, runner, widget, settings, pushState,
+    port: opts.port ?? 4711,
+    clientAddr,
+    trusted,
+    local: (c) => isLoopback(clientAddr(c)),
+    windows,
+    openWindow: opts.openWindow,
+    boardEdit,
+    cardRef,
+    assertFree,
+  };
+  registerWindowRoutes(routeDeps);
+  registerControlRoutes(routeDeps);
+  registerChatRoutes(routeDeps);
 
   // The desktop widget. Answers at once: installing its runtime the first time can take a minute, and the state push follows it.
   app.post('/api/widget', async (c) => {
@@ -1419,6 +1465,45 @@ const textField = (v: unknown, key: string, fallback = ''): string => {
 /** A flag from JSON, or from a form that sent "true" / "false". Missing means `fallback`. */
 const boolField = (v: unknown, fallback: boolean): boolean => (v === undefined || v === null ? fallback : typeof v === 'string' ? !/^(false|0|no|off|)$/i.test(v.trim()) : !!v);
 
+/** One of a fixed set of words; missing means `fallback`. */
+function oneOfField<T extends string>(v: unknown, key: string, allowed: readonly T[], fallback: T): T {
+  if (v === undefined || v === null || v === '') return fallback;
+  if (!allowed.includes(v as T)) throw new BadRequest(`${key} must be one of ${allowed.join(', ')}`);
+  return v as T;
+}
+
+/** A whole number kept within `lo`..`hi`; missing or not a number means `fallback`. */
+function intField(v: unknown, lo: number, hi: number, fallback: number): number {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN;
+  return Number.isFinite(n) ? clamp(Math.round(n), lo, hi) : fallback;
+}
+
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const MAX_ENV = 50;
+/** A project's extra environment: names a shell accepts, values as text. Clauto's own switches can't be set from here. */
+function envField(v: unknown): Record<string, string> {
+  if (v === undefined || v === null) return {};
+  if (typeof v !== 'object' || Array.isArray(v)) throw new BadRequest('env must be an object of NAME: value');
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(v as Record<string, unknown>).slice(0, MAX_ENV)) {
+    if (!ENV_NAME.test(name)) throw new BadRequest(`"${name}" is not a valid environment variable name`);
+    if (/^(CLAUTO_|ELECTRON_RUN_AS_NODE$|NODE_OPTIONS$|LD_PRELOAD$|DYLD_)/.test(name)) throw new BadRequest(`${name} can't be set per project`);
+    if (value === null || value === undefined) continue;
+    if (typeof value === 'object') throw new BadRequest(`env.${name} must be text`);
+    out[name] = String(value).slice(0, 4000);
+  }
+  return out;
+}
+
+/** An icon chosen for a project: a path inside its folder, never one that climbs out of it. */
+function iconFileField(v: unknown): string {
+  const text = textField(v, 'iconFile').replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!text) return '';
+  if (isAbsolute(text) || text.split('/').includes('..')) throw new BadRequest('The icon must be a file inside the project folder');
+  if (!/\.(png|jpe?g|webp|gif|svg|ico)$/i.test(text)) throw new BadRequest('The icon must be an image (png, jpg, webp, gif, svg or ico)');
+  return text.slice(0, 500);
+}
+
 /** A client written before a project could have several run commands sends the one it has. */
 function legacyRun(body: Partial<ProjectConfig> & { runCommand?: unknown }): Partial<ProjectConfig> {
   const { runCommand, ...rest } = body;
@@ -1455,6 +1540,15 @@ function normalizeProject(input: Partial<ProjectConfig>): ProjectConfig {
     allowPush: boolField(raw.allowPush, false),
     autoDone: boolField(raw.autoDone, false),
     enabled: boolField(raw.enabled, true),
+    chat: oneOfField(raw.chat, 'chat', CHAT_MODES, DEFAULT_PROJECT.chat),
+    chatMaxCards: intField(raw.chatMaxCards, 2, 20, DEFAULT_PROJECT.chatMaxCards),
+    selfCheck: oneOfField(raw.selfCheck, 'selfCheck', ['inherit', 'on', 'off'] as const, DEFAULT_PROJECT.selfCheck),
+    testTimeoutMin: intField(raw.testTimeoutMin, 1, 240, DEFAULT_PROJECT.testTimeoutMin),
+    testAttempts: intField(raw.testAttempts, 1, 6, DEFAULT_PROJECT.testAttempts),
+    ideas: boolField(raw.ideas, true),
+    env: envField(raw.env),
+    dailyCardLimit: intField(raw.dailyCardLimit, 0, 500, DEFAULT_PROJECT.dailyCardLimit),
+    iconFile: iconFileField(raw.iconFile),
   };
   for (const k of ['dir', 'kanbanPath'] as const) {
     const v = textField(raw[k], k).replace(/^~(?=[\\/]|$)/, homedir());
@@ -1565,6 +1659,7 @@ function parseSettings(body: unknown, prev: Settings): Settings {
   if (has(b, 'codexBilling')) next.codexBilling = oneOf(b.codexBilling, 'codexBilling', ['subscription', 'api']);
   if (has(b, 'antigravityBilling')) next.antigravityBilling = oneOf(b.antigravityBilling, 'antigravityBilling', ['subscription', 'api']);
   if (has(b, 'economyNote')) next.economyNote = string(b.economyNote, 'economyNote', 2000);
+  if (has(b, 'appWindow')) next.appWindow = oneOf(b.appWindow, 'appWindow', ['own', 'browser']);
 
   if (has(b, 'activeHours')) {
     const h = b.activeHours as Record<string, unknown> | null;
@@ -1611,7 +1706,7 @@ function parseSettings(body: unknown, prev: Settings): Settings {
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
 const USAGE_KEEP_DAYS = 90;
 /** What toSummary reads, so a run list never loads each run's log. */
-const SUMMARY_COLUMNS = 'id, kind, project_id, task_id, provider, model, effort, preset, prompt, status, started_at, ended_at, result_text, cost_units, estimate, actual_window, actual_week, error';
+const SUMMARY_COLUMNS = 'id, kind, project_id, task_id, provider, model, effort, preset, prompt, status, started_at, ended_at, result_text, cost_units, estimate, actual_window, actual_week, error, session_id';
 
 /** The port the browser used: what a proxy says it forwarded, else the Host header, else the scheme's default. */
 function publicPort(c: Context): number {

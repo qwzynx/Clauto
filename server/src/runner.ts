@@ -28,6 +28,8 @@ export interface ExecuteParams {
   autoPermissions?: boolean;
   jsonSchema?: object;
   resumeId?: string | null;
+  /** The project's own environment for the CLI. */
+  env?: Record<string, string>;
   estimate: Estimate | null;
   features: Features | null;
   signal?: AbortSignal;
@@ -271,6 +273,7 @@ export class Runner {
         ),
         jsonSchema: p.jsonSchema,
         resumeId: p.resumeId,
+        env: p.env,
         apiKey: key,
         readOnly: p.kind === 'ideas' || p.kind === 'probe' || !p.allowedTools?.some((t) => t === 'Edit' || t === 'Write'),
         deniedPaths: vaultDenyPaths(this.db.listProjects().map((pr) => pr.kanbanPath).filter(Boolean), p.cwd),
@@ -294,6 +297,7 @@ export class Runner {
         costUnits: 0,
         models: {},
         rate: null,
+        ctxTokens: null,
         denials: [],
         rateLimited: false,
         unavailable: false,
@@ -384,5 +388,6 @@ export function toSummary(r: Record<string, any>): RunSummary {
     actualWindow: r.actual_window,
     actualWeek: r.actual_week,
     error: r.error,
+    sessionId: r.session_id ?? null,
   };
 }

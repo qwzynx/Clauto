@@ -246,6 +246,95 @@ export function appendNote(b: Board, card: CardItem, text: string) {
   card.lines.push(detectIndent(b) + note + (b.crlf ? '\r' : ''));
 }
 
+const NOTE_LINE_RE = /^(?:%% (↳ .*?) %%|<!-- (↳ .*?) -->)$/;
+const COMMENT_RE = /<!--[\s\S]*?(?:-->|$)|%%[\s\S]*?(?:%%|$)/g;
+const BODY_INDENT_RE = /^(\t| {1,4})/;
+
+/** Why `title` can't be a card's title, or null. A title is one line and may not hold what would end or hide part of it. */
+export function titleProblem(title: string): string | null {
+  if (!title) return 'A card needs a title';
+  if (title.includes('%%') || title.includes('-->') || title.includes('<!--')) return 'A card title cannot contain "%%", "<!--" or "-->"';
+  return null;
+}
+
+/**
+ * Replace a card's title and body (the body as cardView shows it) in place. What the view doesn't edit stays:
+ * the checkbox, the Clauto id, the comments the view hides, and Clauto's history lines (`↳`), which keep their
+ * order and, as the body shows them, their place among its text. A body that is unchanged leaves the lines as they were.
+ */
+export function editCardText(b: Board, card: CardItem, title: string, body: string) {
+  const cr = b.crlf ? '\r' : '';
+  if (cardTitle(card) !== title) {
+    const first = strip(card.lines[0]);
+    const prefix = /^[-*+] (?:\[.\](?!\() ?)?/.exec(first)?.[0] ?? '- [ ] ';
+    const marker = ID_RE.exec(first)?.[0].trim();
+    const rest = first.slice(prefix.length).replace(ID_RE, '');
+    // Comments in the title line aren't part of the title: they stay after it.
+    const hidden = (rest.match(COMMENT_RE) ?? []).map((c) => c.trim());
+    card.lines[0] = [prefix + title, ...hidden, ...(marker ? [marker] : [])].join(' ') + cr;
+  }
+  const wanted = body.replace(/\r\n?/g, '\n');
+  if (wanted === cardBody(card)) return;
+
+  const indent = detectIndent(b);
+  const notes: { text: string; raw: string }[] = [];
+  const comments: string[] = [];
+  const texts = new Map<string, string[]>();
+  let run: string[] = [];
+  const endRun = () => {
+    // Comments the view hides, whole (they may span lines).
+    for (const c of run.join('\n').match(COMMENT_RE) ?? []) comments.push(...c.split('\n').map((l) => indent + l.replace(/\s+$/, '') + cr));
+    run = [];
+  };
+  for (const raw of card.lines.slice(1)) {
+    const l = strip(raw).replace(BODY_INDENT_RE, '');
+    const note = NOTE_LINE_RE.exec(l);
+    if (note) {
+      endRun();
+      notes.push({ text: note[1] ?? note[2], raw });
+    } else {
+      run.push(l);
+      texts.set(l, [...(texts.get(l) ?? []), raw]);
+    }
+  }
+  endRun();
+
+  const out: string[] = [];
+  let kept = false;
+  const keepComments = () => {
+    if (!kept) out.push(...comments);
+    kept = true;
+  };
+  for (const line of wanted.split('\n')) {
+    if (line.startsWith(NOTE_PREFIX)) {
+      const at = notes.findIndex((n) => n.text === line.trimEnd());
+      if (at >= 0) {
+        keepComments();
+        out.push(notes.splice(at, 1)[0].raw);
+      }
+      continue;
+    }
+    // A line that is as it was keeps its own indentation.
+    const same = texts.get(line)?.shift();
+    out.push(same ?? (line.trim() ? indent + line.replace(/\s+$/, '') + cr : cr));
+  }
+  keepComments();
+  out.push(...notes.map((n) => n.raw));
+  while (out.length && !strip(out[0]).trim()) out.shift();
+  while (out.length && !strip(out[out.length - 1]).trim()) out.pop();
+  card.lines.splice(1, card.lines.length - 1, ...out);
+}
+
+/** Add `text` to the end of a card, after its history lines, as body text. */
+export function appendBody(b: Board, card: CardItem, text: string) {
+  const indent = detectIndent(b);
+  const cr = b.crlf ? '\r' : '';
+  const lines = text.replace(/\r\n?/g, '\n').split('\n').map((l) => (l.trim() ? indent + l.replace(/\s+$/, '') + cr : cr));
+  while (lines.length && !strip(lines[0]).trim()) lines.shift();
+  while (lines.length && !strip(lines[lines.length - 1]).trim()) lines.pop();
+  card.lines.push(...lines);
+}
+
 /** A new, unticked card for `b` with its Clauto id. */
 export function newCard(b: Board, title: string, id: string): CardItem {
   const card: CardItem = { kind: 'card', lines: [`- [ ] ${title}${b.crlf ? '\r' : ''}`], ...(b.plain && { plain: true }) };

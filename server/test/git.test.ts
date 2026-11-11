@@ -22,6 +22,7 @@ import {
   unwindWip,
   isProtected,
   restoreProtected,
+  pushBranch,
 } from '../src/autopilot/git.ts';
 import { parsePlan, headTail } from '../src/autopilot/task.ts';
 
@@ -238,4 +239,25 @@ test('a README used as the board file is Clauto\'s own and is left alone', async
   writeFileSync(join(root, 'README.md'), '# board\nmoved a card\n');
   assert.deepEqual(await restoreProtected(app, ['README.md']), []);
   assert.equal(readFileSync(join(root, 'README.md'), 'utf8').replace(/\r\n/g, '\n'), '# board\nmoved a card\n');
+});
+
+test('pushBranch pushes to the remote that is there, whatever it is called', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'clauto-push-'));
+  const sh = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim();
+  const remote = join(base, 'remote.git');
+  const repo = join(base, 'repo');
+  mkdirSync(repo);
+  sh(base, 'init', '-q', '--bare', '-b', 'main', remote);
+  sh(repo, 'init', '-q', '-b', 'main');
+  sh(repo, 'config', 'user.email', 't@t');
+  sh(repo, 'config', 'user.name', 't');
+  writeFileSync(join(repo, 'a.txt'), 'a\n');
+  sh(repo, 'add', '-A');
+  sh(repo, 'commit', '-qm', 'init');
+  await assert.rejects(pushBranch(repo, 'main'), /non-clauto/);
+  sh(repo, 'checkout', '-qb', 'clauto/x');
+  await assert.rejects(pushBranch(repo, 'clauto/x'), /no remote/);
+  sh(repo, 'remote', 'add', 'upstream', remote);
+  await pushBranch(repo, 'clauto/x');
+  assert.equal(sh(remote, 'rev-parse', 'refs/heads/clauto/x'), sh(repo, 'rev-parse', 'HEAD'));
 });

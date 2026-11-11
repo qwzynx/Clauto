@@ -5,8 +5,12 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('clautoWidget', {
   /** { edge: 'left' | 'right', ratio: how far down the circle is (0..1), platform }. */
   layout: () => ipcRenderer.invoke('widget:layout'),
-  /** Called with a new layout when the screen changes under it. */
-  onLayout: (fn) => ipcRenderer.on('widget:layout', (_e, layout) => fn(layout)),
+  /** Called with a new layout when the screen changes under it. Returns a function that stops the calls. */
+  onLayout: (fn) => {
+    const on = (_e, layout) => fn(layout);
+    ipcRenderer.on('widget:layout', on);
+    return () => ipcRenderer.removeListener('widget:layout', on);
+  },
   /** Whether the mouse reaches the page (over the widget) or goes through to what is under it. */
   setInteractive: (on) => ipcRenderer.invoke('widget:interactive', on === true),
   /** Said every second while the page runs, with whether it is hidden and when it last drew a frame; a page that goes quiet or stops drawing is reloaded. */

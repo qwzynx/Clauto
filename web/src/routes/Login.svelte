@@ -24,7 +24,7 @@
 
   async function submit() {
     const code = digits.join('');
-    if (code.length < 4 || busy) return;
+    if (code.length < 6 || busy) return;
     busy = true;
     error = '';
     try {
@@ -67,11 +67,11 @@
         <div class="msg" aria-live="polite">
           {#if error}<p class="err" role="alert">{error}</p>{/if}
         </div>
-        <button class="btn btn-primary btn-lg btn-block" type="submit" disabled={busy || filled < 4} aria-busy={busy}>
+        <button class="btn btn-primary btn-lg btn-block" type="submit" disabled={busy || filled < 6} aria-busy={busy}>
           {#if busy}<Spinner size={16} />{:else}<Icon name="lock" size={16} />{/if} Unlock
         </button>
       </form>
-      <p class="hint">4-digit PIN? Press Unlock after the 4th digit.</p>
+      <p class="hint">A PIN is 6 to 12 digits. Press Unlock when you have typed it.</p>
     {:else}
       <p class="lead">No PIN is set yet. On the computer running Clauto, open Settings → Access and set one, or run:</p>
       <div class="cmd well">

@@ -633,12 +633,11 @@ test('the desktop widget is off until turned on, installs once, survives a setti
   assert.equal((await put(inst, { pacing: false })).status, 200);
   assert.equal((await state()).settings.desktopWidget, true);
 
+  // One exit is a hiccup: it is started again after a wait, not reported as broken (see server/test/widget.test.ts).
   exits[0](1, 'it broke');
-  const broken = (await state()).widget;
-  assert.equal(broken.state, 'error');
-  assert.match(broken.error ?? '', /exit code 1[\s\S]*it broke/);
+  assert.equal((await state()).widget.state, 'starting');
 
-  // Turning it on again starts it without installing again; off stops it and saves that.
+  // Turning it on again starts it at once, without installing again; off stops it and saves that.
   await call(inst, '/api/widget', { json: { on: true } });
   await reaches('running');
   await call(inst, '/api/widget', { json: { on: false } });
@@ -658,6 +657,20 @@ test("Open Clauto opens the app window on this computer, at the address the page
   const far = await call(inst, '/api/open-window', { json: {}, addr: '100.101.102.103', local: '100.64.0.1' });
   assert.equal(far.status, 403);
   assert.equal(opened.length, 1);
+});
+
+test('GET /api/window says how Clauto opens here, and installing the runtime is only for this computer', async () => {
+  const inst = fixture();
+  const res = await call(inst, '/api/window');
+  assert.equal(res.status, 200);
+  const info = (await res.json()) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(info).sort(), ['installing', 'kind', 'mode', 'open', 'runtime']);
+  assert.equal(info.kind, 'service');
+  assert.equal(info.open, false);
+  assert.equal(info.mode, 'own');
+  assert.equal(typeof info.runtime, 'boolean');
+  const far = await call(inst, '/api/window/runtime', { method: 'POST', json: {}, addr: '100.101.102.103', local: '100.64.0.1' });
+  assert.equal(far.status, 403);
 });
 
 test('a new board is named after the project, without anything a file name cannot hold', async () => {
@@ -916,8 +929,9 @@ test('a slow review count cannot overwrite a newer live state', { timeout: 5000 
   const received: number[] = [];
   const pushed = Promise.withResolvers<void>();
   const off = inst.hub.subscribe((e) => {
-    if (e.type === 'state') {
-      received.push(e.data.boards![0].ready);
+    // A push carries only the parts of the state that changed.
+    if (e.type === 'state' && e.data.boards) {
+      received.push(e.data.boards[0].ready);
       pushed.resolve();
     }
   });

@@ -30,6 +30,8 @@ export interface RunOptions {
   deny?: string[];
   jsonSchema?: object;
   resumeId?: string | null;
+  /** Extra environment for the CLI (a project's `env`). Keys Clauto sets itself for billing still win. */
+  env?: Record<string, string>;
   /** Bill this Anthropic API key. Without one the run uses the logged-in subscription, even if ANTHROPIC_API_KEY is set. */
   apiKey?: string | null;
   signal?: AbortSignal;
@@ -55,6 +57,8 @@ export interface RunResult {
   /** Cost units per model id (the main model plus any subagents or helpers on other models). */
   models: Record<string, number>;
   rate: RateInfo | null;
+  /** How large the chat was at the end of the run, in tokens (the input of its last model call); null when the CLI didn't say. */
+  ctxTokens: number | null;
   denials: string[];
   rateLimited: boolean;
   /** Claude could not be reached or answered with a server error: an outage, not a problem with the task. */

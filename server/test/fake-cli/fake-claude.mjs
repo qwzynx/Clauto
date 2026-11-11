@@ -11,6 +11,8 @@
 //   [needs-input]  -> structured status needs_input
 //   [fail-tests]   -> creates FAIL (the tests fail while it exists); a resumed fix run removes it
 //   [fail-twice]   -> creates FAIL and never fixes it
+//   [hang]         -> prints nothing after its first line (for the watchdog)
+//   $PROJ_VAR      -> its value is recorded in $FAKE_LOG as env.PROJ_VAR
 //   [slow]         -> sleeps FAKE_SLOW_MS (default 4000) before finishing
 //   [error]        -> exits with an error result
 //   [error-once]   -> errors on the first call only; a resumed call (the retry) goes through
@@ -20,7 +22,10 @@
 //   [own-file]     -> writes its work to <session>.txt instead of work.txt, so branches don't conflict
 //   [needs-input] also leaves partial work in partial.txt
 //   --json-schema asking for "ideas" -> that many Icebox ideas; none when a card on the board has [bad-ideas]
-//   --json-schema asking for "sameBranchAs" -> the first open branch listed if the card has [related], else none
+//   --json-schema asking for "related" -> whether the new card continues the earlier one: yes when the new card has [related]
+//     (the earlier card's text is not looked at); [chain-error] in the new card makes that run fail
+//   [big-chat]     -> reports a chat of 90000 tokens (else 1150) on its assistant messages
+//   [new-session]  -> a resumed run reports a new session id
 // Every invocation is appended to $FAKE_LOG as JSON (argv + prompt).
 import { appendFileSync, writeFileSync, existsSync, unlinkSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -38,7 +43,9 @@ const log = process.env.FAKE_LOG;
 // For a resumed session, the task markers live in the session's first prompt.
 const earlier = log && existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
 const original = earlier.find((e) => e.session === session && !e.resume)?.prompt ?? prompt;
-if (log) appendFileSync(log, JSON.stringify({ args, prompt, resume: resume ?? null, session, cwd: process.cwd() }) + '\n');
+// The id a run reports: a resumed run with [new-session] in its prompt or its session's first prompt reports a new one.
+const sid = resume && (prompt.includes('[new-session]') || original.includes('[new-session]')) ? randomUUID() : session;
+if (log) appendFileSync(log, JSON.stringify({ args, prompt, resume: resume ?? null, session, cwd: process.cwd(), env: { PROJ_VAR: process.env.PROJ_VAR ?? null } }) + '\n');
 
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const counterFile = process.env.FAKE_COUNTER;
@@ -48,20 +55,24 @@ if (counterFile) {
   writeFileSync(counterFile, String(Math.round((util + 0.03) * 100) / 100));
 }
 
-out({ type: 'system', subtype: 'init', cwd: process.cwd(), session_id: session, model: val('--model'), permissionMode: val('--permission-mode') });
+out({ type: 'system', subtype: 'init', cwd: process.cwd(), session_id: sid, model: val('--model'), permissionMode: val('--permission-mode') });
 
 const has = (m) => prompt.includes(m) || original.includes(m);
 
 if (process.env.FAKE_DOWN && existsSync(process.env.FAKE_DOWN)) {
-  out({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', session_id: session, total_cost_usd: 0, usage: {}, permission_denials: [], api_error_status: 529 });
+  out({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', session_id: sid, total_cost_usd: 0, usage: {}, permission_denials: [], api_error_status: 529 });
   process.exit(1);
 }
 
-// Which branch a card goes on: the first open branch listed when the card says [related], else one of its own.
-if (val('--json-schema')?.includes('"sameBranchAs"')) {
-  const first = /^clauto\/\S+$/m.exec(prompt)?.[0] ?? '';
-  const answer = { sameBranchAs: prompt.split('These finished cards')[0].includes('[related]') ? first : '' };
-  out({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(answer), structured_output: answer, session_id: session, total_cost_usd: 0.01, modelUsage: { 'claude-haiku-4-5': { costUSD: 0.01 } }, usage: { input_tokens: 40, output_tokens: 10 }, permission_denials: [], num_turns: 1 });
+// Whether a card continues the earlier card's chat: the text before the earlier card's description is the new card's.
+if (val('--json-schema')?.includes('"related"')) {
+  const card = prompt.split('This is what is already on the earlier branch:')[0];
+  if (card.includes('[chain-error]')) {
+    out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'simulated classifier failure', session_id: sid, total_cost_usd: 0, usage: {}, permission_denials: [] });
+    process.exit(1);
+  }
+  const answer = { related: card.includes('[related]'), reason: 'same area' };
+  out({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(answer), structured_output: answer, session_id: sid, total_cost_usd: 0.01, modelUsage: { 'claude-haiku-4-5': { costUSD: 0.01 } }, usage: { input_tokens: 40, output_tokens: 10 }, permission_denials: [], num_turns: 1 });
   process.exit(0);
 }
 
@@ -83,7 +94,7 @@ if (val('--json-schema')?.includes('"resolved"')) {
     writeFileSync(file, text.split('\n').filter((l) => !/^(<{7}|={7}|>{7}|\|{7})/.test(l)).join('\n'));
   }
   const answer = resolved ? { status: 'resolved', summary: 'kept both sides', verification: 'Simulated.' } : { status: 'unresolved', summary: 'the two changes contradict each other', verification: 'Simulated.' };
-  out({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(answer), structured_output: answer, session_id: session, total_cost_usd: 0.05, usage: { input_tokens: 60, output_tokens: 20 }, permission_denials: [], num_turns: 1 });
+  out({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(answer), structured_output: answer, session_id: sid, total_cost_usd: 0.05, usage: { input_tokens: 60, output_tokens: 20 }, permission_denials: [], num_turns: 1 });
   process.exit(0);
 }
 
@@ -93,8 +104,8 @@ if (schema?.properties?.ideas) {
   const n = schema.properties.ideas.minItems;
   const ideas = prompt.includes('[bad-ideas]') ? [] : Array.from({ length: n }, (_, i) => ({ title: `Idea ${session.slice(0, 4)}-${i + 1}`, details: `Why idea ${i + 1} helps.` }));
   const reset = Math.floor(Date.now() / 1000) + 3 * 3600;
-  out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', resetsAt: reset, rateLimitType: 'five_hour', unifiedWindows: { five_hour: { utilization: util, resetsAt: reset }, seven_day: { utilization: util / 4, resetsAt: reset + 86400 * 3 } } }, session_id: session });
-  out({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify({ ideas }), structured_output: { ideas }, session_id: session, total_cost_usd: 0.05, usage: { input_tokens: 50, output_tokens: 20 }, permission_denials: [], num_turns: 1 });
+  out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', resetsAt: reset, rateLimitType: 'five_hour', unifiedWindows: { five_hour: { utilization: util, resetsAt: reset }, seven_day: { utilization: util / 4, resetsAt: reset + 86400 * 3 } } }, session_id: sid });
+  out({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify({ ideas }), structured_output: { ideas }, session_id: sid, total_cost_usd: 0.05, usage: { input_tokens: 50, output_tokens: 20 }, permission_denials: [], num_turns: 1 });
   process.exit(0);
 }
 
@@ -107,32 +118,36 @@ if (has('[lose-session]') && resume) {
 // Only the first run: after a pause the file has to come back from what Clauto kept, not from a second run.
 if (has('[edit-first]') && !resume) writeFileSync('early.txt', 'edited before the pause\n');
 
+// Goes quiet after its first line, as a hung CLI does.
+if (has('[hang]')) await new Promise((r) => setTimeout(r, 600_000));
+
 if (has('[slow]')) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_SLOW_MS ?? 4000)));
 
 if (has('[ratelimit]') && !resume) {
-  out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: Math.floor(Date.now() / 1000) + 3600, unifiedWindows: { five_hour: { utilization: 1, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, seven_day: { utilization: 0.5, resetsAt: Math.floor(Date.now() / 1000) + 86400 } } }, session_id: session });
-  out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: "You've hit your usage limit", session_id: session, total_cost_usd: 0, usage: {}, permission_denials: [], api_error_status: 429 });
+  out({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: Math.floor(Date.now() / 1000) + 3600, unifiedWindows: { five_hour: { utilization: 1, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, seven_day: { utilization: 0.5, resetsAt: Math.floor(Date.now() / 1000) + 86400 } } }, session_id: sid });
+  out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: "You've hit your usage limit", session_id: sid, total_cost_usd: 0, usage: {}, permission_denials: [], api_error_status: 429 });
   process.exit(1);
 }
 
 // Fails once, on the first call (not a resumed one), then behaves: a flaky run, which a retry in the same session gets past.
 if (has('[error-once]') && !resume) {
-  out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'simulated flaky failure', session_id: session, total_cost_usd: 0.01, usage: {}, permission_denials: [] });
+  out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'simulated flaky failure', session_id: sid, total_cost_usd: 0.01, usage: {}, permission_denials: [] });
   process.exit(1);
 }
 
 if (has('[error]')) {
-  out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'simulated failure', session_id: session, total_cost_usd: 0.01, usage: {}, permission_denials: [] });
+  out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'simulated failure', session_id: sid, total_cost_usd: 0.01, usage: {}, permission_denials: [] });
   process.exit(1);
 }
 
 const checking = prompt.startsWith('Before Clauto takes your work');
 if (checking && (has('[check-error]') || (has('[check-error-once]') && !earlier.some((e) => e.session === session && e.prompt.startsWith('Before Clauto takes your work'))))) {
-  out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'simulated check failure', session_id: session, total_cost_usd: 0.01, usage: {}, permission_denials: [] });
+  out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'simulated check failure', session_id: sid, total_cost_usd: 0.01, usage: {}, permission_denials: [] });
   process.exit(1);
 }
 
-out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Write', input: { file_path: 'work.txt' } }] }, session_id: session });
+const usage = { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: has('[big-chat]') ? 90000 : 1000, cache_creation_input_tokens: 50 };
+out({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Write', input: { file_path: 'work.txt' } }], usage }, session_id: sid });
 
 let structured = { status: 'done', summary: 'made the change' };
 if (has('[needs-input]') || (has('[needs-once]') && !resume)) {
@@ -171,7 +186,7 @@ if (has('[split]')) {
 structured.verification = 'Simulated fixture verification.';
 if (has('[unverified-once]') && !resume) delete structured.verification;
 
-out({ type: 'assistant', message: { content: [{ type: 'text', text: structured.summary }] }, session_id: session });
+out({ type: 'assistant', message: { content: [{ type: 'text', text: structured.summary }], usage }, session_id: sid });
 const reset = Math.floor(Date.now() / 1000) + 3 * 3600;
-out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', resetsAt: reset, rateLimitType: 'five_hour', unifiedWindows: { five_hour: { utilization: util, resetsAt: reset }, seven_day: { utilization: util / 4, resetsAt: reset + 86400 * 3 } } }, session_id: session });
-out({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(structured), structured_output: structured, session_id: session, total_cost_usd: 0.25, modelUsage: { [`claude-${val('--model') ?? 'sonnet'}-5`]: { costUSD: 0.2 }, 'claude-haiku-4-5': { costUSD: 0.05 } }, usage: { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0, output_tokens_details: { thinking_tokens: 10 } }, permission_denials: [], num_turns: 2 });
+out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', resetsAt: reset, rateLimitType: 'five_hour', unifiedWindows: { five_hour: { utilization: util, resetsAt: reset }, seven_day: { utilization: util / 4, resetsAt: reset + 86400 * 3 } } }, session_id: sid });
+out({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(structured), structured_output: structured, session_id: sid, total_cost_usd: 0.25, modelUsage: { [`claude-${val('--model') ?? 'sonnet'}-5`]: { costUSD: 0.2 }, 'claude-haiku-4-5': { costUSD: 0.05 } }, usage: { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0, output_tokens_details: { thinking_tokens: 10 } }, permission_denials: [], num_turns: 2 });

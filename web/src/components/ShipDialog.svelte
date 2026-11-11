@@ -29,6 +29,8 @@
   let loadError = $state<string | null>(null);
   let retrying = $state(false);
   let selected = $state<Set<string>>(new Set());
+  let selectionSeeded = false;
+  let knownBranches = new Set<string>();
   let sending = $state(false);
   let copied = $state<string | null>(null);
   // Throwing work away instead of merging it: a whole branch (with what happens to its cards), or one commit on it.
@@ -71,7 +73,19 @@
       for (const b of view.branches) {
         if (b.refineChoice && !refineChoices[b.branch]) refineChoices[b.branch] = { model: b.refineChoice.model, effort: b.refineChoice.effort };
       }
-      selected = new Set(view.branches.filter((b) => b.ready).map((b) => b.branch));
+      // Ready branches are ticked once, on the first load. Later loads (after a merge, a follow-up, a refresh) keep what the
+      // person ticked or unticked: branches that are gone drop out, and new ones start unticked.
+      if (!selectionSeeded) {
+        selectionSeeded = true;
+        selected = new Set(view.branches.filter((b) => b.ready).map((b) => b.branch));
+      } else {
+        const here = new Set(view.branches.map((b) => b.branch));
+        const unticked = [...knownBranches].some((b) => here.has(b) && !selected.has(b));
+        const next = new Set([...selected].filter((b) => here.has(b)));
+        if (!unticked) for (const b of view.branches) if (b.ready && !knownBranches.has(b.branch)) next.add(b.branch);
+        selected = next;
+      }
+      knownBranches = new Set(view.branches.map((b) => b.branch));
       if (view.refine?.state === 'running' || view.refine?.state === 'queued') refining = view.refine.branch;
       loadError = null;
     } catch (e) {
@@ -458,6 +472,7 @@
               <div class="discard" role="group" aria-label="Discard {b.title}">
                 <p>
                   Throws away {plural(b.commits.length, 'commit')} and deletes <code>{b.branch}</code>, including pushed copies.
+                  {#if b.cards.length > 1}This discards {plural(b.cards.length, 'card')}: {b.cards.map((c) => c.title).join(', ')}.{/if}
                   {#if discarding.fate === 'requeue'}{b.cards.length > 1 ? 'The cards go' : 'The card goes'} back to This week, so autopilot does {b.cards.length > 1 ? 'them' : 'it'} again.
                   {:else if discarding.fate === 'backlog'}{b.cards.length > 1 ? 'The cards move' : 'The card moves'} to Backlog.
                   {:else}{b.cards.length > 1 ? 'The cards are' : 'The card is'} deleted from the board.{/if}
@@ -534,7 +549,7 @@
             <div class="bbody">
               {#if b.cards.length > 1}
                 <ul class="related">
-                  {#each b.cards as c (c.cardId)}<li><span class="ctitle">{c.title}</span></li>{/each}
+                  {#each b.cards as c (c.cardId)}<li><span class="ctitle">{c.title}</span>{#if c.summary}<span class="csum">{c.summary}</span>{/if}</li>{/each}
                 </ul>
               {/if}
               {#if b.wip}<p class="wip"><Icon name="alert" size={13} />Includes work in progress from a blocked round.</p>{/if}
@@ -914,6 +929,12 @@
   .related li {
     display: flex;
     flex-direction: column;
+  }
+  .csum {
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(17px * var(--fs, 1));
+    color: var(--ink-3);
+    overflow-wrap: anywhere;
   }
   .ctitle {
     font-size: calc(13px * var(--fs, 1));

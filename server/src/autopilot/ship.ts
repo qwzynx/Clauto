@@ -4,7 +4,7 @@ import { providerEfforts, type BranchChange, type CardFate, type ChangesView, ty
 import type { Autopilot } from './loop.ts';
 import type { Ctx, TaskRow } from './task.ts';
 import type { ExecuteResult } from '../runner.ts';
-import { ACTIVE_STATES, allowedToolsFor, completionProblem, GIT_WRITE_TOOLS, parsePlan, RESULT_SCHEMA, runTests, SESSION_GONE, stamp, taskInstructions, taskPrompt, tryJson } from './task.ts';
+import { ACTIVE_STATES, allowedToolsFor, completionProblem, GIT_WRITE_TOOLS, parsePlan, RESULT_SCHEMA, runProjectTests, SESSION_GONE, stamp, taskInstructions, taskPrompt, tryJson } from './task.ts';
 import { isDir } from '../paths.ts';
 import { presetOf } from '../usage/presets.ts';
 import { added, providerSettings } from '../providers.ts';
@@ -163,7 +163,9 @@ export class Shipper {
       const on = tasks.get(branch) ?? [];
       const cards = on.map((t) => ({ cardId: t.card_id, title: t.title, lane: this.lane(file, t.card_id), summary: t.summary }));
       const wip = commits.some((c) => c.subject.startsWith('clauto(wip):'));
-      const ready = on.length > 0 && on.every((t) => ['testing', 'done'].includes(t.state)) && !wip && cards.every((c) => c.lane?.toLowerCase() !== 'blocked');
+      // A card the user moved elsewhere (back to This week, say) isn't finished: merging would move it to Done.
+      // One that is gone from the board doesn't stand in the way.
+      const ready = on.length > 0 && on.every((t) => ['testing', 'done'].includes(t.state)) && !wip && cards.every((c) => c.lane === null || ['testing', 'done'].includes(c.lane.toLowerCase()));
       branches.push({ branch, on, commits, cards, wip, ready });
     }
     return branches;
@@ -262,8 +264,10 @@ export class Shipper {
     this.c.db.sql.prepare("UPDATE tasks SET state = 'discarded', updated_at = ? WHERE project_id = ? AND branch = ?").run(Date.now(), p.id, branch);
     const file = this.boardFile(p);
     if (!file) return;
-    const what = `work discarded in review · ${b.commits.length} commit${b.commits.length === 1 ? '' : 's'} on ${branch}`;
     for (const card of b.cards) {
+      // Every card on the branch goes with it: each note says which others it shared the branch with.
+      const others = b.cards.filter((c) => c.cardId !== card.cardId).map((c) => `"${c.title}"`);
+      const what = `work discarded in review · ${b.commits.length} commit${b.commits.length === 1 ? '' : 's'} on ${branch}${others.length ? ` (shared with ${others.join(', ')})` : ''}`;
       try {
         let from: string | null;
         const to = fate === 'requeue' ? 'This week' : fate === 'backlog' ? 'Backlog' : 'Deleted';
@@ -403,7 +407,7 @@ export class Shipper {
       this.c.runner.start({
         kind: 'task', projectId: p.id, taskId: task.id, choice, prompt: followUp(fresh), append: taskInstructions(p, choice), cwd: p.dir,
         allowedTools: allowedToolsFor(p), disallowedTools: GIT_WRITE_TOOLS, autoPermissions: p.autoPermissions, jsonSchema: RESULT_SCHEMA,
-        resumeId: fresh ? null : task.session_id, estimate: null, features: null,
+        resumeId: fresh ? null : task.session_id, env: p.env, estimate: null, features: null,
       });
     const first = run(!task.session_id);
     Object.assign(job, { runId: first.runId, state: 'running', step: 'AI is working', startedAt: Date.now() });
@@ -466,7 +470,7 @@ export class Shipper {
         let tests = { ok: true, skipped: true };
         if (p.testCommand.trim()) {
           step('running tests');
-          tests = await runTests(p.dir, p.testCommand);
+          tests = await runProjectTests(p);
         }
         job.testsPassed = tests.skipped ? null : tests.ok;
         step('committing');
@@ -648,7 +652,7 @@ export class Shipper {
 
       if (job.merged.length && p.testCommand.trim()) {
         step('running tests on the merged result');
-        const test = await runTests(dir, p.testCommand);
+        const test = await runProjectTests(p);
         if (!test.ok) {
           await g.gitOk(dir, ['reset', '-q', '--hard', start]);
           const last = test.output.trim().split('\n').slice(-3).join(' | ');
@@ -732,7 +736,7 @@ export class Shipper {
               kind: 'task', projectId: p.id, taskId: task?.id ?? null, choice,
               prompt: attempt ? `${prompt}\n\nAn earlier attempt left this unresolved: ${problem}` : prompt,
               append: conflictInstructions(p), cwd: dir,
-              allowedTools: allowedToolsFor(p), disallowedTools: GIT_WRITE_TOOLS, autoPermissions: p.autoPermissions, jsonSchema: CONFLICT_SCHEMA,
+              allowedTools: allowedToolsFor(p), disallowedTools: GIT_WRITE_TOOLS, autoPermissions: p.autoPermissions, jsonSchema: CONFLICT_SCHEMA, env: p.env,
               estimate: null, features: null,
             });
             const r = exec.result;
@@ -787,22 +791,48 @@ export class Shipper {
       if (!file) continue;
       const resolved = resolutions.get(name);
       const what = `merged into ${base}${job.pushed ? ' and pushed' : ''} · ${b.commits.length} commit${b.commits.length === 1 ? '' : 's'}${resolved ? ` · ${resolved}` : ''}`;
-      const note = `${stamp()} · ${what}`;
-      for (const card of b.cards) {
-        try {
-          const where = this.c.store.card(file, card.cardId);
-          if (!where) continue;
-          if (where.lane.toLowerCase() === 'done') {
-            this.c.store.note(file, card.cardId, note);
-            this.c.watcher.acknowledge(p.id, file);
-            continue;
-          }
-          const { from } = this.c.store.move(file, card.cardId, 'Done', note);
+      this.cardsDone(p, file, b.cards, what);
+    }
+    if (job.merged.length) await this.sweepMerged(p, base, file, job);
+  }
+
+  /**
+   * A card that went on after another, on a branch of its own (see TaskRunner.block), carries the earlier card's
+   * commits: merging it merges those too, which leaves the earlier branch with nothing of its own. It is cleaned
+   * up like a merged branch, so its card doesn't wait in Testing for a review that has nothing left to show.
+   */
+  private async sweepMerged(p: Project, base: string, file: string | null, job: ShipJob) {
+    const tasks = this.tasksByBranch(p.id);
+    for (const branch of await g.taskBranches(p.dir)) {
+      const on = tasks.get(branch) ?? [];
+      if (job.merged.includes(branch) || !on.length || on.some((t) => !['testing', 'done'].includes(t.state))) continue;
+      if (await g.aheadCount(p.dir, base, branch)) continue;
+      for (const task of on) this.c.db.sql.prepare("UPDATE tasks SET state = 'merged', updated_at = ? WHERE id = ?").run(Date.now(), task.id);
+      await g.deleteBranch(p.dir, branch).catch(() => {});
+      this.saveConflict(p.id, branch, null);
+      if (file) this.cardsDone(p, file, on.map((t) => ({ cardId: t.card_id, title: t.title })), `merged into ${base}${job.pushed ? ' and pushed' : ''} · along with a later card's branch (${branch} had nothing left of its own)`, true);
+    }
+  }
+
+  /** Move merged cards to Done with the note; one already there only gets the note. `onlyTesting`: leave cards the user moved elsewhere where they are. */
+  private cardsDone(p: Project, file: string, cards: { cardId: string; title: string }[], what: string, onlyTesting = false) {
+    const note = `${stamp()} · ${what}`;
+    for (const card of cards) {
+      try {
+        const where = this.c.store.card(file, card.cardId);
+        if (!where) continue;
+        const lane = where.lane.toLowerCase();
+        if (lane === 'done') {
+          this.c.store.note(file, card.cardId, note);
           this.c.watcher.acknowledge(p.id, file);
-          this.autopilot.tasks.logEvent({ projectId: p.id, cardId: card.cardId, title: card.title, fromLane: from, toLane: 'Done', actor: 'user', note: what, usagePct: null, model: null, effort: null, split: null });
-        } catch {
-          // the board may have moved on; the merge itself is done
+          continue;
         }
+        if (onlyTesting && lane !== 'testing') continue;
+        const { from } = this.c.store.move(file, card.cardId, 'Done', note);
+        this.c.watcher.acknowledge(p.id, file);
+        this.autopilot.tasks.logEvent({ projectId: p.id, cardId: card.cardId, title: card.title, fromLane: from, toLane: 'Done', actor: 'user', note: what, usagePct: null, model: null, effort: null, split: null });
+      } catch {
+        // the board may have moved on; the merge itself is done
       }
     }
   }

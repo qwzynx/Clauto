@@ -6,7 +6,7 @@
   import { api } from '../../lib/api.ts';
   import { app, ui } from '../../lib/store.svelte.ts';
   import { tooltip } from '../../lib/tooltip.ts';
-  import { clockTight, dateTime, elapsed, modelName, pct, plural, range } from '../../lib/format.ts';
+  import { clockTight, dateTime, elapsed, hourTight, modelName, pct, plural, range } from '../../lib/format.ts';
   import { dayAxis, dayItems, promptTitle, startOfDay, type DayItem, type Lane } from './today.ts';
 
   // The day at a glance: a strip with a lane each for your prompts, autopilot's moves and yours, on the hours of today
@@ -17,19 +17,33 @@
   // Today's prompt runs (read again when one starts or finishes) and board moves (the stream adds new ones).
   let runs = $state<RunSummary[]>([]);
   let history = $state<BoardEvent[]>([]);
-  function loadRuns() {
-    api.get<RunSummary[]>('/runs?limit=100&kind=prompt').then((r) => (runs = r)).catch(() => {});
+  let loadFailed = $state(false);
+  let retrying = $state(false);
+  let loadSeq = 0;
+  async function load() {
+    const mine = ++loadSeq;
+    retrying = true;
+    try {
+      const [r, e] = await Promise.all([api.get<RunSummary[]>('/runs?limit=100&kind=prompt'), api.get<BoardEvent[]>('/history?limit=80')]);
+      if (mine !== loadSeq) return;
+      runs = r;
+      history = e;
+      loadFailed = false;
+    } catch {
+      if (mine === loadSeq) loadFailed = true;
+    } finally {
+      if (mine === loadSeq) retrying = false;
+    }
   }
+  // Read again when a run starts or finishes (the stream adds new board moves by itself).
   $effect(() => {
     void ui.activeRunId;
-    void Object.keys(app.finished).length;
-    untrack(loadRuns);
-  });
-  $effect(() => {
-    api.get<BoardEvent[]>('/history?limit=80').then((e) => (history = e)).catch(() => {});
+    void app.runsDone;
+    untrack(load);
   });
 
-  const since = $derived(startOfDay(app.now));
+  // The day only changes at midnight and the axis by the hour: the minute clock is plenty, and the rows stay put between.
+  const since = $derived(startOfDay(app.minute));
   const named = (e: BoardEvent) => (e.projectName ? e : { ...e, projectName: s.projects.find((p) => p.id === e.projectId)?.name });
   const items = $derived(
     dayItems(
@@ -38,7 +52,7 @@
       since,
     ),
   );
-  const axis = $derived(dayAxis(items, app.now));
+  const axis = $derived(dayAxis(items, app.minute));
 
   const LANES: { id: Lane; label: string }[] = [
     { id: 'prompt', label: 'Prompts' },
@@ -48,12 +62,6 @@
   let filter = $state<Lane | 'all'>('all');
   const shown = $derived(filter === 'all' ? items : items.filter((i) => i.lane === filter));
   let open = $state<string | null>(null);
-
-  const hour = (ts: number) =>
-    new Intl.DateTimeFormat([], { hour: 'numeric' })
-      .formatToParts(new Date(ts))
-      .map((p) => (p.type === 'dayPeriod' ? (p.value.trim()[0]?.toLowerCase() ?? '') : p.type === 'literal' ? '' : p.value))
-      .join('');
 
   const projectName = (id: number | null) => (id === null ? '' : (s.projects.find((p) => p.id === id)?.name ?? ''));
   const runModel = (r: RunSummary) => (r.model && r.model !== 'default' ? modelName(r.model) : 'default');
@@ -134,7 +142,7 @@
   <div class="strip">
     <button type="button" class="all" aria-pressed={filter === 'all'} onclick={() => (filter = 'all')}>All {items.length}</button>
     <div class="hours" aria-hidden="true">
-      {#each axis.hours as h, k (h.ts)}<span style="left: {h.at}%" class:first={k === 0} class:last={k === axis.hours.length - 1}>{hour(h.ts)}</span>{/each}
+      {#each axis.hours as h, k (h.ts)}<span style="left: {h.at}%" class:first={k === 0} class:last={k === axis.hours.length - 1}>{hourTight(h.ts)}</span>{/each}
     </div>
     {#each LANES as l (l.id)}
       {@const mine = items.filter((i) => i.lane === l.id)}
@@ -143,7 +151,7 @@
       </button>
       <div class="track {l.id}" class:dim={filter !== 'all' && filter !== l.id} role="img" aria-label="{plural(mine.length, l.label === 'You moved' ? 'card you moved' : l.id === 'auto' ? 'autopilot move' : 'prompt')} today{mine.length ? `, at ${mine.map((i) => clockTight(i.ts)).join(', ')}` : ''}">
         {#each mine as i (i.key)}<span class="tk" class:run={i.run?.status === 'running'} style="left: {axis.at(i.ts)}%"></span>{/each}
-        <span class="now" style="left: {axis.at(app.now)}%"></span>
+        <span class="now" style="left: {axis.at(app.minute)}%"></span>
       </div>
     {/each}
   </div>
@@ -200,6 +208,11 @@
         {/each}
       </ul>
       {#if unseen > 0}<button type="button" class="newpill" onclick={toTop}><Icon name="arrow-up" size={14} />{unseen} new</button>{/if}
+    {:else if loadFailed}
+      <div class="fail" role="alert">
+        <span>Couldn't load today's activity.</span>
+        <button type="button" class="btn btn-secondary btn-sm" disabled={retrying} aria-busy={retrying || undefined} onclick={load}>Retry</button>
+      </div>
     {:else}
       <EmptyState compact icon="clock" title={filter === 'all' ? 'Nothing yet today' : `No ${LANES.find((l) => l.id === filter)?.label.toLowerCase()} today`} />
     {/if}
@@ -207,6 +220,16 @@
 </section>
 
 <style>
+  .fail {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 10px 14px;
+    padding: 24px 20px;
+    color: var(--ink-2);
+    font-size: calc(13.5px * var(--fs, 1));
+  }
   .td {
     display: flex;
     flex-direction: column;

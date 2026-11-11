@@ -46,6 +46,7 @@ export async function runClaude(opts: RunOptions): Promise<RunResult> {
     costUnits: 0,
     models: {},
     rate: null,
+    ctxTokens: null,
     denials: [],
     rateLimited: false,
     unavailable: false,
@@ -56,7 +57,7 @@ export async function runClaude(opts: RunOptions): Promise<RunResult> {
   let sawResult = false;
 
   // Claude Code bills ANTHROPIC_API_KEY whenever it is set, so it is set only when API billing is chosen.
-  const { ANTHROPIC_API_KEY: _inherited, ...env } = process.env;
+  const { ANTHROPIC_API_KEY: _inherited, ...env } = { ...process.env, ...opts.env };
   if (opts.apiKey) env.ANTHROPIC_API_KEY = opts.apiKey;
 
   const out = await spawnJsonLines({
@@ -76,12 +77,16 @@ export async function runClaude(opts: RunOptions): Promise<RunResult> {
         case 'system':
           if (d.subtype === 'init') emit({ kind: 'info', text: `model ${d.model}` });
           break;
-        case 'assistant':
+        case 'assistant': {
+          // The chat's size is what the model read on its last call. A sub-agent's calls are a chat of their own.
+          const u = d.message?.usage;
+          if (!d.parent_tool_use_id && u) res.ctxTokens = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
           for (const c of d.message?.content ?? []) {
             if (c.type === 'text' && c.text) emit({ kind: 'text', text: c.text });
             if (c.type === 'tool_use') emit({ kind: 'tool', text: describeTool(c.name, c.input) });
           }
           break;
+        }
         case 'rate_limit_event': {
           res.rate = parseClaudeRate(d.rate_limit_info ?? {});
           if (res.rate.status === 'rejected') res.rateLimited = true;
@@ -119,7 +124,11 @@ export async function runClaude(opts: RunOptions): Promise<RunResult> {
   });
 
   res.killed = out.killed;
-  if (!sawResult) {
+  if (out.timedOut) {
+    // The watchdog stopped it: a failed run, not a stop by the user.
+    res.ok = false;
+    res.error = out.timedOut;
+  } else if (!sawResult) {
     res.ok = false;
     res.error = out.killed ? 'stopped' : out.stderrTail || out.nonJson.join('\n') || `claude exited with code ${out.code}`;
     if (RATE_LIMIT_RE.test(res.error)) res.rateLimited = true;

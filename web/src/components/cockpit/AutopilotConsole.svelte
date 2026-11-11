@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
-  import { PROVIDER_SHORT, type AppState, type BoardView, type Project, type RunSummary } from '../../../../shared/types.ts';
+  import { tick, untrack } from 'svelte';
+  import { PROVIDER_SHORT, type AppState, type RunSummary } from '../../../../shared/types.ts';
   import Icon from '../Icon.svelte';
   import StopMenu from '../StopMenu.svelte';
   import Spinner from '../../ui/Spinner.svelte';
@@ -10,7 +10,8 @@
   import { api } from '../../lib/api.ts';
   import { app } from '../../lib/store.svelte.ts';
   import { media } from '../../lib/media.svelte.ts';
-  import { autopilot, pending } from '../../lib/actions.ts';
+  import { autopilot, cardPending, pending, steer } from '../../lib/actions.ts';
+  import { queue, useQueue } from '../../lib/queue.svelte.ts';
   import { clock, clockTight, countdownShort, modelName } from '../../lib/format.ts';
   import { monogram } from '../../lib/monogram.ts';
   import { projectIcon } from '../../lib/projectIcon.ts';
@@ -23,6 +24,8 @@
   // (the project is only a chip on it) with a dial for its five stages, then what it prints or what it takes next, and
   // how it runs (effort, account, which projects are on) along the foot. Every setting autopilot has is on this panel.
   let { s }: { s: AppState } = $props();
+
+  useQueue();
 
   const ap = $derived(autopilotView());
   const cur = $derived(s.autopilot.current && s.autopilot.current.taskId ? s.autopilot.current : null);
@@ -77,63 +80,71 @@
     return { tone: 'off', title: ap?.mode === 'paused' ? 'Paused' : 'Ready when you are', text: why || 'Start autopilot and it takes this card first.', href: null, link: '' };
   });
 
-  // ---- live output: the running task's run, found once per task, then its lines as they stream in ---------------------
+  // ---- live output: the card's run, found once per task (retried until it exists), then its lines as they stream in ----
   let runId = $state<number | null>(null);
-  let lookedFor = -1;
+  // The task `runId` belongs to, so a new task never shows the last one's lines.
+  let runFor = 0;
   $effect(() => {
     const task = cur?.taskId ?? 0;
     const live = working;
+    // A new run of the same task (a retry, the self-check) streams under an id this panel hasn't seen: look again.
+    const ended = runId !== null && !!app.finished[runId];
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let stale = false;
     untrack(() => {
-      if (!task || !live) {
+      if (!task) {
         runId = null;
-        lookedFor = -1;
+        runFor = 0;
         return;
       }
-      if (task === lookedFor && runId !== null) return;
-      lookedFor = task;
-      api.get<RunSummary[]>('/runs?limit=8&kind=task')
-        .then((list) => {
-          if (lookedFor === task) runId = list.find((r) => r.taskId === task && r.status === 'running')?.id ?? null;
-        })
-        .catch(() => {});
+      if (runFor !== task) {
+        runId = null;
+        runFor = task;
+      }
+      if (runId !== null && !(live && ended)) return;
+      const known = runId;
+      let attempt = 0;
+      const look = async () => {
+        try {
+          const list = await api.get<RunSummary[]>('/runs?limit=8&kind=task');
+          if (stale) return;
+          // A paused card has no running run: its latest one is the one to show.
+          const hit = list.find((r) => r.taskId === task && r.status === 'running' && r.id !== known) ?? (live ? undefined : list.find((r) => r.taskId === task));
+          if (hit) {
+            runId = hit.id;
+            return;
+          }
+        } catch {
+          if (stale) return;
+        }
+        // The run row may not exist yet: ask again, a little less often each time.
+        timer = setTimeout(look, Math.min(5000, 700 * 1.6 ** attempt++));
+      };
+      void look();
     });
-  });
-  // A new run of the task (a retry, the self-check) streams under an id this panel hasn't seen: look again.
-  $effect(() => {
-    void Object.keys(app.logs).length;
-    untrack(() => {
-      if (working && runId !== null && app.finished[runId]) lookedFor = -1;
-    });
+    return () => {
+      stale = true;
+      if (timer) clearTimeout(timer);
+    };
   });
   const lines = $derived(runId !== null ? (app.logs[runId] ?? []).slice(-30) : []);
   const GLYPH = { tool: '›', error: '!', info: '·', text: '' } as const;
 
-  // ---- up next: every enabled project's This week, in the order autopilot takes them --------------------------------
-  let weeks = $state<Record<number, string[]>>({});
-  function load(p: Project) {
-    api.get<BoardView>(`/projects/${p.id}/board`)
-      .then((v) => (weeks[p.id] = (v.lanes.find((l) => l.name.toLowerCase() === 'this week')?.cards ?? []).filter((c) => !c.checked).map((c) => c.title)))
-      .catch(() => (weeks[p.id] = []));
-  }
-  $effect(() => {
-    void enabled.map((p) => p.id).join(',');
-    untrack(() => enabled.forEach(load));
-  });
-  $effect(() => {
-    const e = app.lastBoardEvent;
-    if (!e) return;
-    untrack(() => {
-      const p = enabled.find((x) => x.id === e.projectId);
-      if (p) load(p);
-    });
-  });
-  const queue = $derived(
-    enabled.flatMap((p) =>
-      (weeks[p.id] ?? (s.boards.find((b) => b.projectId === p.id)?.next ? [s.boards.find((b) => b.projectId === p.id)!.next!] : []))
-        .filter((t) => !(cur && cur.projectId === p.id && t === cur.title))
-        .map((title) => ({ p, title, mark: monogram(p.name) })),
-    ),
+  // ---- up next: every enabled project's This week, in the order autopilot takes them (the shared queue read) ------------
+  const names = $derived(new Map(s.projects.map((p) => [p.id, p])));
+  const queued = $derived(
+    queue.view
+      ? queue.view.projects.flatMap((qp) => {
+          const p = names.get(qp.projectId);
+          return p ? qp.items.filter((i) => !i.running).map((i) => ({ p, title: i.title, mark: monogram(p.name) })) : [];
+        })
+      : enabled.flatMap((p) => {
+          const t = s.boards.find((b) => b.projectId === p.id)?.next;
+          return t && !(cur && cur.projectId === p.id && t === cur.title) ? [{ p, title: t, mark: monogram(p.name) }] : [];
+        }),
   );
+  // Cards past the ones the queue describes still count: they are "more in the queue".
+  const queueTotal = $derived(queue.view ? queue.view.projects.reduce((n, qp) => n + qp.total - qp.items.filter((i) => i.running).length, 0) : queued.length);
   const QUEUE_SHOWN = 8;
 
   // Output while a card runs, else what comes next; a tab picked by hand holds until autopilot starts or stops a card.
@@ -144,7 +155,33 @@
   });
   const tab = $derived(tabPick ?? (working || cur ? 'output' : 'queue'));
 
-  const pauseTip = $derived(working ? 'Pause after this card: it finishes first' : 'Pause autopilot');
+  const pauseLabel = $derived(working ? 'Pause after this card' : 'Pause');
+  const pauseTip = $derived(working ? 'The card finishes first, then autopilot pauses' : 'Pause autopilot');
+  const pauseBusy = $derived(pending.autopilot === 'pause' || pending.autopilot === 'pause-after');
+
+  // ---- steering: a note to the running card ---------------------------------------------------------------------
+  let note = $state('');
+  let noteEl = $state<HTMLTextAreaElement>();
+  function grow() {
+    if (!noteEl) return;
+    noteEl.style.height = 'auto';
+    noteEl.style.height = `${Math.min(noteEl.scrollHeight, 120)}px`;
+  }
+  async function send() {
+    if (!note.trim() || cardPending.steer) return;
+    if (await steer(note)) {
+      note = '';
+      await tick();
+      grow();
+    }
+  }
+  function noteKey(e: KeyboardEvent) {
+    // Enter sends; Shift+Enter (or an IME composing) is a new line.
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      void send();
+    }
+  }
   const startLabel = $derived(ap?.mode === 'paused' ? 'Resume' : 'Start autopilot');
 </script>
 
@@ -157,8 +194,8 @@
     {/if}
     <span class="sp"></span>
     {#if s.autopilot.enabled}
-      <button type="button" class="btn btn-secondary btn-sm" aria-label={pauseTip} aria-busy={pending.autopilot === 'pause' || undefined} disabled={!!pending.autopilot} use:tooltip={pauseTip} onclick={() => autopilot('pause')}>
-        {#if pending.autopilot === 'pause'}<Spinner size={14} />{:else}<Icon name="pause" size={14} />{/if}<span class="hide-phone">Pause</span>
+      <button type="button" class="btn btn-secondary btn-sm" aria-label={pauseLabel} aria-busy={pauseBusy || undefined} disabled={!!pending.autopilot} use:tooltip={pauseTip} onclick={() => autopilot(working ? 'pause-after' : 'pause')}>
+        {#if pauseBusy}<Spinner size={14} />{:else}<Icon name="pause" size={14} />{/if}<span class="hide-phone">{pauseLabel}</span>
       </button>
     {:else}
       <button type="button" class="btn btn-primary btn-sm" aria-busy={pending.autopilot === 'start' || undefined} disabled={!enabled.length || !!pending.autopilot} onclick={() => autopilot('start')}>
@@ -202,9 +239,10 @@
         </div>
       {:else if reason}
         <p class="rtext">{reason.text} {#if reason.href}<a class="link link-nav" href={reason.href}>{reason.link}</a>{/if}</p>
-      {:else if tags.length || cur?.why}
+      {:else if tags.length || cur?.why || cur?.chatOf}
         <div class="tags">
           {#each tags as t (t.kind)}<span class="ptag {t.kind}" use:tooltip={t.tip}>{t.t}</span>{/each}
+          {#if cur?.chatOf}<span class="ptag chat" title={cur.chatOf}>same chat as "{cur.chatOf}"</span>{/if}
           {#if cur?.why}<span class="why" title={cur.why}>{cur.why}</span>{/if}
         </div>
       {/if}
@@ -218,35 +256,59 @@
     </div>
   </div>
 
+  {#if working && cur}
+    <form class="steer" onsubmit={(e) => { e.preventDefault(); void send(); }}>
+      <div class="steer-row">
+        <textarea
+          bind:this={noteEl}
+          bind:value={note}
+          class="input"
+          rows="1"
+          maxlength="4000"
+          placeholder="Tell it something..."
+          aria-label="Note for the running card"
+          aria-describedby="steer-help"
+          readonly={cardPending.steer}
+          oninput={grow}
+          onkeydown={noteKey}
+        ></textarea>
+        <button type="submit" class="btn btn-secondary btn-icon" aria-label="Send note" aria-busy={cardPending.steer || undefined} disabled={!note.trim() || cardPending.steer} use:tooltip={'Send note · Enter'}>
+          {#if cardPending.steer}<Spinner size={15} />{:else}<Icon name="send" size={15} />{/if}
+        </button>
+      </div>
+      <p id="steer-help" class="hint">The note interrupts the current step and the same chat continues with it.</p>
+    </form>
+  {/if}
+
   <div class="detail">
     <div class="tabs" role="tablist" aria-label="Autopilot detail">
       <button type="button" role="tab" id="ap-tab-out" aria-controls="ap-pane" aria-selected={tab === 'output'} onclick={() => (tabPick = 'output')}>{working ? 'Live output' : 'Output'}</button>
-      <button type="button" role="tab" id="ap-tab-q" aria-controls="ap-pane" aria-selected={tab === 'queue'} onclick={() => (tabPick = 'queue')}>Up next{#if queue.length}<span class="n tabular">{queue.length}</span>{/if}</button>
+      <button type="button" role="tab" id="ap-tab-q" aria-controls="ap-pane" aria-selected={tab === 'queue'} onclick={() => (tabPick = 'queue')}>Up next{#if queued.length}<span class="n tabular">{queueTotal}</span>{/if}</button>
       <span class="sp"></span>
       {#if tab === 'output' && runId !== null}<a class="link small" href="#/runs/{runId}">Full log <Icon name="external" size={12} /></a>{/if}
-      {#if tab === 'queue' && queue.length}<a class="link small" href="#/queue">Queue <Icon name="chevron" size={12} /></a>{/if}
+      {#if tab === 'queue' && queued.length}<a class="link small" href="#/queue">Queue <Icon name="chevron" size={12} /></a>{/if}
     </div>
 
     <div id="ap-pane" class="pane" role="tabpanel" aria-labelledby={tab === 'output' ? 'ap-tab-out' : 'ap-tab-q'}>
       {#if tab === 'output'}
-        {#if working && cur}
+        {#if cur}
           <!-- The newest line sits at the bottom; older ones scroll off the top. -->
           <ol class="term" aria-label="Live output" aria-live="off">
             {#each lines as l, i (i)}
               <li class="ln {l.kind}"><span class="at tabular">{l.at ? clockTight(l.at) : ''}</span><span class="g" aria-hidden="true">{GLYPH[l.kind]}</span><span class="lt">{l.line}</span></li>
             {:else}
-              <li class="ln info"><span class="at tabular">{clockTight(cur.startedAt)}</span><span class="g" aria-hidden="true">·</span><span class="lt">{cur.step}…</span></li>
+              <li class="ln info"><span class="at tabular">{clockTight(cur.startedAt)}</span><span class="g" aria-hidden="true">·</span><span class="lt">{working ? `${cur.step}…` : `Paused · ${cur.step}`}</span></li>
             {/each}
           </ol>
         {:else}
           <div class="empty">
             <strong>Nothing running</strong>
-            <span>{cur ? 'It carries on from its last step when you resume.' : "The last card's output is in its run, under Today."}</span>
+            <span>The last card's output is in its run, under Today.</span>
           </div>
         {/if}
-      {:else if queue.length}
+      {:else if queued.length}
         <ol class="queue" aria-label="Cards autopilot takes next">
-          {#each queue.slice(0, QUEUE_SHOWN) as q, i (`${q.p.id}:${q.title}:${i}`)}
+          {#each queued.slice(0, QUEUE_SHOWN) as q, i (`${q.p.id}:${q.title}:${i}`)}
             <li class:first={i === 0}>
               <span class="qn tabular">{i + 1}</span>
               <span class="mono sm" style="--c: {q.mark.color}" aria-hidden="true" use:projectIcon={q.p.id}>{q.mark.letters}</span>
@@ -255,7 +317,7 @@
             </li>
           {/each}
         </ol>
-        {#if queue.length > QUEUE_SHOWN}<a class="link link-nav more" href="#/queue">{queue.length - QUEUE_SHOWN} more in the queue</a>{/if}
+        {#if queueTotal > Math.min(queued.length, QUEUE_SHOWN)}<a class="link link-nav more" href="#/queue">{queueTotal - Math.min(queued.length, QUEUE_SHOWN)} more in the queue</a>{/if}
       {:else}
         <div class="empty">
           <strong>Nothing queued</strong>
@@ -524,6 +586,31 @@
   }
   .ptag.model::before {
     background: var(--usage);
+  }
+  .ptag.chat {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .steer {
+    padding: 0 20px 12px;
+  }
+  .steer-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+  }
+  .steer textarea.input {
+    flex: 1;
+    min-width: 0;
+    min-height: 40px;
+    max-height: 120px;
+    resize: none;
+    padding: 9px 12px;
+  }
+  .steer .hint {
+    margin-top: 6px;
+    font-size: calc(12px * var(--fs, 1));
   }
   .why {
     flex: 1 1 120px;

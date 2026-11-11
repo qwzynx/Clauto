@@ -2,10 +2,11 @@
 // and keeps it running, shows Clauto in its own window and the desktop widget (desktop/widget.js) as another, and
 // stays in the tray when its window is closed, so phones and the widget keep reaching the server.
 // The server asks for the windows over the utility process's message port (server/src/shell.ts).
-import { app, BrowserWindow, Menu, Tray, dialog, nativeImage, nativeTheme, session, shell, utilityProcess } from 'electron';
-import { appendFileSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { app, Menu, Tray, dialog, nativeImage, session, utilityProcess } from 'electron';
+import { appendFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { mainWindow } from '../desktop/window.js';
 import { hideWidget, showWidget } from '../desktop/widget.js';
 import { oldService, setStartsAtLogin, startAtLoginByDefault, startsAtLogin } from './startup.js';
 
@@ -133,81 +134,22 @@ function fromServer(m) {
 
 // Clauto's window
 
-let win = null;
-const boundsFile = () => join(app.getPath('userData'), 'window.json');
+/** Someone asked to see it (tray, second launch, the server) before the app was up: the first window then shows. */
+let wanted = false;
+const window = mainWindow({ origin, url: `${origin}/?win=app`, icon: icon(256), dev, hideOnClose: true, isQuitting: () => quitting });
 
-function savedBounds() {
-  try {
-    const b = JSON.parse(readFileSync(boundsFile(), 'utf8'));
-    return { width: b.width, height: b.height, x: b.x, y: b.y, maximized: b.maximized === true };
-  } catch {
-    return { width: 1280, height: 860, maximized: false };
-  }
-}
-function saveBounds() {
-  if (!win || win.isDestroyed()) return;
-  try {
-    writeFileSync(boundsFile(), JSON.stringify({ ...win.getNormalBounds(), maximized: win.isMaximized() }));
-  } catch {
-    // the size just isn't remembered
-  }
-}
-
-function createWindow(show) {
-  const { maximized, ...bounds } = savedBounds();
-  win = new BrowserWindow({
-    ...bounds,
-    minWidth: 360,
-    minHeight: 480,
-    title: 'Clauto',
-    icon: icon(256),
-    show: false,
-    // The page's own background (theme-color in web/index.html), so nothing flashes white before it draws.
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#111110' : '#f5f5f2',
-    autoHideMenuBar: true,
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true },
-  });
-  if (!dev && process.platform !== 'darwin') win.removeMenu();
-  if (maximized) win.maximize();
-  win.once('ready-to-show', () => show && win.show());
-  // Closing it leaves Clauto running in the tray; quitting is in the tray's menu.
-  win.on('close', (e) => {
-    saveBounds();
-    if (quitting) return;
-    e.preventDefault();
-    win.hide();
-  });
-  win.on('closed', () => (win = null));
-
-  const wc = win.webContents;
-  // Only Clauto's own pages in the window; everything else opens in the browser.
-  wc.on('will-navigate', (e, to) => {
-    if (sameOrigin(to)) return;
-    e.preventDefault();
-    if (/^https?:/.test(to)) void shell.openExternal(to);
-  });
-  wc.setWindowOpenHandler(({ url: to }) => {
-    if (/^https?:/.test(to)) void shell.openExternal(to);
-    return { action: 'deny' };
-  });
-  // The server not answering yet, or restarting: try again until it does.
-  wc.on('did-fail-load', (_e, code, _desc, _url, mainFrame) => {
-    if (mainFrame && code !== -3) setTimeout(() => win?.loadURL(`${origin}/`), 1000);
-  });
-  void win.loadURL(`${origin}/`);
-}
-
+/** Bring the window forward, before or after the server is up; asking twice never makes a second one. */
 function showWindow() {
-  if (!win) return createWindow(true);
-  if (win.isMinimized()) win.restore();
-  win.show();
-  win.focus();
+  wanted = true;
+  window.show();
 }
 
 // The tray
 
 let tray = null;
-const iconFile = () => join(root, 'web/dist/icon-192.png');
+function iconFile() {
+  return join(root, 'web/dist/icon-192.png');
+}
 /** Clauto's icon at `size` logical pixels, sharp on high-density screens too. */
 function icon(size) {
   const full = nativeImage.createFromPath(iconFile());
@@ -287,5 +229,6 @@ app.whenReady().then(async () => {
     const end = Date.now() + UP_TIMEOUT_MS;
     while (!(await up()) && Date.now() < end && server) await sleep(250);
   }
-  createWindow(!hidden);
+  // Started hidden (at login) it stays in the tray, unless someone asked for the window meanwhile.
+  if (wanted || !hidden) window.show();
 });

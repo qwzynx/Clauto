@@ -5,36 +5,52 @@
   import Segmented from '../components/Segmented.svelte';
   import Gauge from '../ui/Gauge.svelte';
   import Select from '../ui/Select.svelte';
+  import ErrorState from '../ui/ErrorState.svelte';
   import { api } from '../lib/api.ts';
   import { app, providers } from '../lib/store.svelte.ts';
-  import { persisted } from '../lib/prefs.svelte.ts';
-  import { clockTime, pct } from '../lib/format.ts';
+  import { PREF, persistedFrom } from '../lib/prefs.svelte.ts';
+  import { clockTime, pct, weekdayShort } from '../lib/format.ts';
   import { monogram } from '../lib/monogram.ts';
   import { projectIcon } from '../lib/projectIcon.ts';
 
   // Insights: the numbers that matter at a glance, usage over time, how good the estimates are, what got done, where
   // the usage went, and where the window and the week are heading.
   const s = $derived(app.state!);
-  const period = persisted<'day' | 'week'>('clauto.insights.period', 'week');
-  const measure = persisted<'window' | 'week'>('clauto.insights.measure', 'window');
-  const picked = persisted<Provider>('clauto.insights.provider', 'claude');
+  const period = persistedFrom<'day' | 'week'>(PREF.insightsPeriod, 'clauto.insights.period', 'week');
+  const measure = persistedFrom<'window' | 'week'>(PREF.insightsMeasure, 'clauto.insights.measure', 'window');
+  const picked = persistedFrom<Provider>(PREF.insightsProvider, 'clauto.insights.provider', 'claude');
   const provider = $derived<Provider>(providers().includes(picked.value) ? picked.value : (providers()[0] ?? 'claude'));
   const DAY = 864e5;
   const span = $derived(period.value === 'day' ? DAY : 7 * DAY);
-  const from = $derived(app.now - span);
+  // The minute clock: the charts need the time to the minute, not every second.
+  const from = $derived(app.minute - span);
 
   // The runs the by-project and by-model breakdowns and the daily trends count, newest first.
   let runs = $state<RunSummary[]>([]);
+  let runsError = $state('');
+  let runsBusy = $state(false);
+  // `slim` leaves the prompt and reply text out: only the numbers are used here.
+  async function loadRuns() {
+    runsBusy = true;
+    try {
+      runs = await api.get<RunSummary[]>('/runs?limit=500&slim=1');
+      runsError = '';
+    } catch (e) {
+      runsError = e instanceof Error ? e.message : 'Request failed';
+    } finally {
+      runsBusy = false;
+    }
+  }
   $effect(() => {
-    void Object.keys(app.finished).length;
-    untrack(() => api.get<RunSummary[]>('/runs?limit=500').then((r) => (runs = r)).catch(() => {}));
+    void app.runsDone;
+    untrack(loadRuns);
   });
   const done = $derived(runs.map((r) => app.finished[r.id] ?? r).filter((r) => r.status !== 'running'));
   const inPeriod = $derived(done.filter((r) => r.startedAt >= from && r.provider === provider));
 
   // ---- the four numbers ----
   const startOf = (t: number) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
-  const days7 = $derived(Array.from({ length: 7 }, (_, i) => startOf(app.now) - (6 - i) * DAY));
+  const days7 = $derived(Array.from({ length: 7 }, (_, i) => startOf(app.minute) - (6 - i) * DAY));
   const perDay = <T,>(fn: (rs: RunSummary[]) => T) => days7.map((d) => fn(done.filter((r) => r.startedAt >= d && r.startedAt < d + DAY)));
   const spark = (vals: number[]) => {
     const max = Math.max(...vals), min = Math.min(...vals);
@@ -77,7 +93,7 @@
   const series = $derived((provider === 'codex' ? s.stats.codexUsageSeries : provider === 'antigravity' ? s.stats.antigravityUsageSeries : s.stats.usageSeries).filter((p) => p.t >= from));
   const lim = $derived(limitsFor(s.settings, provider));
   const usage = $derived(s.providerUsage[provider]);
-  const budget = $derived(measure.value === 'window' ? lim.windowBudgetPct : weekCapToday(lim, new Date(app.now), usage.week.resetsAt));
+  const budget = $derived(measure.value === 'window' ? lim.windowBudgetPct : weekCapToday(lim, new Date(app.minute), usage.week.resetsAt));
   const W = 700, H = 220;
   const chart = $derived.by(() => {
     const pts = series.map((p) => ({ t: p.t, v: measure.value === 'window' ? p.window : p.week })).filter((p) => p.v !== null) as { t: number; v: number }[];
@@ -87,7 +103,7 @@
     // readings would invent values in between). The last one runs on to now.
     let line = '';
     pts.forEach((p, i) => (line += i ? ` H ${x(p.t).toFixed(1)} V ${y(p.v).toFixed(1)}` : `M ${x(p.t).toFixed(1)} ${y(p.v).toFixed(1)}`));
-    if (pts.length) line += ` H ${x(app.now).toFixed(1)}`;
+    if (pts.length) line += ` H ${x(app.minute).toFixed(1)}`;
     const area = pts.length ? `${line} V ${H} H ${x(pts[0].t).toFixed(1)} Z` : '';
     const peak = pts.reduce<{ t: number; v: number } | null>((m, p) => (!m || p.v > m.v ? p : m), null);
     const over = pts.filter((p, i) => p.v >= budget && (i === 0 || pts[i - 1].v < budget)).length;
@@ -97,8 +113,8 @@
       area,
       grid: (period.value === 'day' ? ticks.slice(1, -1) : days7.slice(1)).map((t) => `M ${x(t).toFixed(1)} 0 V ${H}`).join(' '),
       budgetY: y(budget),
-      peak: peak ? { left: `${Math.min(92, Math.max(8, (x(peak.t) / W) * 100)).toFixed(1)}%`, text: `${pct(peak.v, 0)} · ${new Date(peak.t).toLocaleDateString([], { weekday: 'short' })} ${clockTime(peak.t)}` } : null,
-      labels: ticks.map((t) => (period.value === 'day' ? clockTime(t) : new Date(t).toLocaleDateString([], { weekday: 'short' }))),
+      peak: peak ? { left: `${Math.min(92, Math.max(8, (x(peak.t) / W) * 100)).toFixed(1)}%`, text: `${pct(peak.v, 0)} · ${weekdayShort(peak.t)} ${clockTime(peak.t)}` } : null,
+      labels: ticks.map((t) => (period.value === 'day' ? clockTime(t) : weekdayShort(t))),
       over,
       empty: pts.length < 2,
       aria: pts.length ? `${PROVIDER_SHORT[provider]} ${measure.value === 'window' ? '5-hour window' : 'week'} use over the last ${period.value === 'day' ? '24 hours' : '7 days'}${peak ? `, peaking at ${pct(peak.v, 0)}` : ''}${over ? `; it passed the ${budget}% line ${over} ${over === 1 ? 'time' : 'times'}` : ''}.` : 'No readings yet',
@@ -126,7 +142,7 @@
     const top = Math.max(1, ...ds.map((d) => d.done + d.testing + d.blocked));
     const h = (n: number) => `${((n / top) * 100).toFixed(1)}%`;
     return {
-      days: ds.map((d) => ({ day: new Date(`${d.day}T12:00:00`).toLocaleDateString([], { weekday: 'short' }), done: h(d.done), testing: h(d.testing), blocked: h(d.blocked), tip: `${d.done} done, ${d.testing} to testing, ${d.blocked} blocked` })),
+      days: ds.map((d) => ({ day: weekdayShort(new Date(`${d.day}T12:00:00`).getTime()), done: h(d.done), testing: h(d.testing), blocked: h(d.blocked), tip: `${d.done} done, ${d.testing} to testing, ${d.blocked} blocked` })),
       done: ds.reduce((n, d) => n + d.done, 0),
       testing: ds.reduce((n, d) => n + d.testing, 0),
       blocked: ds.reduce((n, d) => n + d.blocked, 0),
@@ -169,11 +185,11 @@
   const fc = $derived(s.forecast?.[provider]);
   const heading = $derived.by(() => {
     const w = usage.window.usedPct, wk = usage.week.usedPct;
-    const hoursLeft = usage.window.resetsAt ? Math.max(0, (usage.window.resetsAt - app.now) / 36e5) : 0;
+    const hoursLeft = usage.window.resetsAt ? Math.max(0, (usage.window.resetsAt - app.minute) / 36e5) : 0;
     const winTo = w !== null && fc?.window.ratePerHour ? Math.min(100, w + fc.window.ratePerHour * hoursLeft) : w;
     const weekTo = fc?.week.projectedPct ?? wk;
-    const weekCap = weekCapToday(lim, new Date(app.now), usage.week.resetsAt);
-    const day = (t: number) => `${new Date(t).toLocaleDateString([], { weekday: 'short' })} ${clockTime(t)}`;
+    const weekCap = weekCapToday(lim, new Date(app.minute), usage.week.resetsAt);
+    const day = (t: number) => `${weekdayShort(t)} ${clockTime(t)}`;
     return [
       {
         label: provider === 'codex' ? 'Usage window' : '5-hour window', value: w, limit: lim.windowBudgetPct,
@@ -193,7 +209,7 @@
 
 <header class="ihead">
   <div>
-    <h1 tabindex="-1">Insights</h1>
+    <h1 id="page-title" tabindex="-1">Insights</h1>
     <p>How your usage, estimates and cards add up.</p>
   </div>
   <div class="ictl">
@@ -203,6 +219,10 @@
     {/if}
   </div>
 </header>
+
+{#if runsError}
+  <ErrorState compact title="Couldn't load the run breakdowns" description={runsError} onretry={loadRuns} retrying={runsBusy} />
+{/if}
 
 <div class="kpis">
   {#each kpis as k (k.label)}

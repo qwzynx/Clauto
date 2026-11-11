@@ -88,7 +88,7 @@
             </div>
             {#if c.ready > 0}
               <button type="button" class="btn btn-primary btn-sm push" aria-label="Review and push {c.p.name}: {c.ready} ready" use:tooltip={`Review & push · ${c.ready} finished ${c.ready === 1 ? 'branch' : 'branches'}`} onclick={() => ship(c.p)}>
-                <Icon name="arrow-up" size={13} />Push {c.ready}
+                <Icon name="arrow-up" size={13} />Review & push {c.ready}
               </button>
             {/if}
           </div>
@@ -113,7 +113,7 @@
             <RunMenu project={c.p} compact />
             <TerminalButton project={c.p} label="Terminal" />
             {#if c.ready === 0}
-              <button type="button" class="btn btn-secondary btn-sm" aria-label="Review and push {c.p.name}" use:tooltip={'Review & push'} onclick={() => ship(c.p)}><Icon name="arrow-up" size={13} />Push</button>
+              <button type="button" class="btn btn-secondary btn-sm" aria-label="Review and push {c.p.name}" use:tooltip={'Review & push'} onclick={() => ship(c.p)}><Icon name="arrow-up" size={13} />Review & push</button>
             {/if}
           </div>
         </li>

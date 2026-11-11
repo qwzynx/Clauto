@@ -1,22 +1,26 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import Icon from '../components/Icon.svelte';
   import { app, reconnect } from '../lib/store.svelte.ts';
   import { ago } from '../lib/format.ts';
 
   // After 15s without the event stream: say so, and offer a retry. (The top bar shows the amber chip before that.)
   let trying = $state(false);
+  let tryTimer: ReturnType<typeof setTimeout> | undefined;
   function retry() {
     trying = true;
     reconnect();
-    setTimeout(() => (trying = false), 1500);
+    clearTimeout(tryTimer);
+    tryTimer = setTimeout(() => (trying = false), 1500);
   }
+  onDestroy(() => clearTimeout(tryTimer));
 </script>
 
 {#if app.link === 'offline'}
   <div class="banner" role="status">
     <Icon name="wifi-off" size={16} />
     <p class="msg">
-      Can't reach Clauto at <span class="host">{location.host}</span>. Retrying every 3s{app.lastMessageAt ? ` · last update ${ago(app.lastMessageAt, app.now)}` : ''}
+      Can't reach Clauto at <span class="host">{location.host}</span>. Reconnecting{app.lastMessageAt ? ` · last update ${ago(app.lastMessageAt, app.now)}` : ''}
     </p>
     <button class="btn btn-sm" type="button" onclick={retry} aria-busy={trying} disabled={trying}>Retry now</button>
   </div>

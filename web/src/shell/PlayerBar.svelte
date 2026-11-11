@@ -43,7 +43,7 @@
   const gaugeLabel = $derived(meters.map((m) => `${m.name} ${pct(m.g.value)}`).join(', '));
 
   function main() {
-    if (enabled) void autopilot('pause');
+    if (enabled) void autopilot(ap?.working ? 'pause-after' : 'pause');
     else void autopilot('start');
   }
 </script>
@@ -62,19 +62,19 @@
       <div class="btns">
         {#if !media.phone}
           <span class="stop-slot">
-            {#if ap.stoppable}<StopMenu small working={ap.mode === 'working'} tip={ap.mode === 'working' ? '' : 'Give up on the paused task'} onstopnow={() => openStatus(true)} />{/if}
+            {#if ap.stoppable}<StopMenu small working={ap.mode === 'working'} tip={ap.mode === 'working' ? '' : 'Give up on the paused card'} onstopnow={() => openStatus(true)} />{/if}
           </span>
         {/if}
         <button
           type="button"
           class="play"
-          aria-label={enabled ? (ap.working ? 'Pause after this card' : 'Pause autopilot') : ap.mode === 'paused' ? 'Resume autopilot' : 'Start autopilot'}
+          aria-label={enabled ? (ap.working ? 'Pause after this card' : 'Pause') : ap.mode === 'paused' ? 'Resume autopilot' : 'Start autopilot'}
           aria-busy={!!pending.autopilot || undefined}
           disabled={!enabled && !anyEnabled}
           use:tooltip={enabled ? (ap.working ? 'Pause after this card' : 'Pause') : ap.mode === 'paused' ? 'Resume' : 'Start autopilot'}
           onclick={main}
         >
-          {#if pending.autopilot === 'start' || pending.autopilot === 'pause'}<Spinner size={16} />{:else}<Icon name={enabled ? 'pause' : 'play'} size={17} fill={!enabled} />{/if}
+          {#if pending.autopilot === 'start' || pending.autopilot === 'pause' || pending.autopilot === 'pause-after'}<Spinner size={16} />{:else}<Icon name={enabled ? 'pause' : 'play'} size={17} fill={!enabled} />{/if}
         </button>
         {#if !media.phone}
           <button type="button" class="effort" onclick={() => openStatus()} use:tooltip={'Effort and which account autopilot runs on'}>Effort <strong>{effort}</strong></button>

@@ -19,11 +19,14 @@
   import Queue from './routes/Queue.svelte';
   import Project from './routes/Project.svelte';
   import Privacy from './routes/Privacy.svelte';
-  import Widget from './routes/Widget.svelte';
+  import RouteSkeleton from './ui/RouteSkeleton.svelte';
   import { announceUpdate, checkUpdates, observeUpdate } from './lib/updates.svelte.ts';
   import { findSecureAddress, install, offerInstall } from './lib/install.svelte.ts';
 
-  onMount(() => { announceUpdate(); return connect(); });
+  onMount(() => {
+    announceUpdate();
+    return connect();
+  });
 
   // The hidden primitives page exists only in dev: the dynamic import is dead code in production, so Vite drops the chunk.
   let Kit = $state<Component | null>(null);
@@ -38,6 +41,14 @@
     import('./routes/Terminal.svelte').then((m) => (TerminalPage = m.default), (e: Error) => (terminalError = e.message));
   }
 
+  // The widget page is only ever shown in the widget's own window, so the main window never loads it.
+  let WidgetPage = $state<Component | null>(null);
+  let widgetError = $state('');
+  function loadWidgetPage() {
+    widgetError = '';
+    import('./routes/Widget.svelte').then((m) => (WidgetPage = m.default), (e: Error) => (widgetError = e.message));
+  }
+
   const page = $derived(route.parts[0] ?? '');
   const arg = $derived(route.parts[1]);
   const isId = (s: string | undefined) => !!s && /^\d+$/.test(s);
@@ -45,6 +56,7 @@
   const shared = $derived(page !== '_kit');
   $effect(() => {
     if (page === 'terminal' && !TerminalPage && !terminalError) loadTerminalPage();
+    if (page === 'widget' && !WidgetPage && !widgetError) loadWidgetPage();
   });
 
   let checkedUpdates = false;
@@ -74,7 +86,11 @@
 
 {#if page === 'widget'}
   <!-- The desktop widget's own window (server/src/widget.ts): no shell, no page around it. It says when it needs a sign-in. -->
-  <Widget />
+  {#if WidgetPage}
+    <WidgetPage />
+  {:else if widgetError}
+    <div class="term-fail"><ErrorState title="Couldn't load the widget" description={widgetError} onretry={loadWidgetPage} /></div>
+  {/if}
 {:else if app.auth.needed}
   <!-- The policy is static text: it can be read before signing in (the login page links to it). -->
   {#if page === 'privacy'}
@@ -89,6 +105,8 @@
     <div class="term-fail"><ErrorState title="Couldn't load the terminal" description={terminalError} onretry={loadTerminalPage} /></div>
   {:else if app.state && TerminalPage}
     <TerminalPage projectId={Number(arg)} />
+  {:else}
+    <RouteSkeleton />
   {/if}
   <Toasts />
 {:else}

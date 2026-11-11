@@ -3,6 +3,7 @@ import path, { resolve } from 'node:path';
 import { existsSync, rmSync } from 'node:fs';
 import { canonical } from '../paths.ts';
 import { isWin } from '../platform.ts';
+import { chatTag } from './branches.ts';
 
 /** Commit hooks (tests, linters) and network operations can take a while; everything else is quick. */
 const SLOW_GIT = new Set(['commit', 'push', 'fetch', 'pull', 'ls-remote']);
@@ -11,7 +12,8 @@ export function git(cwd: string, args: string[], opts: { raw?: boolean } = {}): 
   const slow = SLOW_GIT.has(args.find((a) => !a.startsWith('-')) ?? '');
   return new Promise((resolve) => {
     // Unattended: a credential or host-key prompt must fail the command, not wait for a person who isn't there.
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true' };
+    // Read-only calls (status) never take the index lock, which the AI's own git commands may be holding.
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', GIT_OPTIONAL_LOCKS: '0' };
     execFile('git', args, { cwd, env, timeout: slow ? 600_000 : 60_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
       const code = error ? (typeof (error as any).code === 'number' ? (error as any).code : 1) : 0;
       const out = stdout.toString();
@@ -149,6 +151,12 @@ export async function checkoutTaskBranch(dir: string, base: string, branch: stri
   await ok(dir, ['checkout', '-b', branch]);
 }
 
+/** Start a new branch at the checked-out commit and move onto it, keeping the working tree as it is. */
+export async function forkBranch(dir: string, name: string) {
+  if (!name.startsWith('clauto/')) throw new Error(`refusing to create non-clauto branch ${name}`);
+  await ok(dir, ['checkout', '-b', name]);
+}
+
 export async function checkout(dir: string, branch: string) {
   await ok(dir, ['checkout', branch]);
 }
@@ -269,7 +277,7 @@ export function cleanMessage(message: string): string {
 
 /** Card title as a commit subject. */
 export function subjectFrom(title: string): string {
-  return title.replace(/%%.*?%%/g, '').replace(/\s+/g, ' ').trim() || 'Update';
+  return chatTag(title).text.replace(/%%.*?%%/g, '').replace(/\s+/g, ' ').trim() || 'Update';
 }
 
 const WIP_PREFIX = 'clauto(wip):';
@@ -279,6 +287,11 @@ const PARKED = /^Parked: /m;
 /** A blocked round's partial work, committed on the task branch so the checkout stays clean. */
 export function wipMessage(title: string, reason: string, cardId?: string): string {
   return `${WIP_PREFIX} ${subjectFrom(title)}\n\nBlocked: ${reason}${cardId ? `\n\nCard: ${cardId}` : ''}`;
+}
+
+/** What a skipped card's partial work is kept as on its branch, until the card is taken up again. */
+export function skipMessage(title: string, cardId: string): string {
+  return `${WIP_PREFIX} ${subjectFrom(title)}\n\nSkipped by the user.\n\nCard: ${cardId}`;
 }
 
 /**
@@ -448,7 +461,9 @@ export async function diffStat(dir: string, base: string): Promise<string> {
 /** Only ever pushes the given clauto/* branch, never with --force. */
 export async function pushBranch(dir: string, branch: string): Promise<void> {
   if (!branch.startsWith('clauto/')) throw new Error(`refusing to push non-clauto branch ${branch}`);
-  await ok(dir, ['push', '-u', 'origin', branch]);
+  const remote = await pushRemote(dir);
+  if (!remote) throw new Error('no remote to push to');
+  await ok(dir, ['push', '-u', remote, branch]);
 }
 
 /** Words that never make a branch name more telling. */

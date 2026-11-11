@@ -1,6 +1,10 @@
 <script lang="ts">
-  // Six single-digit cells: auto-advance, Backspace steps back, arrows move, a pasted PIN fills the cells,
-  // and `onsubmit` fires when they are all full (or on Enter).
+  import { tick } from 'svelte';
+
+  // A PIN is 6 to 12 digits. The cells start at six and grow by one as digits are typed or pasted (up to twelve), so a
+  // longer PIN can be entered. Auto-advance, Backspace steps back, arrows move, a pasted PIN fills the cells. Nothing
+  // submits by itself (a 6-digit prefix of a longer PIN would be wrong): `onsubmit` fires on Enter, and the page's own
+  // button covers the rest.
   let {
     digits = $bindable<string[]>(['', '', '', '', '', '']),
     invalid = false,
@@ -10,18 +14,40 @@
     onsubmit,
   }: { digits?: string[]; invalid?: boolean; disabled?: boolean; shaking?: boolean; label?: string; onsubmit: () => void } = $props();
 
+  const MIN = 6;
+  const MAX = 12;
   let cells: HTMLInputElement[] = [];
-  const n = 6;
 
   export function focusFirst() {
     cells[0]?.focus();
   }
 
+  /** Keep one empty cell after the last digit (at least six cells, at most twelve); reset to six when emptied. */
+  function fit() {
+    let last = -1;
+    digits.forEach((d, i) => d && (last = i));
+    const want = Math.min(MAX, Math.max(MIN, last + 2));
+    if (digits.length < want) while (digits.length < want) digits.push('');
+    else if (digits.length > want) digits.splice(want);
+  }
+  $effect(() => {
+    // The page resets the PIN by assigning a fresh array of six: make sure whatever it holds is a valid shape.
+    void digits.length;
+    fit();
+  });
+
+  async function focusAt(i: number) {
+    await tick();
+    cells[Math.min(i, digits.length - 1)]?.focus();
+  }
+
   function fill(from: number, text: string) {
-    const d = text.replace(/\D/g, '').slice(0, n - from);
+    const d = text.replace(/\D/g, '').slice(0, MAX - from);
     if (!d) return false;
+    while (digits.length < from + d.length) digits.push('');
     d.split('').forEach((ch, j) => (digits[from + j] = ch));
-    cells[Math.min(n - 1, from + d.length)]?.focus();
+    fit();
+    void focusAt(from + d.length);
     return true;
   }
 
@@ -32,28 +58,26 @@
     else {
       digits[i] = v;
       el.value = v;
-      if (v && i < n - 1) cells[i + 1]?.focus();
+      fit();
+      if (v && i < MAX - 1) void focusAt(i + 1);
     }
-    if (digits.every(Boolean)) onsubmit();
   }
 
   function onpaste(i: number, e: ClipboardEvent) {
     const t = e.clipboardData?.getData('text') ?? '';
-    if (fill(i, t)) {
-      e.preventDefault();
-      if (digits.every(Boolean)) onsubmit();
-    }
+    if (fill(i, t)) e.preventDefault();
   }
 
   function onkeydown(i: number, e: KeyboardEvent) {
     if (e.key === 'Backspace' && !digits[i] && i > 0) {
       e.preventDefault();
       digits[i - 1] = '';
+      fit();
       cells[i - 1]?.focus();
     } else if (e.key === 'ArrowLeft' && i > 0) {
       e.preventDefault();
       cells[i - 1]?.focus();
-    } else if (e.key === 'ArrowRight' && i < n - 1) {
+    } else if (e.key === 'ArrowRight' && i < digits.length - 1) {
       e.preventDefault();
       cells[i + 1]?.focus();
     } else if (e.key === 'Enter') {
@@ -73,8 +97,8 @@
       type="password"
       inputmode="numeric"
       autocomplete={i === 0 ? 'one-time-code' : 'off'}
-      maxlength={n}
-      aria-label="PIN digit {i + 1}"
+      maxlength={MAX}
+      aria-label="PIN digit {i + 1} of {digits.length}"
       aria-invalid={invalid || undefined}
       {disabled}
       oninput={(e) => oninput(i, e)}
@@ -88,6 +112,7 @@
 <style>
   .pin {
     display: flex;
+    flex-wrap: wrap;
     justify-content: center;
     gap: 8px;
   }

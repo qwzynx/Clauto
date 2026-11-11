@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
+  import { monogram } from '../lib/monogram.ts';
+  import { projectIcon } from '../lib/projectIcon.ts';
   import { PROVIDERS, PROVIDER_NAMES, PROVIDER_SHORT, type BoardView, type Effort, type Project, type ProjectConfig, type Provider, type ProviderMode } from '../../../shared/types.ts';
   import { api, ApiError } from '../lib/api.ts';
   import { app, providers, toast } from '../lib/store.svelte.ts';
@@ -51,6 +53,15 @@
     allowPush: false,
     autoDone: false,
     enabled: true,
+    chat: 'auto',
+    chatMaxCards: 5,
+    selfCheck: 'inherit',
+    testTimeoutMin: 20,
+    testAttempts: 3,
+    ideas: true,
+    env: {},
+    dailyCardLimit: 0,
+    iconFile: '',
   };
 
   let form = $state<ProjectConfig>({ ...blank });
@@ -90,8 +101,23 @@
   let deleteAsk = $state(false);
   let deleting = $state(false);
   let deleteError = $state('');
+  // What the form says when a save is refused, shown at the top of the form (and focused) as well as in the toast.
+  let saveError = $state('');
+  // Defaults, models and branch names are only suggestions; the form works without them.
+  let suggestFailed = $state(false);
+  // The environment as typed, one NAME=value per line; form.env follows it while every line is valid.
+  let envText = $state('');
+  // A new project started from another one's settings (#/projects/new?from=<id>), and what the form started as.
+  let startedFrom = $state('');
+  let startForm = $state.raw<ProjectConfig>({ ...blank });
+  // What the live checks of the folder and board paths found, while typing.
+  let pathNotes = $state<{ dir: { ok: boolean; text: string } | null; kanbanPath: { ok: boolean; text: string } | null }>({ dir: null, kanbanPath: null });
+  // Bumped after a save so the icon beside the Icon field is read again.
+  let iconRev = $state(0);
 
   const project = $derived(id === null ? undefined : app.state?.projects.find((p) => p.id === id));
+  const fromId = $derived(id === null && route.query.from ? Number(route.query.from) : null);
+  const fromProject = $derived(fromId ? app.state?.projects.find((p) => p.id === fromId) : undefined);
   const ready = $derived(app.state?.boards.find((b) => b.projectId === id)?.ready ?? 0);
 
   // ---- load the form once per project (the store may still be loading on a direct visit) ----
@@ -100,15 +126,29 @@
   $effect(() => {
     const p = project;
     const want = id;
+    const from = fromProject;
+    const wantFrom = fromId;
     untrack(() => {
-      if (want === loadedFor) return;
+      if (want === loadedFor && !(want === null && wantFrom && from && !startedFrom)) return;
       if (want === null) {
+        // Waiting for the store to know the project whose settings are copied.
+        if (wantFrom && !from && !app.state) return;
         loadedFor = null;
         pending = null;
         fresh = null;
-        form = { ...blank };
-        pinModel = false;
-        baseline = norm(form, false);
+        if (from) {
+          // Everything but who and where the project is.
+          const { id: _i, priority: _p, ...cfg } = from;
+          form = { ...blank, ...cfg, name: '', dir: '', kanbanPath: '', iconFile: '' };
+          startedFrom = from.name;
+        } else {
+          form = { ...blank };
+          startedFrom = '';
+        }
+        pinModel = !!(form.model || form.effort);
+        baseline = norm(form, pinModel);
+        startForm = baseline;
+        setEnvText(form.env);
         check = board = null;
         return;
       }
@@ -118,15 +158,55 @@
       form = { ...blank, ...cfg };
       pinModel = !!(p.model || p.effort);
       baseline = norm(form, pinModel);
+      setEnvText(form.env);
       refresh();
-      api.get<string[]>(`/projects/${want}/branches`).then((b) => (branches = b)).catch(() => {});
+      api.get<string[]>(`/projects/${want}/branches`).then((b) => (branches = b)).catch(() => (suggestFailed = true));
     });
   });
 
   onMount(() => {
-    api.get<{ defaultTools: string[]; dataDir: string }>('/system').then((s) => ((defaults = s.defaultTools), (dataDir = s.dataDir))).catch(() => {});
-    api.get<string[]>('/models').then((m) => (models = m)).catch(() => {});
+    api.get<{ defaultTools: string[]; dataDir: string }>('/system').then((s) => ((defaults = s.defaultTools), (dataDir = s.dataDir))).catch(() => (suggestFailed = true));
+    api.get<string[]>('/models').then((m) => (models = m)).catch(() => (suggestFailed = true));
   });
+
+  // Autopilot can be switched from the project page header while this form is open. An unedited switch follows it; an edited
+  // one is left alone, and saving sends only the keys that were edited, so the other never writes a stale value back.
+  $effect(() => {
+    const on = project?.enabled;
+    if (on === undefined) return;
+    untrack(() => {
+      if (id !== null && loadedFor === id && form.enabled === baseline.enabled && baseline.enabled !== on) {
+        form.enabled = on;
+        baseline = { ...baseline, enabled: on };
+      }
+    });
+  });
+
+  // ---- the environment, as NAME=value lines ----
+  const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+  function parseEnv(text: string): { env: Record<string, string>; error: string } {
+    const env: Record<string, string> = {};
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].replace(/\r$/, '');
+      if (!line.trim() || line.trimStart().startsWith('#')) continue;
+      const eq = line.indexOf('=');
+      if (eq < 0) return { env, error: `Line ${i + 1} needs a NAME=value.` };
+      const name = line.slice(0, eq).trim();
+      if (!ENV_NAME.test(name)) return { env, error: `Line ${i + 1}: a name uses letters, digits and _, and does not start with a digit.` };
+      env[name] = line.slice(eq + 1);
+    }
+    return { env, error: '' };
+  }
+  const envError = $derived(parseEnv(envText).error);
+  function setEnvText(env: Record<string, string>) {
+    envText = Object.entries(env ?? {}).map(([k, v]) => `${k}=${v}`).join('\n');
+  }
+  function onenv(v: string) {
+    envText = v;
+    const r = parseEnv(v);
+    if (!r.error) form.env = r.env;
+  }
 
   function norm(f: ProjectConfig, pin: boolean): ProjectConfig {
     // Empty rows of the run command list are only room to type in; the server drops them too.
@@ -145,7 +225,7 @@
   );
 
   // ---- unsaved changes: closing the tab or opening another page asks first ----
-  const dirty = $derived(id === null ? !!pending || !!fresh || JSON.stringify(current) !== JSON.stringify(norm(blank, false)) : changed.length > 0);
+  const dirty = $derived(id === null ? !!pending || !!fresh || JSON.stringify(current) !== JSON.stringify(startForm) : changed.length > 0);
   let leaving = false; // saved, added or removed: the navigation that follows is ours, not a loss
   $effect(() => {
     if (!dirty) return;
@@ -157,7 +237,8 @@
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   });
-  $effect(() => guardNavigation((to) => dirty && !leaving && to.path !== route.path));
+  // The tabs of a project's page change only ?tab=, which also unmounts this form: that counts as leaving too.
+  $effect(() => guardNavigation((to) => dirty && !leaving && (to.path !== route.path || (embedded && to.query.tab !== route.query.tab))));
 
   // ---- validation: inline, on blur and on submit ----
   const isAbs = (s: string) => /^(\/|~|[A-Za-z]:[\\/]|\\\\)/.test(s.trim());
@@ -176,7 +257,15 @@
             ? 'Use an absolute path, like /home/you/Vault/Board.md.'
             : '',
   });
-  const valid = $derived(!errors.name && !errors.dir && !errors.kanbanPath);
+  const inRange = (n: unknown, lo: number, hi: number) => typeof n === 'number' && Number.isInteger(n) && n >= lo && n <= hi;
+  const numErrors = $derived({
+    chatMaxCards: form.chat === 'never' || inRange(form.chatMaxCards, 2, 20) ? '' : 'Enter a whole number from 2 to 20.',
+    testTimeoutMin: inRange(form.testTimeoutMin, 1, 240) ? '' : 'Enter a whole number of minutes from 1 to 240.',
+    testAttempts: inRange(form.testAttempts, 1, 6) ? '' : 'Enter a whole number from 1 to 6.',
+    dailyCardLimit: inRange(form.dailyCardLimit, 0, 500) ? '' : 'Enter a whole number from 0 to 500 (0 is no limit).',
+  });
+  const shownNum = (k: keyof typeof numErrors) => (touched[k] || submitted ? numErrors[k] : '');
+  const valid = $derived(!errors.name && !errors.dir && !errors.kanbanPath && !envError && !Object.values(numErrors).some(Boolean));
   const shown = (k: keyof typeof errors) => (touched[k] || submitted ? errors[k] : '');
   const blur = (k: string) => () => (touched[k] = true);
 
@@ -220,6 +309,7 @@
 
   async function save() {
     submitted = true;
+    saveError = '';
     if (!valid) {
       await tick();
       document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
@@ -249,22 +339,98 @@
         leaving = true;
         go(`/projects/${p.id}`);
       } else {
-        await api.put(`/projects/${id}`, body);
-        baseline = body;
+        // Only what was edited here: the rest may have changed elsewhere since the form was loaded (the autopilot switch
+        // in the page header), and must not be written back. Unpinning clears the model and effort with empty text.
+        const patch: Record<string, unknown> = {};
+        for (const k of changed) patch[k] = body[k] ?? (k === 'model' || k === 'effort' ? '' : body[k]);
+        const saved = await api.put<Project>(`/projects/${id}`, patch);
+        // The server's answer is the new baseline; what was not edited follows it.
+        const { id: _i, priority: _p, ...cfg } = saved;
+        const next = { ...blank, ...cfg };
+        const edited = new Set<string>(changed);
+        for (const k of Object.keys(next) as (keyof ProjectConfig)[]) if (!edited.has(k) && JSON.stringify(form[k]) !== JSON.stringify(next[k])) (form as unknown as Record<string, unknown>)[k] = next[k];
+        pinModel = !!(next.model || next.effort);
+        baseline = norm(next, pinModel);
+        setEnvText(next.env);
+        iconRev++;
         toast('info', 'Saved', form.name);
         refresh();
       }
     } catch (e) {
-      toast('error', 'Could not save', (e as Error).message);
+      const m = (e as Error).message;
+      toast('error', 'Could not save', m);
+      saveError = m;
+      await tick();
+      document.getElementById('save-error')?.focus();
     } finally {
       saving = false;
     }
   }
   function discard() {
+    const before = { form: $state.snapshot(form) as ProjectConfig, pin: pinModel };
     form = { ...blank, ...baseline };
     pinModel = !!(baseline.model || baseline.effort);
+    setEnvText(form.env);
     touched = {};
     submitted = false;
+    saveError = '';
+    // The edits are kept for a moment so a slip of the finger can be taken back.
+    toast('info', 'Changes discarded', form.name, {
+      action: {
+        label: 'Undo',
+        run: () => {
+          form = before.form;
+          pinModel = before.pin;
+          setEnvText(before.form.env);
+        },
+      },
+    });
+  }
+
+  // ---- does the path exist? Asked a moment after typing stops, through the folder browser's own listing ----
+  type Listing = { path: string; home: string; root: string; isRepo: boolean; entries: { name: string; path: string; dir: boolean }[] };
+  const trimEnd = (p: string) => (p.length > 1 ? p.replace(/[\\/]+$/, '') || p.slice(0, 1) : p);
+  async function probe(field: 'dir' | 'kanbanPath', raw: string): Promise<{ ok: boolean; text: string } | null> {
+    const typed = raw.trim();
+    // Paths with dot segments are resolved by the server and would not compare; leave those to the check after saving.
+    if (!typed || !isAbs(typed) || /(^|[\\/])\.\.?([\\/]|$)/.test(typed)) return null;
+    const q = new URLSearchParams({ path: typed, hidden: '1' });
+    if (field === 'kanbanPath') q.set('files', '1');
+    const r = await api.get<Listing>(`/fs?${q}`);
+    const win = /^[A-Za-z]:/.test(r.root);
+    const same = (a: string, b: string) => (win ? a.toLowerCase() === b.toLowerCase() : a === b);
+    const want = trimEnd(typed.replace(/^~(?=[\\/]|$)/, r.home));
+    if (same(trimEnd(r.path), want)) {
+      if (field === 'dir') return r.isRepo ? { ok: true, text: 'Folder found, and it is a git repository.' } : { ok: false, text: 'Folder found, but it has no .git: it is not a git repository.' };
+      const md = r.entries.filter((e) => !e.dir).length;
+      return { ok: true, text: md ? 'Folder found. Clauto uses the Markdown file in it.' : 'Folder found, with no Markdown file in it yet.' };
+    }
+    if (field === 'kanbanPath' && r.entries.some((e) => !e.dir && same(e.path, want))) return { ok: true, text: 'File found.' };
+    return { ok: false, text: field === 'dir' ? 'No folder at this path.' : 'Nothing at this path yet.' };
+  }
+  for (const field of ['dir', 'kanbanPath'] as const) {
+    $effect(() => {
+      const value = form[field];
+      const skip = field === 'kanbanPath' && (pending || fresh);
+      // An unchanged saved path is covered by the check under the form.
+      if (skip || (id !== null && value === baseline[field])) {
+        untrack(() => (pathNotes[field] = null));
+        return;
+      }
+      let stale = false;
+      const t = setTimeout(async () => {
+        try {
+          const note = await probe(field, value);
+          if (!stale) pathNotes[field] = note;
+        } catch {
+          if (!stale) pathNotes[field] = null;
+        }
+      }, 500);
+      return () => {
+        stale = true;
+        clearTimeout(t);
+      };
+    });
   }
 
   async function initBoard(format: 'kanban' | 'list' = 'kanban') {
@@ -444,6 +610,16 @@
   const override = $derived(app.state?.autopilot.provider ?? 'project');
   const OVERRIDE: Record<string, string> = { auto: 'Auto', claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
   const leadChoices = $derived((added.length >= 2 ? added : (['claude', 'codex'] as Provider[])).map((p) => { const rev = added.find((x) => x !== p) ?? (p === 'claude' ? 'codex' : 'claude'); return { value: p, label: `${PROVIDER_SHORT[p]} implements → ${PROVIDER_SHORT[rev]} reviews` }; }));
+  const chatOptions = [
+    ['auto', 'Auto'],
+    ['always', 'Always'],
+    ['never', 'Never'],
+  ] as const;
+  const selfOptions = [
+    ['inherit', 'As in Settings'],
+    ['on', 'Always'],
+    ['off', 'Never'],
+  ] as const;
   // The run commands as rows to type in: always at least one, empty to start with.
   const runRows = $derived(form.runCommands.length ? form.runCommands : ['']);
   function setRun(i: number, v: string) {
@@ -495,6 +671,11 @@
     }}
   >
     <div class="stack">
+      {#if saveError}
+        <div class="callout warn top-err" id="save-error" role="alert" tabindex="-1"><Icon name="alert" size={16} /><span><strong>Not saved.</strong> {saveError}</span></div>
+      {/if}
+      {#if startedFrom}<p class="soft"><Icon name="copy" size={14} />Started from the settings of {startedFrom}. Add a name, a folder and a board.</p>{/if}
+      {#if suggestFailed}<p class="soft"><Icon name="alert" size={14} />Suggestions (default permissions, models, branch names) could not be loaded. Everything can still be typed by hand.</p>{/if}
       {#if project && !embedded}<ProjectReport projectId={project.id} />{/if}
       <Panel labelledby="s-where">
         <PanelHeader title="Where" id="s-where" />
@@ -507,6 +688,7 @@
               <input id="f-dir" class="input input-mono" bind:value={form.dir} onblur={blur('dir')} placeholder="/home/you/code/my-app" spellcheck="false" autocapitalize="off" autocomplete="off" required />
               <button type="button" class="btn btn-secondary" onclick={() => browse('dir')}><Icon name="folder" size={16} />Browse</button>
             </div>
+            {#if pathNotes.dir && !shown('dir')}<p class="pnote" class:ok={pathNotes.dir.ok} role="status"><Icon name={pathNotes.dir.ok ? 'circle-check' : 'alert'} size={14} />{pathNotes.dir.text}</p>{/if}
           </Field>
           <Field
             label="Kanban board"
@@ -535,6 +717,7 @@
               <button type="button" class="btn btn-secondary" onclick={() => browse('kanbanPath')}><Icon name="folder" size={16} />Browse</button>
               <button type="button" class="btn btn-secondary" onclick={() => (newAsk = true)} title="Start a new board in Clauto's folder"><Icon name="plus" size={16} />New</button>
             </div>
+            {#if pathNotes.kanbanPath && !shown('kanbanPath')}<p class="pnote" class:ok={pathNotes.kanbanPath.ok} role="status"><Icon name={pathNotes.kanbanPath.ok ? 'circle-check' : 'alert'} size={14} />{pathNotes.kanbanPath.text}</p>{/if}
             {/if}
           </Field>
         </div>
@@ -620,8 +803,14 @@
       <Panel labelledby="s-git">
         <PanelHeader title="Git" id="s-git" />
         <div class="fields">
-          <Field label="Test command" for="f-test" layout="row" hint="Runs after each card. A second failure sends the card to Blocked.">
+          <Field label="Test command" for="f-test" layout="row" hint="Runs after each card. When the attempts below are used up, the card goes to Blocked.">
             <input id="f-test" class="input input-mono" bind:value={form.testCommand} placeholder="npm test" spellcheck="false" autocapitalize="off" autocomplete="off" />
+          </Field>
+          <Field label="Test timeout" for="f-ttm" layout="row" hint="Minutes the test command may run before it is stopped." error={shownNum('testTimeoutMin')}>
+            <div class="numrow"><input id="f-ttm" class="input num" type="number" min="1" max="240" step="1" inputmode="numeric" bind:value={form.testTimeoutMin} onblur={() => (touched.testTimeoutMin = true)} /><span class="unit">minutes</span></div>
+          </Field>
+          <Field label="Test attempts" for="f-tat" layout="row" hint="How often the tests run on one card: the first run, then repairs after a failure." error={shownNum('testAttempts')}>
+            <div class="numrow"><input id="f-tat" class="input num" type="number" min="1" max="6" step="1" inputmode="numeric" bind:value={form.testAttempts} onblur={() => (touched.testAttempts = true)} /><span class="unit">{form.testAttempts === 1 ? 'run, no repairs' : 'runs in all'}</span></div>
           </Field>
           <Field label="Base branch" for="f-base" layout="row" hint="Each new card gets its own branch starting here.">
             <input id="f-base" class="input input-mono" bind:value={form.baseBranch} placeholder="main" spellcheck="false" autocapitalize="off" autocomplete="off" list="branch-names" />
@@ -690,6 +879,52 @@
           <Toggle bind:checked={form.enabled} label="Autopilot uses this project" hint="Turn off to pause it without removing anything." />
           <Toggle bind:checked={form.autoDone} label="Auto-Done when tests pass" hint="Otherwise cards stop in Testing for you to review." />
           <Toggle bind:checked={form.allowPush} label="Allow pushing task branches" hint="Pushes only clauto/* branches, never with force." />
+        </div>
+        <div class="subs">
+          <section class="sub" aria-labelledby="sub-chat">
+            <h3 class="sub-h" id="sub-chat">Chats</h3>
+            <Field label="Continue the chat of the card before" for="f-chat" hint="Auto asks a small, cheap AI check whether the card is related to the one before; Always continues it; Never gives every card its own chat and branch. A card's #same-chat or #new-chat tag decides for itself.">
+              <div class="numrow" id="f-chat">
+                <Segmented options={chatOptions} bind:value={form.chat} label="Continue the chat of the card before" />
+              </div>
+            </Field>
+            {#if form.chat !== 'never'}
+              <Field label="Cards per chat" for="f-chatmax" hint="The most cards one chat holds before the next card starts a new one." error={shownNum('chatMaxCards')}>
+                <div class="numrow"><input id="f-chatmax" class="input num" type="number" min="2" max="20" step="1" inputmode="numeric" bind:value={form.chatMaxCards} onblur={() => (touched.chatMaxCards = true)} /><span class="unit">cards at most</span></div>
+              </Field>
+            {/if}
+          </section>
+          <section class="sub" aria-labelledby="sub-self">
+            <h3 class="sub-h" id="sub-self">Checking its work</h3>
+            <Field label="Check each finished card" for="f-self" hint="Whether a finished card's own chat looks over its work. As in Settings follows the setting there; Always and Never decide for this project.">
+              <div class="numrow" id="f-self"><Segmented options={selfOptions} bind:value={form.selfCheck} label="Check each finished card" /></div>
+            </Field>
+          </section>
+          <section class="sub" aria-labelledby="sub-ideas">
+            <h3 class="sub-h" id="sub-ideas">Icebox ideas</h3>
+            <Toggle bind:checked={form.ideas} label="Keep autopilot's ideas in the Icebox" hint="Autopilot adds ideas it has for this project to its Icebox lane. Off: it adds none." />
+          </section>
+          <section class="sub" aria-labelledby="sub-daily">
+            <h3 class="sub-h" id="sub-daily">Cards per day</h3>
+            <Field label="Most cards autopilot starts per day" for="f-daily" hint="Counted for this project alone. 0 means no limit." error={shownNum('dailyCardLimit')}>
+              <div class="numrow"><input id="f-daily" class="input num" type="number" min="0" max="500" step="1" inputmode="numeric" bind:value={form.dailyCardLimit} onblur={() => (touched.dailyCardLimit = true)} /><span class="unit">{form.dailyCardLimit === 0 ? 'No limit' : 'cards a day'}</span></div>
+            </Field>
+          </section>
+          <section class="sub" aria-labelledby="sub-env">
+            <h3 class="sub-h" id="sub-env">Environment</h3>
+            <Field label="Extra environment variables" for="f-env" hint="One NAME=value per line; lines starting with # are skipped. Set for the AI, the test command and the run commands. Names starting with CLAUTO_ are not allowed." error={envError}>
+              <textarea id="f-env" class="input input-mono env" rows="4" value={envText} oninput={(e) => onenv(e.currentTarget.value)} spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="NODE_ENV=development"></textarea>
+            </Field>
+          </section>
+          <section class="sub" aria-labelledby="sub-icon">
+            <h3 class="sub-h" id="sub-icon">Icon</h3>
+            <Field label="Icon file" for="f-icon" hint="A picture inside the project folder, as a path from it, such as assets/logo.png. Leave empty to let Clauto find one.">
+              <div class="pathrow">
+                {#if id !== null}{#key iconRev}<span class="iprev" style="--c: {monogram(form.name || 'P').color}" aria-hidden="true" use:projectIcon={id}>{monogram(form.name || 'P').letters}</span>{/key}{/if}
+                <input id="f-icon" class="input input-mono" bind:value={form.iconFile} placeholder="assets/logo.png" spellcheck="false" autocapitalize="off" autocomplete="off" />
+              </div>
+            </Field>
+          </section>
         </div>
       </Panel>
 
@@ -764,6 +999,15 @@
           {/if}
         </Panel>
         {/if}
+
+        <!-- Not in the danger zone: it changes nothing here. -->
+        <Panel labelledby="s-reuse">
+          <PanelHeader title="Another project like this" id="s-reuse" eyebrow />
+          <p class="confirm">Start a new project with these settings filled in. Its name, folder, board and icon are yours to set.</p>
+          <div class="danger-acts">
+            <button type="button" class="btn btn-secondary" onclick={() => go(`/projects/new?from=${id}`)}><Icon name="copy" size={16} />Copy these settings to a new project</button>
+          </div>
+        </Panel>
 
         <Panel labelledby="s-danger">
           <PanelHeader title="Danger zone" id="s-danger" eyebrow />
@@ -1046,6 +1290,93 @@
   .add-cmd {
     align-self: flex-start;
     gap: 6px;
+  }
+  .top-err {
+    margin-top: 0;
+  }
+  .soft {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: calc(13px * var(--fs, 1));
+    color: var(--ink-3);
+  }
+  .pnote {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(16px * var(--fs, 1));
+    color: var(--warning-ink);
+  }
+  .pnote.ok {
+    color: var(--good-ink);
+  }
+  .pnote :global(svg) {
+    flex: none;
+  }
+  .subs {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    margin-top: 18px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line-subtle);
+  }
+  .sub {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+  .sub-h {
+    font-size: calc(14px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
+    font-weight: 650;
+  }
+  .numrow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+    min-width: 0;
+  }
+  .num {
+    width: 96px;
+  }
+  .unit {
+    font-size: calc(13px * var(--fs, 1));
+    color: var(--ink-3);
+  }
+  .env {
+    display: block;
+    width: 100%;
+    min-height: 96px;
+    padding: 10px 12px;
+    resize: vertical;
+    white-space: pre;
+    overflow: auto;
+    font-size: calc(13px * var(--fs, 1));
+    line-height: calc(20px * var(--fs, 1));
+  }
+  @media (pointer: coarse) {
+    .env,
+    .num {
+      font-size: max(16px, calc(13px * var(--fs, 1)));
+    }
+  }
+  .iprev {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--c) 18%, transparent);
+    color: var(--c);
+    font-size: 14px;
+    font-weight: 700;
   }
   .callout {
     display: flex;

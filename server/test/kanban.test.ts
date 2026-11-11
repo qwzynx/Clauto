@@ -23,7 +23,7 @@ import {
   laneCards,
   collectDone,
 } from '../src/kanban/parser.ts';
-import { BoardStore, renameRetry } from '../src/kanban/board.ts';
+import { BoardChangedError, BoardStore, renameRetry } from '../src/kanban/board.ts';
 import { PathGuard, resolveBoardFile } from '../src/paths.ts';
 import { taskPrompt } from '../src/autopilot/task.ts';
 
@@ -336,4 +336,114 @@ test('collecting a plain list\'s ticked tasks keeps their order, above what Done
   const board = parseBoard(fixture);
   assert.equal(collectDone(board), 0);
   assert.equal(serializeBoard(board), fixture);
+});
+
+// --- editing a card in place ---
+
+function boardFile(text: string, name = 'b.md') {
+  const dir = mkdtempSync(join(tmpdir(), 'clauto-edit-'));
+  const file = join(dir, name);
+  writeFileSync(file, text);
+  const store = new BoardStore(new PathGuard([], [dir]));
+  const read = () => readFileSync(file, 'utf8');
+  const ref = (lane: string, title: string) => ({ lane, index: store.view(file).lanes.find((l) => l.name === lane)!.cards.findIndex((c) => c.title === title), title });
+  return { file, store, read, ref };
+}
+
+const KANBAN = (card: string) => `---\n\nkanban-plugin: board\n\n---\n\n## This week\n\n${card}\n\n## Blocked\n\n## Doing\n\n## Testing\n\n## Done\n\n**Complete**\n\n%% kanban:settings\n\`\`\`\n{"kanban-plugin":"board"}\n\`\`\`\n%%`;
+const CARD = '- [ ] Fix login %%clauto:ab12cd%%\n\tfirst line\n\t<!-- my own note -->\n\t%% ↳ Needs input: which flow? %%\n\tthe answer\n\t%% ↳ Tried twice %%';
+
+test('editing a board card: title only, body only, both; id, checkbox, hidden comments and history stay in order', () => {
+  const t = boardFile(KANBAN(CARD.replace('[ ]', '[x]')));
+  const ref = () => t.ref('This week', 'Fix login');
+  // Title only.
+  let v = t.store.editCard(t.file, ref(), { title: ' Fix the   login ', body: cardBody(cards(findLane(parseBoard(t.read()), 'This week')!)[0]) });
+  assert.equal(v.title, 'Fix the login');
+  assert.equal(v.id, 'ab12cd');
+  assert.equal(v.checked, true);
+  assert.equal(t.read(), KANBAN(CARD.replace('[ ] Fix login', '[x] Fix the login')));
+  // Body only: the history lines and the hidden comment stay, the id and the title are untouched.
+  v = t.store.editCard(t.file, t.ref('This week', 'Fix the login'), { title: 'Fix the login', body: 'new first\nsecond\n↳ Needs input: which flow?\nreply\n↳ Tried twice' });
+  assert.equal(v.body, 'new first\nsecond\n↳ Needs input: which flow?\nreply\n↳ Tried twice');
+  assert.equal(
+    t.read(),
+    KANBAN('- [x] Fix the login %%clauto:ab12cd%%\n\tnew first\n\tsecond\n\t<!-- my own note -->\n\t%% ↳ Needs input: which flow? %%\n\treply\n\t%% ↳ Tried twice %%'),
+  );
+  // A history line taken out of the text comes back after it; one that is not Clauto's own is dropped.
+  v = t.store.editCard(t.file, t.ref('This week', 'Fix the login'), { title: 'Fix it', body: 'only this\n↳ made up' });
+  assert.equal(v.title, 'Fix it');
+  assert.equal(v.id, 'ab12cd');
+  assert.equal(v.body, 'only this\n↳ Needs input: which flow?\n↳ Tried twice');
+  assert.ok(t.read().includes('\t<!-- my own note -->\n\t%% ↳ Needs input: which flow? %%\n\t%% ↳ Tried twice %%'));
+});
+
+test('saving a card as the view showed it leaves the file byte for byte as it was', () => {
+  for (const text of [
+    KANBAN(CARD),
+    KANBAN(CARD).replace(/\n/g, '\r\n'),
+    KANBAN('- [ ] Plain\n\tline one\n\n\t\tdeeper\n\t%% a comment %% tail'),
+    KANBAN('- [ ] Titled <!-- why --> %%clauto:ab12cd%%'),
+    '# T\n\n## Work\n\n- Do it <!-- clauto:ab12cd § Work -->\n    nested\n  <!-- hidden -->\n  <!-- ↳ Blocked: x -->\n\n',
+    '# T\n\n## Work\n\n- [ ] Do it\n  two\n    four\n',
+  ]) {
+    const t = boardFile(text);
+    const lane = 'This week';
+    const card = t.store.view(t.file).lanes.find((l) => l.name === lane)!.cards[0] ?? t.store.view(t.file).lanes.find((l) => l.name === lane)!.cards[0];
+    assert.ok(card, text);
+    t.store.editCard(t.file, t.ref(lane, card.title), { title: card.title, body: card.body });
+    assert.equal(t.read(), text);
+  }
+});
+
+test('editing a plain list task keeps its id comment (with its section), checkbox and history, in the list\'s own indentation', () => {
+  const text = '# T\n\n## Work\n\n- [ ] Ship it <!-- clauto:ab12cd § Work -->\n  - old\n  <!-- hidden -->\n  <!-- ↳ Blocked: x -->\n- other\n';
+  const t = boardFile(text);
+  const v = t.store.editCard(t.file, t.ref('This week', 'Ship it'), { title: 'Ship it now', body: 'new\n  - sub\n↳ Blocked: x' });
+  assert.equal(v.title, 'Ship it now');
+  assert.equal(v.id, 'ab12cd');
+  assert.equal(t.read(), '# T\n\n## Work\n\n- [ ] Ship it now <!-- clauto:ab12cd § Work -->\n  new\n    - sub\n  <!-- hidden -->\n  <!-- ↳ Blocked: x -->\n- other\n');
+});
+
+test('editing a CRLF file keeps it CRLF, on the title, new body lines and kept lines', () => {
+  const t = boardFile(KANBAN(CARD).replace(/\n/g, '\r\n'));
+  t.store.editCard(t.file, t.ref('This week', 'Fix login'), { title: 'Fix the login', body: 'a\nb\n↳ Needs input: which flow?' });
+  const out = t.read();
+  assert.ok(!/[^\r]\n/.test(out), 'every line break is still CRLF');
+  assert.ok(out.includes('- [ ] Fix the login %%clauto:ab12cd%%\r\n\ta\r\n\tb\r\n\t<!-- my own note -->\r\n\t%% ↳ Needs input: which flow? %%\r\n\t%% ↳ Tried twice %%\r\n'));
+});
+
+test('a title that is empty, too long or would hide the rest of the line is refused, and the board is not touched', () => {
+  const t = boardFile(KANBAN(CARD));
+  const before = t.read();
+  for (const title of ['', '   ', 'x'.repeat(501), 'a %% b', 'a --> b', 'a <!-- b'])
+    assert.throws(() => t.store.editCard(t.file, t.ref('This week', 'Fix login'), { title, body: '' }), /title/, title);
+  assert.equal(t.read(), before);
+});
+
+test('editing with a stale reference is a BoardChangedError', () => {
+  const t = boardFile(KANBAN(CARD));
+  const ref = t.ref('This week', 'Fix login');
+  assert.throws(() => t.store.editCard(t.file, { ...ref, title: 'Something else' }, { title: 'x', body: '' }), BoardChangedError);
+  assert.throws(() => t.store.editCard(t.file, { ...ref, index: 4 }, { title: 'x', body: '' }), BoardChangedError);
+  assert.throws(() => t.store.answerCard(t.file, { ...ref, index: 4 }, 'yes'), BoardChangedError);
+});
+
+test('an answer goes after the card\'s history and puts the card on top of This week, on a board and on a plain list', () => {
+  const board = KANBAN('- [ ] First %%clauto:aaaaaa%%').replace('## Blocked\n', '## Blocked\n\n- [ ] Stuck %%clauto:bbbbbb%%\n\tdetail\n\t%% ↳ Needs input: which one? %%\n');
+  const t = boardFile(board);
+  const res = t.store.answerCard(t.file, t.ref('Blocked', 'Stuck'), 'the second one\nplease');
+  assert.deepEqual(res, { from: 'Blocked', to: 'This week' });
+  const b = parseBoard(t.read());
+  const week = cards(findLane(b, 'This week')!);
+  assert.deepEqual(week.map(cardTitle), ['Stuck', 'First']);
+  assert.equal(cardBody(week[0]), 'detail\n↳ Needs input: which one?\nthe second one\nplease');
+  assert.equal(cards(findLane(b, 'Blocked')!).length, 0);
+
+  const plain = '# T\n\n## Work\n\n- first\n- second\n  <!-- ↳ Needs input: ok? -->\n\n## Blocked\n\n- [ ] Stuck <!-- clauto:bbbbbb § Work -->\n  <!-- ↳ Needs input: which? -->\n';
+  const p = boardFile(plain);
+  assert.deepEqual(p.store.answerCard(p.file, p.ref('Blocked', 'Stuck'), 'this one'), { from: 'Blocked', to: 'This week' });
+  const view = p.store.view(p.file);
+  assert.deepEqual(view.lanes.find((l) => l.name === 'This week')!.cards.map((c) => c.title), ['Stuck', 'first', 'second']);
+  assert.equal(view.lanes.find((l) => l.name === 'This week')!.cards[0].body, '↳ Needs input: which?\nthis one');
+  assert.throws(() => p.store.answerCard(p.file, p.ref('This week', 'Stuck'), '  '), /empty/);
 });

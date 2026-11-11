@@ -116,6 +116,16 @@ function addProject(f: ReturnType<typeof fixture>, extra: Partial<Project> = {})
     allowPush: false,
     autoDone: false,
     enabled: true,
+    // Most tests count the CLI's calls one by one: a card continues another's chat only where a test turns that on.
+    chat: 'never',
+    chatMaxCards: 5,
+    selfCheck: 'inherit',
+    testTimeoutMin: 20,
+    testAttempts: 3,
+    ideas: true,
+    env: {},
+    dailyCardLimit: 0,
+    iconFile: '',
     ...extra,
   });
 }
@@ -154,10 +164,10 @@ const PROBE = 'Reply with just: ok';
 const allCalls = (log: string) =>
   existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
 const isIdeas = (c: { args: string[] }) => c.args.some((a) => a.includes('"ideas"'));
-const isJoin = (c: { args: string[] }) => c.args.some((a) => a.includes('"sameBranchAs"'));
+const isJoin = (c: { args: string[] }) => c.args.some((a) => a.includes('"related"'));
 /** The runs that brainstormed Icebox ideas. */
 const ideaCalls = (log: string) => allCalls(log).filter(isIdeas);
-/** The runs that decided whether a card goes on another card's branch. */
+/** The runs that decided whether a card continues the chat of the card before it. */
 const joinCalls = (log: string) => allCalls(log).filter(isJoin);
 /** The runs for cards and usage checks, without the Icebox ideas or branch picks. */
 const workCalls = (log: string) => allCalls(log).filter((c) => !isIdeas(c) && !isJoin(c));
@@ -1028,7 +1038,8 @@ test('review readiness: externally deleted and merged task branches no longer co
   const refreshed = Promise.withResolvers<number>();
   const off = f.inst.hub.subscribe((e) => {
     if (e.type === 'state') {
-      const ready = e.data.boards!.find((b) => b.projectId === p.id)!.ready;
+      // A push carries only the parts of the state that changed.
+      const ready = e.data.boards?.find((b) => b.projectId === p.id)?.ready;
       if (ready === 0) refreshed.resolve(ready);
     }
   });
@@ -1067,6 +1078,10 @@ test('review readiness: shared branch state, blocked cards and WIP commits agree
   };
   await check(0);
   f.db.sql.prepare("UPDATE tasks SET state = 'done' WHERE card_id = 'def456'").run();
+  // Ready needs every card still on the board to be in Testing or Done: both cards start in This week here.
+  await check(0);
+  f.inst.store.move(f.boardFile, 'abc123', 'Testing');
+  f.inst.store.move(f.boardFile, 'def456', 'Done');
   await check(1);
   f.inst.store.move(f.boardFile, 'abc123', 'Blocked');
   await check(0);
@@ -2646,3 +2661,404 @@ for (const provider of ['claude', 'codex'] as const) {
     }
   });
 }
+
+// ---- Related cards share one chat and one branch ----
+
+const chainTasks = (f: ReturnType<typeof fixture>) => f.db.sql.prepare('SELECT * FROM tasks ORDER BY id').all() as any[];
+const settled = (f: ReturnType<typeof fixture>, n: number) => () => {
+  const l = lanes(f.boardFile);
+  return l.Testing.length + l.Done.length === n;
+};
+/** Runs the cards in order, with their chat settings, until all of them are finished in Testing or Done. */
+async function runChain(cardTitles: string[], extra: Partial<Project> = {}) {
+  const f = fixture(cardTitles);
+  addProject(f, extra);
+  start(f);
+  await until(settled(f, cardTitles.length), 30000, 'all cards finished');
+  f.inst.autopilot.pause();
+  return f;
+}
+
+test('chat auto: a related card resumes the earlier card\'s chat and goes on its branch', async () => {
+  const f = await runChain(['Add the list endpoint', '[related] Paginate the list'], { chat: 'auto' });
+  const [a, b] = chainTasks(f);
+  assert.equal(joinCalls(f.log).length, 1);
+  assert.equal(joinCalls(f.log)[0].args[joinCalls(f.log)[0].args.indexOf('--model') + 1], 'haiku');
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].resume, null);
+  assert.equal(calls[1].resume, calls[0].session);
+  assert.match(calls[1].prompt, /^Clauto note: this is a new card in the same chat\.[\s\S]*Card:\n\[related\] Paginate the list/);
+  assert.equal(b.branch, a.branch);
+  assert.equal(b.chat_parent, a.id);
+  assert.equal(b.session_id, calls[0].session);
+  assert.equal(a.ctx_tokens, 1150);
+  assert.match(b.why, /same chat as "Add the list endpoint": same area/);
+  assert.match(readFileSync(f.boardFile, 'utf8'), /continues the chat of "Add the list endpoint"/);
+  // Two commits, one per card, on the one branch.
+  const bodies = sh(f.repo, 'log', '--reverse', '--format=%B%x00', `main..${a.branch}`).split('\0').map((s) => s.trim()).filter(Boolean);
+  assert.equal(bodies.length, 2);
+  assert.match(bodies[0], new RegExp(`Card: ${a.card_id}$`));
+  assert.match(bodies[1], new RegExp(`Card: ${b.card_id}$`));
+  const p = f.db.listProjects()[0];
+  const view = await f.inst.shipper.changes(p);
+  assert.equal(view.branches.length, 1);
+  assert.deepEqual(view.branches[0].cards.map((c) => c.cardId), [a.card_id, b.card_id]);
+  assert.equal(view.branches[0].ready, true);
+});
+
+test('chat auto: an unrelated or failed answer gives the card its own chat and branch', async () => {
+  for (const [second, calls] of [['Settings dark mode', 1], ['[chain-error] Settings dark mode', 1]] as const) {
+    const f = await runChain(['Add the list endpoint', second], { chat: 'auto' });
+    const [a, b] = chainTasks(f);
+    assert.equal(joinCalls(f.log).length, calls);
+    assert.notEqual(b.branch, a.branch);
+    assert.equal(b.chat_parent, null);
+    assert.equal(fakeCalls(f.log)[1].resume, null);
+    assert.doesNotMatch(fakeCalls(f.log)[1].prompt, /same chat/);
+  }
+});
+
+test('chat never and #new-chat never ask, and the tag stays out of the prompt and the branch name', async () => {
+  const f1 = await runChain(['Add the list endpoint', '[related] Paginate the list'], { chat: 'never' });
+  assert.equal(joinCalls(f1.log).length, 0);
+  assert.notEqual(chainTasks(f1)[0].branch, chainTasks(f1)[1].branch);
+  const f2 = await runChain(['Add the list endpoint', '[related] #new-chat Paginate the list'], { chat: 'auto' });
+  assert.equal(joinCalls(f2.log).length, 0);
+  const [a, b] = chainTasks(f2);
+  assert.notEqual(a.branch, b.branch);
+  assert.doesNotMatch(b.branch, /new|chat/);
+  assert.doesNotMatch(fakeCalls(f2.log)[1].prompt, /#new-chat/);
+  assert.equal(fakeCalls(f2.log)[1].resume, null);
+});
+
+test('#same-chat and chat always continue the chat without asking', async () => {
+  const f1 = await runChain(['Add the list endpoint', 'Paginate the list #same-chat'], { chat: 'never' });
+  assert.equal(joinCalls(f1.log).length, 0);
+  assert.equal(chainTasks(f1)[1].branch, chainTasks(f1)[0].branch);
+  assert.match(chainTasks(f1)[1].why, /its #same-chat tag/);
+  assert.doesNotMatch(fakeCalls(f1.log)[1].prompt, /#same-chat/);
+  assert.doesNotMatch(chainTasks(f1)[1].branch, /same|chat/);
+  const f2 = await runChain(['Add the list endpoint', 'Paginate the list'], { chat: 'always' });
+  assert.equal(joinCalls(f2.log).length, 0);
+  assert.equal(chainTasks(f2)[1].branch, chainTasks(f2)[0].branch);
+  assert.match(chainTasks(f2)[1].why, /this project keeps one chat/);
+  assert.equal(fakeCalls(f2.log)[1].resume, fakeCalls(f2.log)[0].session);
+});
+
+test('a chained card that changes nothing goes to Testing, not Done, and leaves the branch', async () => {
+  const f = await runChain(['Add the list endpoint', '[no-change] Check the list'], { chat: 'always', autoDone: true });
+  const [a, b] = chainTasks(f);
+  assert.deepEqual(lanes(f.boardFile).Done, ['Add the list endpoint']);
+  assert.deepEqual(lanes(f.boardFile).Testing, ['[no-change] Check the list']);
+  assert.equal(b.chat_parent, a.id);
+  assert.equal(b.branch, null);
+  assert.equal(sh(f.repo, 'rev-list', '--count', `main..${a.branch}`), '1');
+  assert.match(readFileSync(f.boardFile, 'utf8'), /no file changes/);
+  const view = await f.inst.shipper.changes(f.db.listProjects()[0]);
+  assert.deepEqual(view.branches.map((x) => x.cards.length), [1]);
+});
+
+test('a chained card that blocks with work forks onto its own branch, and merging it sweeps the first card', async () => {
+  const f = await runChain(['Add the list endpoint'], { chat: 'always' });
+  // The first card alone is waiting; now add the second card that blocks.
+  const b0 = parseBoard(readFileSync(f.boardFile, 'utf8'));
+  insertCardTop(findLane(b0, 'This week')!, { kind: 'card', lines: ['- [ ] [needs-input] Paginate the list'] });
+  writeFileSync(f.boardFile, serializeBoard(b0));
+  f.inst.autopilot.start();
+  await until(() => lanes(f.boardFile).Blocked.length === 1, 30000, 'second card blocked');
+  f.inst.autopilot.pause();
+  const [a, b] = chainTasks(f);
+  assert.equal(b.chat_parent, a.id);
+  assert.notEqual(b.branch, a.branch);
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.match(sh(f.repo, 'log', '-1', '--format=%s', b.branch), /^clauto\(wip\):/);
+  assert.equal(sh(f.repo, 'rev-list', '--count', `main..${a.branch}`), '1');
+  const p = f.db.listProjects()[0];
+  const view = await f.inst.shipper.changes(p);
+  assert.deepEqual(view.branches.map((x) => [x.branch, x.ready]), [[a.branch, true], [b.branch, false]]);
+
+  // Once the card is finished on its fork (simulated: the WIP commit is dropped), merging the fork takes the first card with it.
+  sh(f.repo, 'branch', '-f', b.branch, `${b.branch}~1`);
+  f.db.sql.prepare("UPDATE tasks SET state = 'testing' WHERE id = ?").run(b.id);
+  f.inst.store.move(f.boardFile, b.card_id, 'Testing');
+  await f.inst.shipper.start({ ...p, testCommand: '' }, [b.branch]);
+  await until(() => !f.inst.shipper.running, 15000, 'merge finished');
+  assert.equal(f.inst.shipper.job(p.id)?.error, null);
+  assert.deepEqual(lanes(f.boardFile).Done.sort(), ['Add the list endpoint', '[needs-input] Paginate the list']);
+  assert.equal(sh(f.repo, 'branch', '--list', 'clauto/*'), '');
+  assert.equal(chainTasks(f)[0].state, 'merged');
+});
+
+test('a card whose first card was dragged back to This week is not ready', async () => {
+  const f = await runChain(['Add the list endpoint', 'Paginate the list'], { chat: 'always' });
+  const [a] = chainTasks(f);
+  const p = f.db.listProjects()[0];
+  assert.equal(await f.inst.shipper.readyCount(p.id), 1);
+  f.inst.store.move(f.boardFile, a.card_id, 'This week');
+  assert.equal(await f.inst.shipper.readyCount(p.id), 0);
+  assert.equal((await f.inst.shipper.changes(p)).branches[0].ready, false);
+});
+
+test('a later round resumes the card\'s own chat, unless chat is never', async () => {
+  for (const chat of ['auto', 'never'] as const) {
+    const f = fixture(['Add the list endpoint']);
+    addProject(f, { chat });
+    start(f);
+    await until(settled(f, 1), 20000, 'first round');
+    f.inst.autopilot.pause();
+    const [a] = chainTasks(f);
+    f.inst.store.move(f.boardFile, a.card_id, 'This week');
+    f.inst.autopilot.start();
+    await until(() => chainTasks(f).length === 2 && chainTasks(f)[1].state === 'testing', 20000, 'second round');
+    f.inst.autopilot.pause();
+    const calls = fakeCalls(f.log);
+    assert.equal(calls.length, 2);
+    assert.equal(joinCalls(f.log).length, 0);
+    const b = chainTasks(f)[1];
+    assert.equal(b.branch, a.branch);
+    if (chat === 'auto') {
+      assert.equal(calls[1].resume, calls[0].session);
+      assert.match(calls[1].prompt, /back for another round/);
+      assert.equal(b.chat_parent, a.id);
+    } else {
+      assert.equal(calls[1].resume, null);
+      assert.doesNotMatch(calls[1].prompt, /another round/);
+    }
+  }
+});
+
+test('a lost session on a chained first run starts fresh from the card', async () => {
+  const f = await runChain(['Add the list endpoint', '[lose-session] Paginate the list'], { chat: 'always' });
+  const [a, b] = chainTasks(f);
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1].resume, calls[0].session);
+  assert.equal(calls[2].resume, null);
+  assert.match(calls[2].prompt, /could not be resumed[\s\S]*already committed on this branch/);
+  assert.equal(b.branch, a.branch);
+  assert.equal(b.attempts, 0);
+  assert.equal(b.session_id, calls[2].session);
+  assert.equal(sh(f.repo, 'rev-list', '--count', `main..${a.branch}`), '2');
+});
+
+test('a chat that has grown big, or hit chatMaxCards, is not continued', async () => {
+  const big = await runChain(['[big-chat] Add the list endpoint', 'Paginate the list'], { chat: 'always' });
+  assert.equal(chainTasks(big)[0].ctx_tokens, 90150);
+  assert.notEqual(chainTasks(big)[1].branch, chainTasks(big)[0].branch);
+  const f = await runChain(['Add the list endpoint', 'Paginate the list', 'Sort the list'], { chat: 'always', chatMaxCards: 2 });
+  const [a, b, c] = chainTasks(f);
+  assert.equal(b.branch, a.branch);
+  assert.notEqual(c.branch, a.branch);
+  assert.equal(fakeCalls(f.log)[2].resume, null);
+});
+
+test('the chat to continue is the newest session of the earlier card, which can change on a resume', async () => {
+  const f = await runChain(['[error-once] [new-session] Add the list endpoint', '[related] Paginate the list'], { chat: 'auto' });
+  const [a] = chainTasks(f);
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.length, 3);
+  const newest = (f.db.sql.prepare("SELECT session_id FROM runs WHERE task_id = ? AND kind = 'task' ORDER BY id DESC LIMIT 1").get(a.id) as { session_id: string }).session_id;
+  assert.notEqual(newest, calls[1].resume);
+  assert.equal(calls[2].resume, newest);
+});
+
+test('a card\'s run answers which chat it belongs to', async () => {
+  const f = await runChain(['Add the list endpoint', 'Paginate the list'], { chat: 'always' });
+  const runs = f.db.sql.prepare("SELECT id FROM runs WHERE kind = 'task' ORDER BY id").all() as { id: number }[];
+  const second = await apiGet(f, `/runs/${runs[1].id}/task`);
+  assert.equal(second.title, 'Paginate the list');
+  assert.deepEqual(second.chatOf, { taskId: chainTasks(f)[0].id, title: 'Add the list endpoint' });
+  assert.deepEqual(second.chat.map((r: any) => [r.runId, r.title]), [[runs[0].id, 'Add the list endpoint'], [runs[1].id, 'Paginate the list']]);
+  assert.equal((await apiGet(f, `/runs/${runs[0].id}/task`)).chatOf, null);
+  const probe = f.db.sql.prepare("INSERT INTO runs (kind, model, effort, preset, prompt, appended, status, started_at) VALUES ('probe', 'm', 'low', 'x', 'p', '', 'done', 1)").run();
+  assert.equal(await apiGet(f, `/runs/${probe.lastInsertRowid}/task`), null);
+  assert.equal((await f.inst.app.request('/api/runs/99999/task', {}, { incoming: { socket: { remoteAddress: '127.0.0.1' } } })).status, 404);
+});
+
+// ---- Skipping, steering and per-project settings ----
+
+/** Waits until autopilot's card has its CLI running with a chat the CLI has reported. */
+const running = (f: ReturnType<typeof fixture>, calls = 1) => until(() => fakeCalls(f.log).length >= calls && !!chainTasks(f).at(-1)?.session_id && f.inst.autopilot.status.current?.taskId === chainTasks(f).at(-1).id, 20000, 'the card running');
+
+test('skip keeps the work on the card\'s branch, sets the card aside and goes on to the next card', async () => {
+  const f = fixture(['[edit-first] [slow] [own-file] Skipped one', '[own-file] Next card']);
+  addProject(f, { chat: 'auto' });
+  start(f);
+  await running(f);
+  await until(() => existsSync(join(f.repo, 'early.txt')), 10000, 'early work');
+  assert.equal(f.inst.autopilot.skipCurrent(), true);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 25000, 'next card in Testing');
+  const [a, b] = chainTasks(f);
+  assert.equal(a.state, 'abandoned');
+  assert.equal(a.pending_prompt, null);
+  assert.deepEqual(lanes(f.boardFile).Backlog, ['[edit-first] [slow] [own-file] Skipped one']);
+  assert.match(readFileSync(f.boardFile, 'utf8'), new RegExp(`skipped · its work so far is kept on ${a.branch}`));
+  assert.match(sh(f.repo, 'log', '-1', '--format=%B', a.branch), /^clauto\(wip\): [\s\S]*Skipped by the user/);
+  assert.equal(sh(f.repo, 'show', `${a.branch}:early.txt`), 'edited before the pause');
+  assert.notEqual(b.branch, a.branch);
+  assert.equal(b.state, 'testing');
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(f.db.getMeta('runErrorStreak', 0), 0);
+  assert.equal(f.db.sql.prepare("SELECT COUNT(*) AS n FROM board_events WHERE to_lane = 'Blocked'").get()!.n, 0);
+
+  // A later round goes on on the kept branch, and in the same chat.
+  f.inst.store.move(f.boardFile, a.card_id, 'This week');
+  await until(() => chainTasks(f).length === 3 && chainTasks(f)[2].state === 'testing', 30000, 'second round');
+  f.inst.autopilot.pause();
+  const again = chainTasks(f)[2];
+  assert.equal(again.branch, a.branch);
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.at(-1)!.resume, calls[0].session);
+  assert.match(calls.at(-1)!.prompt, /back for another round/);
+  assert.equal(sh(f.repo, 'show', `${a.branch}:early.txt`), 'edited before the pause');
+  assert.doesNotMatch(sh(f.repo, 'log', '--format=%s', `main..${a.branch}`), /clauto\(wip\)/);
+});
+
+test('skip with nothing of the card\'s on the branch leaves no branch behind', async () => {
+  const f = fixture(['[slow] Quiet card', 'Next card']);
+  addProject(f);
+  start(f);
+  await running(f);
+  assert.equal(f.inst.autopilot.skipCurrent(), true);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 25000, 'next card in Testing');
+  f.inst.autopilot.pause();
+  const [a, b] = chainTasks(f);
+  assert.equal(a.state, 'abandoned');
+  assert.equal(a.branch, null);
+  assert.deepEqual(lanes(f.boardFile).Backlog, ['[slow] Quiet card']);
+  assert.deepEqual(sh(f.repo, 'branch', '--list', 'clauto/*', '--format=%(refname:short)').split('\n'), [b.branch]);
+  assert.match(readFileSync(f.boardFile, 'utf8'), /· skipped %%/);
+});
+
+test('steer stops only the run in progress and resumes the same chat with the note', async () => {
+  const f = fixture(['[slow] [own-file] Steered card']);
+  addProject(f);
+  start(f);
+  await running(f);
+  assert.equal(f.inst.autopilot.steer('Use tabs, not spaces'), null);
+  await until(settled(f, 1), 25000, 'card finished');
+  f.inst.autopilot.pause();
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].resume, calls[0].session);
+  assert.match(calls[1].prompt, /the user sent this while you were working[\s\S]*Use tabs, not spaces[\s\S]*Take it into account and carry on with the card/);
+  const [t] = chainTasks(f);
+  assert.equal(t.attempts, 0);
+  assert.equal(t.run_errors, 0);
+  assert.equal(t.steer, null);
+  assert.equal(t.state, 'testing');
+});
+
+test('a note sent before the task has a chat starts from the card with the note', async () => {
+  const f = fixture(['[slow] [own-file] Steered card']);
+  addProject(f);
+  start(f);
+  await running(f);
+  f.db.sql.prepare('UPDATE tasks SET session_id = NULL').run();
+  assert.equal(f.inst.autopilot.steer('First thing'), null);
+  assert.equal(f.inst.autopilot.steer('Second thing'), null);
+  await until(settled(f, 1), 25000, 'card finished');
+  f.inst.autopilot.pause();
+  const calls = fakeCalls(f.log);
+  assert.equal(calls[1].resume, null);
+  assert.match(calls[1].prompt, /^\[slow\] \[own-file\] Steered card\n\n[\s\S]*First thing\n\nSecond thing/);
+});
+
+test('a note sent while the tests run is taken before the card can finish', async () => {
+  const f = fixture(['[own-file] Tested card']);
+  addProject(f, { testCommand: `node -e "require('node:fs').appendFileSync('ran.log','x');setTimeout(()=>{},1500)"` });
+  start(f);
+  await until(() => existsSync(join(f.repo, 'ran.log')), 20000, 'tests running');
+  assert.equal(f.inst.autopilot.steer('Also rename the helper'), null);
+  await until(settled(f, 1), 30000, 'card finished');
+  f.inst.autopilot.pause();
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].resume, calls[0].session);
+  assert.match(calls[1].prompt, /Also rename the helper/);
+  assert.equal(sh(f.repo, 'show', `${chainTasks(f)[0].branch}:ran.log`), 'xx');
+  assert.equal(chainTasks(f)[0].steer, null);
+});
+
+test('a note for a card that is committing or finished is refused', async () => {
+  const f = await runChain(['Add the list endpoint'], {});
+  const [t] = chainTasks(f);
+  const tasks = f.inst.autopilot.tasks;
+  assert.equal(tasks.steer(t.id, 'late'), 'That card is not running any more.');
+  assert.equal(f.inst.autopilot.steer('late'), 'No card is running right now.');
+  f.db.sql.prepare("UPDATE tasks SET state = 'committing' WHERE id = ?").run(t.id);
+  assert.equal(tasks.steer(t.id, 'late'), 'The card is being committed; it is too late for a note.');
+  assert.equal(chainTasks(f)[0].steer, null);
+});
+
+test('the project decides about the self-check, whatever Settings say', async () => {
+  const off = fixture(['Add the list endpoint']);
+  selfChecking(off);
+  addProject(off, { selfCheck: 'off' });
+  start(off);
+  await until(settled(off, 1), 20000, 'card finished');
+  off.inst.autopilot.pause();
+  assert.equal(fakeCalls(off.log).length, 1);
+
+  const on = fixture(['Add the list endpoint']);
+  addProject(on, { selfCheck: 'on' });
+  start(on);
+  await until(settled(on, 1), 20000, 'card finished');
+  on.inst.autopilot.pause();
+  const calls = fakeCalls(on.log);
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].prompt, /^Before Clauto takes your work/);
+});
+
+test('testAttempts is how often the tests may run on a card', async () => {
+  const f = fixture(['[fail-tests] Breaks the tests']);
+  addProject(f, { testAttempts: 1 });
+  start(f);
+  await until(() => lanes(f.boardFile).Blocked.length === 1, 20000, 'card blocked');
+  f.inst.autopilot.pause();
+  assert.equal(fakeCalls(f.log).length, 1);
+  assert.match(chainTasks(f)[0].blocked_reason, /^Tests failed after 1 attempt:/);
+});
+
+test('the project\'s env reaches the test command and the AI', async () => {
+  const f = fixture(['Add the list endpoint']);
+  addProject(f, { env: { PROJ_VAR: 'yes' }, testCommand: `node -e "process.exit(process.env.PROJ_VAR === 'yes' ? 0 : 1)"` });
+  start(f);
+  await until(settled(f, 1), 20000, 'card finished');
+  f.inst.autopilot.pause();
+  assert.equal(chainTasks(f)[0].tests_passed, 1);
+  assert.equal(fakeCalls(f.log)[0].env.PROJ_VAR, 'yes');
+});
+
+test('a CLI that goes quiet is stopped as a failed run, which the card retries', async () => {
+  process.env.CLAUTO_RUN_IDLE_MS = '1500';
+  try {
+    const f = fixture(['[hang] Silent card']);
+    addProject(f);
+    start(f);
+    await until(() => lanes(f.boardFile).Blocked.length === 1, 30000, 'card blocked');
+    f.inst.autopilot.pause();
+    const [t] = chainTasks(f);
+    assert.match(t.blocked_reason, /^Failed twice\. Last error: The CLI produced no output for 2 seconds and was stopped\./);
+    assert.doesNotMatch(t.blocked_reason, /Stopped by user/);
+    assert.equal(t.run_errors, 2);
+    assert.equal(fakeCalls(f.log).length, 2);
+  } finally {
+    delete process.env.CLAUTO_RUN_IDLE_MS;
+  }
+});
+
+test('a resumed run that fails is not resumed again: the retry starts from the card', async () => {
+  const f = fixture(['Add the list endpoint', '[error] Paginate the list']);
+  addProject(f, { chat: 'always' });
+  start(f);
+  await until(() => lanes(f.boardFile).Blocked.length === 1, 30000, 'second card blocked');
+  f.inst.autopilot.pause();
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1].resume, calls[0].session);
+  assert.equal(calls[2].resume, null);
+  assert.match(calls[2].prompt, /could not be resumed[\s\S]*already committed on this branch[\s\S]*ended with an error/);
+  assert.equal(chainTasks(f)[1].run_errors, 2);
+});

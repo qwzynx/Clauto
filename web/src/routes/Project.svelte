@@ -16,6 +16,7 @@
   import Skeleton from '../ui/Skeleton.svelte';
   import Spinner from '../ui/Spinner.svelte';
   import EmptyState from '../ui/EmptyState.svelte';
+  import ErrorState from '../ui/ErrorState.svelte';
   import ProjectEdit from './ProjectEdit.svelte';
   import { api } from '../lib/api.ts';
   import { app, toast } from '../lib/store.svelte.ts';
@@ -51,15 +52,63 @@
       .catch((e) => { boardError = (e as Error).message || 'The board could not be read'; })
       .finally(() => (boardLoading = false));
   }
+  // This project's runs only, newest first, a page at a time. `runsError` is the message of a failed load.
+  const RUNS_PAGE = 60;
   let runs = $state<RunSummary[] | null>(null);
-  function loadRuns() {
-    api.get<RunSummary[]>('/runs?limit=300').then((list) => (runs = list.filter((r) => r.projectId === id))).catch(() => (runs = []));
+  let runsError = $state('');
+  let runsMore = $state(false);
+  let runsBusy = $state(false);
+  let runsSeq = 0;
+  async function loadRuns() {
+    const mine = ++runsSeq;
+    runsBusy = true;
+    try {
+      const list = await api.get<RunSummary[]>(`/runs?projectId=${id}&limit=${RUNS_PAGE}`);
+      if (mine !== runsSeq) return;
+      runs = list;
+      runsMore = list.length >= RUNS_PAGE;
+      runsError = '';
+    } catch (e) {
+      if (mine !== runsSeq) return;
+      runsError = (e as Error).message || 'The runs could not be read';
+    } finally {
+      if (mine === runsSeq) runsBusy = false;
+    }
   }
+  async function olderRuns() {
+    const last = runs?.at(-1);
+    if (!last || runsBusy) return;
+    const mine = runsSeq;
+    runsBusy = true;
+    try {
+      const list = await api.get<RunSummary[]>(`/runs?projectId=${id}&limit=${RUNS_PAGE}&before=${last.id}`);
+      if (mine !== runsSeq) return;
+      const have = new Set((runs ?? []).map((r) => r.id));
+      runs = [...(runs ?? []), ...list.filter((r) => !have.has(r.id))];
+      runsMore = list.length >= RUNS_PAGE;
+    } catch (e) {
+      toast('error', 'Could not load older runs', (e as Error).message);
+    } finally {
+      if (mine === runsSeq) runsBusy = false;
+    }
+  }
+  // A run that finishes belongs at the top of the list: read it again (the store counts finished runs in runsDone).
+  let seenDone = app.runsDone;
+  $effect(() => {
+    const n = app.runsDone;
+    if (n === untrack(() => seenDone)) return;
+    seenDone = n;
+    untrack(() => {
+      if (runs !== null) void loadRuns();
+    });
+  });
   $effect(() => {
     void id;
     untrack(() => {
       board = null;
       runs = null;
+      runsError = '';
+      runsMore = false;
       loadBoard();
       loadRuns();
     });
@@ -114,7 +163,16 @@
     if (!p) return;
     const ok = await setProjectEnabled(p, on);
     if (!ok) sync++;
-    else toast('info', `${p.name} ${on ? 'enabled' : 'paused'}`, '');
+    else
+      toast('info', `${p.name} ${on ? 'enabled' : 'paused'}`, '', {
+        action: {
+          label: 'Undo',
+          run: async () => {
+            await setProjectEnabled(p, !on);
+            sync++;
+          },
+        },
+      });
   }
   const providerLabel = $derived(!p ? '' : p.provider === 'auto' ? 'Auto provider' : p.provider === 'both' ? 'Paired review' : PROVIDER_SHORT[p.provider]);
 </script>
@@ -126,7 +184,7 @@
     {#if mark}<span class="mono" style="--c: {mark.color}" aria-hidden="true" use:projectIcon={p?.id}>{mark.letters}</span>{/if}
     <div class="who">
       <div class="nl">
-        <h1 tabindex="-1">{p.name}</h1>
+        <h1 id="page-title" tabindex="-1">{p.name}</h1>
         <span class="tag">Priority {s.projects.indexOf(p) + 1}</span>
         <span class="tag">{providerLabel}</span>
         {#if p.model}<span class="tag">{p.model}{p.effort ? ` · ${p.effort}` : ''}</span>{/if}
@@ -188,10 +246,15 @@
       {/if}
     {:else if tab === 'runs'}
       <Panel padding="none" label="Runs in {p.name}">
-        {#if runs === null}
+        {#if runsError && runs === null}
+          <ErrorState title="Runs could not be loaded" description={runsError} onretry={loadRuns} retrying={runsBusy} />
+        {:else if runs === null}
           <div class="rsk">{#each Array(5) as _, k (k)}<Skeleton h={52} r={10} />{/each}</div>
         {:else if runs.length}
-          {#each runs.slice(0, 60) as r (r.id)}<RunRow run={app.finished[r.id] ?? r} />{/each}
+          {#each runs as r (r.id)}<RunRow run={app.finished[r.id] ?? r} />{/each}
+          {#if runsMore}
+            <div class="more"><button type="button" class="btn btn-secondary btn-sm" onclick={olderRuns} disabled={runsBusy} aria-busy={runsBusy || undefined}>{#if runsBusy}<Spinner size={14} />{/if}Load older</button></div>
+          {/if}
           <a class="all link link-nav" href="#/history?view=runs">Every run in Activity</a>
         {:else}
           <EmptyState icon="runs" title="No runs in this project yet" />
@@ -375,6 +438,9 @@
     display: grid;
     gap: 6px;
     padding: 12px;
+  }
+  .more {
+    padding: 10px 16px 0;
   }
   .all {
     display: inline-block;

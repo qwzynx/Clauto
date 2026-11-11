@@ -91,7 +91,13 @@
   let armed = $state<number | null>(null);
   let dragIndex = $state<number | null>(null);
   let overIndex = $state<number | null>(null);
-  function drop() {
+  // Only a real drop on the list reorders. Esc, or letting go outside the list, ends in dragend alone, which puts
+  // everything back as it was (the list itself is never changed while dragging, only the marker moves).
+  function cancelDrag() {
+    dragIndex = overIndex = armed = null;
+  }
+  function drop(e: DragEvent) {
+    e.preventDefault();
     const from = dragIndex;
     const to = overIndex;
     dragIndex = overIndex = armed = null;
@@ -147,7 +153,7 @@
 {:else}
   <Panel padding="none" label="Projects" class={rise}>
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <ol class="plist" aria-label="Projects in priority order" ondragover={(e) => e.preventDefault()}>
+    <ol class="plist" aria-label="Projects in priority order" ondragover={(e) => dragIndex !== null && e.preventDefault()} ondrop={drop}>
       {#each list as p, i (p.id)}
         <!-- The <li> is what moves (flip) and what the drag handlers listen on; the row inside is the content. -->
         <li class="pitem" animate:flip={{ duration: dur(240) }} in:fade={{ duration: fadeDur(180) }} out:fade={{ duration: fadeDur(120) }}>
@@ -169,7 +175,7 @@
               if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
             }}
             ondragenter={() => dragIndex !== null && (overIndex = i)}
-            ondragend={drop}
+            ondragend={cancelDrag}
           />
         </li>
       {/each}

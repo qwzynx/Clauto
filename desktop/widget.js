@@ -85,9 +85,13 @@ function bounds() {
 const layout = () => ({ edge: place.edge, ratio: place.ratio, platform: process.platform });
 function apply() {
   if (!win) return;
-  loose = false;
-  win.setBounds(bounds());
+  // A widget being dragged away from the edge stays where the pointer holds it; it docks when let go.
+  if (!loose) win.setBounds(bounds());
   win.webContents.send('widget:layout', layout());
+}
+/** Linux: a 1x1 shape, so the strip passes every click through until the page says where the widget is (an empty shape would mean the whole window). */
+function noShape() {
+  if (linux && win && !win.isDestroyed()) win.setShape([{ x: 0, y: 0, width: 1, height: 1 }]);
 }
 function onTop() {
   if (!win || win.isDestroyed() || loose) return;
@@ -200,6 +204,8 @@ async function watch() {
   }
 }
 
+/** The window's three clocks (keep on top, watch the mouse, watch the page), running only while there is a window. */
+let timers = [];
 function create() {
   win = new BrowserWindow({
     ...bounds(),
@@ -232,6 +238,7 @@ function create() {
     },
   });
   win.setAlwaysOnTop(true, LEVEL);
+  noShape();
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
   interactive(false);
   win.once('ready-to-show', () => {
@@ -268,11 +275,19 @@ function create() {
   // A page that reloads starts with the mouse going through again, and is watched once it says it is alive.
   wc.on('did-start-loading', () => {
     interactive(false);
+    noShape();
     watching = false;
     beat = { hidden: false, frameAt: 0 };
     region = null;
   });
-  win.on('closed', () => (win = null));
+  const w = win;
+  w.on('closed', () => {
+    if (win !== w) return;
+    win = null;
+    for (const t of timers) clearInterval(t);
+  });
+  for (const t of timers) clearInterval(t);
+  timers = [setInterval(onTop, KEEP_ON_TOP_MS), setInterval(rearm, CURSOR_MS), setInterval(() => void watch(), WATCH_MS)];
   void win.loadURL(url);
 }
 
@@ -337,9 +352,6 @@ function setup() {
   started = true;
   load();
   for (const ev of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(ev, apply);
-  setInterval(onTop, KEEP_ON_TOP_MS);
-  setInterval(rearm, CURSOR_MS);
-  setInterval(() => void watch(), WATCH_MS);
   // The graphics process restarting, or the computer waking, can leave a see-through window showing an old
   // picture: draw the page afresh.
   app.on('child-process-gone', (_e, d) => {
@@ -363,6 +375,8 @@ export function showWidget(to, { ready = () => {}, open } = {}) {
 }
 
 export function hideWidget() {
+  for (const t of timers) clearInterval(t);
+  timers = [];
   win?.destroy();
   win = null;
 }

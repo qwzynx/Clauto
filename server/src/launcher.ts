@@ -17,7 +17,9 @@ import {
 } from './service.ts';
 import { isMac, isWin, npmEnv, openAppWindow, which } from './platform.ts';
 import { VERSION } from './version.ts';
-import { desktopStale, stopDesktopProcesses } from './widget.ts';
+import { desktopStale, electronPath, stopDesktopProcesses } from './widget.ts';
+import { spawnOwnWindow } from './appWindow.ts';
+import type { WindowInfo } from '../../shared/types.ts';
 
 export const DEFAULT_PORT = 4711;
 
@@ -185,10 +187,37 @@ export async function supervise(port: number): Promise<void> {
 
 // --- open ----------------------------------------------------------------
 
-/** Start if needed, then open the dashboard as an app window (Chrome, Edge, Brave, Chromium) or in the default browser. */
-export async function open(port: number): Promise<void> {
-  await start(port);
-  await openAppWindow(`http://localhost:${port}`);
+/** What `open` does besides asking the server; the tests stand in for these. */
+export interface OpenDeps {
+  start(port: number): Promise<void>;
+  fetch: typeof fetch;
+  spawnOwn(url: string, electron: string): void;
+  browser(url: string): Promise<void>;
+}
+const realOpen: OpenDeps = { start, fetch: (...a) => fetch(...a), spawnOwn: spawnOwnWindow, browser: openAppWindow };
+
+/**
+ * Start if needed, then open Clauto's window. The server knows what is open and how (appWindow.ts): when it is
+ * a service on this computer with the desktop runtime installed, the window is started from here, so that the
+ * launcher's activation token reaches it and it comes to the front; otherwise the server is asked to open it.
+ * Only when the server can't be asked is a browser app window opened directly.
+ */
+export async function open(port: number, deps: OpenDeps = realOpen): Promise<void> {
+  await deps.start(port);
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const info = (await (await deps.fetch(`${base}/api/window`, { signal: AbortSignal.timeout(1500) })).json()) as WindowInfo;
+    if (info.kind === 'service' && info.runtime && info.mode === 'own') {
+      const exe = electronPath();
+      if (exe) return deps.spawnOwn(`http://localhost:${port}`, exe);
+    }
+    // A body, or the server's cross-site check refuses the request.
+    const res = await deps.fetch(`${base}/api/open-window`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(20_000) });
+    if (res.ok) return;
+  } catch {
+    // fall back to opening it from here
+  }
+  await deps.browser(`http://localhost:${port}`);
 }
 
 // --- install / uninstall ---------------------------------------------------
@@ -213,7 +242,32 @@ Terminal=false
 Categories=Development;Utility;
 Keywords=claude;kanban;obsidian;ai;
 StartupWMClass=clauto
+StartupNotify=true
 `;
+}
+
+/**
+ * On Linux the launcher entry is a file Clauto wrote at install time. When an update changes what it should say
+ * (a new key, another path to Node), the one on disk is rewritten, so the launcher keeps opening Clauto the way
+ * this version expects. Only an entry that is already there, and that opens this copy of Clauto, is touched.
+ * Returns whether it was rewritten.
+ */
+export function refreshLauncherEntry(): boolean {
+  if (isMac || isWin) return false;
+  try {
+    const file = desktopFile();
+    if (!existsSync(file)) return false;
+    const have = readFileSync(file, 'utf8');
+    // Only the entry this copy of Clauto installed: a development copy must not point the launcher at itself.
+    if (!have.includes(cliPath())) return false;
+    const want = desktopEntry();
+    if (have === want) return false;
+    writeFileSync(file, want);
+    if (has('update-desktop-database')) spawnSync('update-desktop-database', [dirname(file)], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false; // the old entry still opens Clauto
+  }
 }
 
 // --- app launcher entry: .desktop on Linux, Clauto.app on macOS, Start menu shortcut on Windows ---
@@ -525,6 +579,7 @@ export async function update(port: number, inApp?: { root?: string; progress: (m
   // widget must not be running from it (Windows won't replace files in use), so Clauto stops, taking the widget
   // with it, and starts again at the end.
   let stopped = false;
+  let windowWasOpen = false;
   const desktop = join(root, 'desktop');
   if (desktopStale(desktop)) {
     if (inApp) inApp.stopWidget();
@@ -532,7 +587,7 @@ export async function update(port: number, inApp?: { root?: string; progress: (m
       await stop();
       stopped = true;
     }
-    stopDesktopProcesses(desktop);
+    windowWasOpen = (await stopDesktopProcesses(desktop)).window;
     inApp?.progress('Updating the desktop widget…');
     await run('npm', ['ci', '--prefix', 'desktop', '--no-audit', '--no-fund']);
   }
@@ -542,6 +597,8 @@ export async function update(port: number, inApp?: { root?: string; progress: (m
   if (!inApp) {
     if (stopped) await start(port);
     else if (await isRunning(port)) await restart(port);
+    // Clauto's own window was stopped with the runtime it ran from: open it again, on the new build.
+    if (windowWasOpen && (await isRunning(port))) await open(port).catch((e) => say(`Could not reopen Clauto's window: ${(e as Error).message}`));
   }
   say('Updated.');
 }

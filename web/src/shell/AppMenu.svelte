@@ -7,7 +7,7 @@
   import StatusDot from '../ui/StatusDot.svelte';
   import Keys from './Keys.svelte';
   import { app, ui } from '../lib/store.svelte.ts';
-  import { media } from '../lib/media.svelte.ts';
+  import { layout, media } from '../lib/media.svelte.ts';
   import { go } from '../lib/router.svelte.ts';
   import { newPrompt } from '../lib/commands.svelte.ts';
   import { setTheme, theme, type Theme } from '../lib/prefs.svelte.ts';
@@ -80,6 +80,12 @@
       {#if offerInstall}
         <button type="button" class="am-item" onclick={() => run(installApp)}>
           <Icon name="download" size={16} /><span class="lbl">{install.canPrompt ? 'Install app' : 'Install app · open the secure address'}</span>
+        </button>
+      {/if}
+      {#if layout.dock}
+        <!-- The tab bar holds five destinations; Insights is the sixth, so it lives here. -->
+        <button type="button" class="am-item" onclick={() => run(() => go('/insights'))}>
+          <Icon name="chart" size={16} /><span class="lbl">Insights</span>
         </button>
       {/if}
       <button type="button" class="am-item" onclick={() => run(() => void newPrompt())}>

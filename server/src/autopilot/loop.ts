@@ -1,9 +1,9 @@
-import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, PROVIDER_NAMES, PROVIDER_SHORT, type AutopilotEffort, type AutopilotProvider, type AutopilotStatus, type CardView, type Choice, type Effort, type Estimate, type Project, type Provider, type ProviderMode } from '../../../shared/types.ts';
+import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, PROVIDER_NAMES, PROVIDER_SHORT, type AutopilotEffort, type AutopilotProvider, type AutopilotStatus, type CardView, type Choice, type QueueItem, type QueueProject, type QueueView, type Effort, type Estimate, type Project, type Provider, type ProviderMode } from '../../../shared/types.ts';
 import type { Ctx, Launch, Outcome, TaskRow } from './task.ts';
 import { ACTIVE_STATES, TaskRunner, taskPrompt, taskProvider, fmtPct } from './task.ts';
 import { added, isProvider, metaKey, modelProvider, notAdded, providerSettings, otherProvider, tagProvider } from '../providers.ts';
 import { IdeaKeeper, IDEA_LANE } from './ideas.ts';
-import { inActiveHours, nextActiveStart } from './hours.ts';
+import { inActiveHours, nextActiveStart, nextMidnight } from './hours.ts';
 import { nextPlanDay, planDayName, weekCapToday } from '../../../shared/limits.ts';
 import { features } from '../usage/estimator.ts';
 import { route, type RouteOut } from '../usage/route.ts';
@@ -13,7 +13,7 @@ import { resolveBoardFile, isDir } from '../paths.ts';
 import { dataDir } from '../db.ts';
 import { WINDOW_MS } from '../usage/limits.ts';
 import { fetchClaudeUsage } from '../claude/usage-api.ts';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { isRepo, hasIdentity, NO_IDENTITY, dirtyFiles, ownPaths, currentBranch } from './git.ts';
 import { missingLanes } from '../kanban/parser.ts';
 
@@ -34,6 +34,12 @@ const WAITING: Partial<Record<Outcome, string>> = {
 const CLOCK_CHECK_MS = 60_000;
 /** After an outage the first check comes this soon, then the wait doubles up to the probe interval. */
 const OUTAGE_FIRST_CHECK_MS = 60_000;
+/** A project held back by a prompt the user is running is looked at again this soon. */
+const PROMPT_RECHECK_MS = 5000;
+/** The most cards of one project's This week the queue lists by name; `total` counts them all. */
+const MAX_QUEUE_ITEMS = 30;
+/** The queue view is worked out at most this often (it is asked for on every board change). */
+const QUEUE_MEMO_MS = 2000;
 /** Without Claude's usage report, limits older than this are checked with a prompt before work starts. */
 const USAGE_FRESH_MS = 5 * 60_000;
 
@@ -129,6 +135,11 @@ export class Autopilot {
    * mustn't then push it out of a fresh window, so it keeps that clearance (only for "doesn't fit"; never past a limit).
    */
   private cleared = new Map<number, string>();
+  /** What the last pass found wrong with each project's repo (null when nothing), so the queue can say it without running git. */
+  private problems = new Map<number, string>();
+  /** A stop was asked while only the usage check ran: it takes effect when that check ends. */
+  private stopping = false;
+  private queueMemo: { at: number; key: string; view: QueueView } | null = null;
   onChange: (s: AutopilotStatus) => void = () => {};
 
   constructor(ctx: Ctx) {
@@ -148,7 +159,7 @@ export class Autopilot {
       this.set({
         mode: this.status.enabled ? 'working' : this.paused ? 'paused' : 'pausing',
         reason: step,
-        current: { taskId: t.id, projectId: t.project_id, title: t.title, step, startedAt: this.status.current?.startedAt ?? Date.now(), ...pickOf(t, this.c.settings().providers) },
+        current: { taskId: t.id, projectId: t.project_id, title: t.title, step, startedAt: this.status.current?.startedAt ?? Date.now(), ...this.pickOf(t) },
       });
     };
   }
@@ -166,6 +177,7 @@ export class Autopilot {
   /** Start, or resume after a pause: an unfinished task continues first. */
   start() {
     this.pauseAfter = false;
+    this.stopping = false;
     this.setPaused(false);
     // Starting again is a good moment to see whether a provider that was down is back.
     for (const provider of this.c.settings().providers) {
@@ -181,6 +193,7 @@ export class Autopilot {
   /** Stop what is running right away without failing it: the task stays unfinished and continues on start. */
   pause() {
     this.pauseAfter = false;
+    this.stopping = false;
     this.setPaused(true);
     this.c.db.setMeta('autopilotEnabled', false);
     this.clearTimer();
@@ -210,17 +223,40 @@ export class Autopilot {
     this.clearTimer();
     if (this.busy) {
       this.set({ enabled: false, mode: 'pausing', reason: 'stopping the current task', nextWakeAt: null });
-      this.abort?.abort('stop');
+      // Only a usage check runs (nothing to abort): the stop is finished when it ends.
+      if (this.abort) this.abort.abort('stop');
+      else this.stopping = true;
       return;
     }
     this.set({ enabled: false });
-    // Nothing running: every unfinished task stops, including any set aside for a provider's limits.
+    await this.stopTasks();
+  }
+
+  /** Nothing is running: every unfinished task stops, including any set aside for a provider's limits. */
+  private async stopTasks() {
     for (const task of this.tasks.waiting()) {
       const p = this.c.db.getProject(task.project_id);
       const file = p && this.boardFile(p);
       if (p && file) await this.tasks.block(p, file, task, 'Stopped by user.');
     }
     this.rest();
+  }
+
+  /**
+   * Set the card autopilot is working on aside (see TaskRunner.skip) and carry on with the next one.
+   * False when no card is running: there is nothing to skip while it only reads usage or fills an Icebox.
+   */
+  skipCurrent(): boolean {
+    if (!this.busy || !this.abort || !this.status.current?.taskId) return false;
+    this.abort.abort('skip');
+    return true;
+  }
+
+  /** A note for the card that is running (see TaskRunner.steer). Returns why it couldn't be taken, or null. */
+  steer(note: string): string | null {
+    const id = this.busy ? this.status.current?.taskId : 0;
+    if (!id) return 'No card is running right now.';
+    return this.tasks.steer(id, note);
   }
 
   private setPaused(paused: boolean) {
@@ -237,7 +273,7 @@ export class Autopilot {
         mode: 'paused',
         reason: task ? 'paused · the task continues on resume' : 'paused',
         nextWakeAt: null,
-        current: task ? { taskId: task.id, projectId: task.project_id, title: task.title, step: 'paused', startedAt: task.created_at, ...pickOf(task, this.c.settings().providers) } : null,
+        current: task ? { taskId: task.id, projectId: task.project_id, title: task.title, step: 'paused', startedAt: task.created_at, ...this.pickOf(task) } : null,
       });
     } else {
       this.set({ mode: 'off', reason: task ? 'an interrupted task will resume when autopilot starts' : 'stopped', nextWakeAt: null, current: null });
@@ -255,6 +291,16 @@ export class Autopilot {
     this.c.db.setMeta('autopilotProvider', provider);
     this.set({ provider });
     // The account that held every project back may not be the one in use any more.
+    if (this.status.enabled && !this.busy) this.wake(200);
+  }
+
+  /**
+   * Take this card (the top of its project's This week) before the other projects' cards. Limits, hours and
+   * budgets still apply; the request stands until that card is started or leaves This week.
+   */
+  runNext(projectId: number, cardId: string) {
+    this.c.db.setMeta('autopilotNext', { projectId, cardId });
+    this.queueMemo = null;
     if (this.status.enabled && !this.busy) this.wake(200);
   }
 
@@ -409,6 +455,12 @@ export class Autopilot {
         heldBack(pending);
         continue;
       }
+      // A prompt the user is running in the project has its checkout: the task continues when it is done.
+      if (this.promptRunning(pending.project_id)) {
+        reasons.push(`"${pending.title}" waits for a prompt running in its project`);
+        earliest = Math.min(earliest, Date.now() + PROMPT_RECHECK_MS);
+        continue;
+      }
       const provider = taskProvider(pending, settings.providers);
       let gate = this.gate(0, provider);
       if (!gate) {
@@ -452,7 +504,11 @@ export class Autopilot {
 
     // 2. Otherwise the top card of This week, projects in priority order.
     const checked = new Set<Provider>();
-    for (const p of this.c.db.listProjects()) {
+    const next = this.pendingNext();
+    const projects = this.c.db.listProjects();
+    // A card the user asked to run next puts its project first; the project order is otherwise as set.
+    if (next) projects.sort((a, b) => Number(b.id === next.projectId) - Number(a.id === next.projectId));
+    for (const p of projects) {
       if (!p.enabled || this.held.has(p.id)) continue;
       const file = this.boardFile(p);
       if (!file) {
@@ -463,11 +519,24 @@ export class Autopilot {
         reasons.push(`${p.name}: project folder missing`);
         continue;
       }
+      const limit = this.dailyLimitReached(p);
+      if (limit) {
+        reasons.push(`${p.name}: ${limit}`);
+        earliest = Math.min(earliest, nextMidnight());
+        continue;
+      }
+      if (this.promptRunning(p.id)) {
+        reasons.push(`${p.name}: a prompt is running in the project`);
+        earliest = Math.min(earliest, Date.now() + PROMPT_RECHECK_MS);
+        continue;
+      }
       // Repo problems belong to the project, not to a card: skip it instead of blocking cards one by one.
       const problem = await this.preflight(p, file);
       // Paused, or a merge started, while the repo was being checked.
       if (!this.status.enabled) return this.rest();
       if (this.held.has(p.id)) continue;
+      if (problem) this.problems.set(p.id, problem);
+      else this.problems.delete(p.id);
       if (problem) {
         reasons.push(`${p.name}: ${problem}`);
         const key = `${p.id}:${problem}`;
@@ -533,7 +602,7 @@ export class Autopilot {
       // Nothing may change between the last await and launching: paused or held means no.
       if (!this.status.enabled) return this.rest();
       if (this.held.has(p.id)) continue;
-      if (!this.ideasTried.has(p.id) && this.ideas.missing(p, file) > 0) {
+      if (p.ideas !== false && !this.ideasTried.has(p.id) && this.ideas.missing(p, file) > 0) {
         if (chosen.card.id === card.id) this.cleared.set(p.id, card.id);
         const step = `adding ideas to the ${IDEA_LANE}`;
         // The ideas run on the account the card is about to use.
@@ -548,6 +617,7 @@ export class Autopilot {
       this.ideasTried.delete(p.id);
       this.cleared.delete(p.id);
       const { plan, provider } = chosen;
+      if (next?.projectId === p.id && next.cardId === chosen.card.id) this.c.db.setMeta('autopilotNext', null);
       this.set({ current: { taskId: 0, projectId: p.id, title: chosen.card.title, step: 'starting', startedAt: Date.now(), pick: `${plan.choice.model}/${plan.choice.effort}`, why: plan.route.why, provider } });
       const launch: Launch = {
         choice: plan.choice, est: plan.est, size: plan.size.cx, src: plan.route.src, stop: this.status.effort, cap: plan.route.cap, why: plan.route.why, note: chosen.note,
@@ -567,6 +637,109 @@ export class Autopilot {
       current: null,
     });
     this.schedule(Math.max(5000, earliest - Date.now()));
+  }
+
+  /** A prompt the user runs in a project works in its checkout, where a card must not run at the same time. */
+  private promptRunning(projectId: number): boolean {
+    return !!this.c.db.sql.prepare("SELECT 1 FROM runs WHERE kind = 'prompt' AND project_id = ? AND status = 'running' LIMIT 1").get(projectId);
+  }
+
+  /** Why the project has had all the cards autopilot may start today, or null. */
+  private dailyLimitReached(p: Project): string | null {
+    if (!(p.dailyCardLimit > 0)) return null;
+    const midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    const row = this.c.db.sql
+      .prepare("SELECT COUNT(*) AS n FROM tasks WHERE project_id = ? AND created_at >= ? AND state != 'abandoned'")
+      .get(p.id, midnight.getTime()) as { n: number };
+    return row.n >= p.dailyCardLimit ? `today's limit of ${p.dailyCardLimit} ${p.dailyCardLimit === 1 ? 'card' : 'cards'} reached` : null;
+  }
+
+  /**
+   * The card the user asked to run next, while that request stands: its project is still enabled and the card is
+   * still in This week. Otherwise the request is dropped.
+   */
+  private pendingNext(): { projectId: number; cardId: string } | null {
+    const next = this.c.db.getMeta<{ projectId: number; cardId: string } | null>('autopilotNext', null);
+    if (!next) return null;
+    const p = this.c.db.getProject(next.projectId);
+    if (!p || !p.enabled) {
+      this.c.db.setMeta('autopilotNext', null);
+      return null;
+    }
+    const file = this.boardFile(p);
+    // A board that can't be read right now isn't a reason to forget the request.
+    if (!file) return next;
+    try {
+      if (this.c.store.card(file, next.cardId)?.lane !== 'This week') {
+        this.c.db.setMeta('autopilotNext', null);
+        return null;
+      }
+    } catch {
+      return next;
+    }
+    return next;
+  }
+
+  /**
+   * What autopilot would take next in every enabled project, in priority order, and what holds each card back:
+   * the first `limit` cards of each This week get a dry decision (nothing it does along the way is done). It is
+   * asked for on every board change, so an answer is kept for a moment unless a board file or the request changed.
+   */
+  queue(limit = 3): QueueView {
+    const projects = this.c.db.listProjects().filter((p) => p.enabled);
+    const stamp = (p: Project) => {
+      try {
+        const f = this.boardFile(p);
+        return `${p.id}:${f ? statSync(f).mtimeMs : 0}`;
+      } catch {
+        return `${p.id}:?`;
+      }
+    };
+    const key = [limit, this.busy ? this.status.current?.taskId : 0, JSON.stringify(this.c.db.getMeta('autopilotNext', null)), ...projects.map(stamp)].join('|');
+    const now = Date.now();
+    if (this.queueMemo && this.queueMemo.key === key && now - this.queueMemo.at < QUEUE_MEMO_MS) return this.queueMemo.view;
+    const next = this.c.db.getMeta<{ projectId: number; cardId: string } | null>('autopilotNext', null);
+    const view: QueueView = { projects: projects.map((p) => this.queueOf(p, limit)), next };
+    this.queueMemo = { at: now, key, view };
+    return view;
+  }
+
+  private queueOf(p: Project, limit: number): QueueProject {
+    const out = (problem: string | null, items: QueueItem[] = [], total = 0): QueueProject => ({ projectId: p.id, problem, items, total });
+    const file = this.boardFile(p);
+    if (!file) return out(p.kanbanPath ? 'board not found' : 'no board');
+    let cards: { card: CardView; index: number }[];
+    try {
+      const lane = this.c.store.view(file).lanes.find((l) => l.name === 'This week');
+      cards = (lane?.cards ?? []).map((card, index) => ({ card, index })).filter(({ card }) => card.title && !card.checked);
+    } catch (e) {
+      return out(`board error: ${(e as Error).message}`);
+    }
+    const problem = !isDir(p.dir) ? 'project folder missing' : this.held.has(p.id) ? 'held for review work' : (this.problems.get(p.id) ?? this.dailyLimitReached(p));
+    const mode = this.modeOf(p);
+    const current = this.busy && this.status.current?.taskId ? this.tasks.get(this.status.current.taskId) : undefined;
+    const bare = (card: CardView, index: number, running = false): QueueItem => ({ index, id: card.id, title: card.title, running, provider: null, pick: null, why: null, est: null, wait: null });
+    const items = cards.slice(0, Math.max(limit, MAX_QUEUE_ITEMS)).map(({ card, index }, at): QueueItem => {
+      const item = bare(card, index, !!current && current.project_id === p.id && !!card.id && current.card_id === card.id);
+      // Only the first few are planned: each plan is an estimate, and the rest are shown by name.
+      if (at >= limit) return item;
+      try {
+        const d = this.decide(p, file, card, mode, true);
+        const w = d.plan.est.window;
+        return {
+          ...item,
+          provider: d.provider,
+          pick: `${d.plan.choice.model}/${d.plan.choice.effort}`,
+          why: d.plan.route.why,
+          est: w ? { lo: w.lo, hi: w.hi } : null,
+          wait: d.gate ? { reason: d.gate.reason, until: d.gate.manual ? null : d.gate.until } : null,
+        };
+      } catch {
+        return item;
+      }
+    });
+    return out(problem, items, cards.length);
   }
 
   /** The lanes autopilot moves cards through that this board lacks (Done only matters when cards go there by themselves). */
@@ -665,8 +838,9 @@ export class Autopilot {
   }
 
   /** The gate for starting a planned card: the implementing provider's, and for a paired project the reviewing provider's on its own need. */
-  private gateFor(mode: ProviderMode, provider: Provider, plan: Plan): Gate | null {
-    return this.gate(plan.need, provider) ?? (mode === 'both' ? this.gate(plan.secondNeed, otherProvider(provider, this.c.settings().providers)) : null);
+  private gateFor(mode: ProviderMode, provider: Provider, plan: Plan, dry = false): Gate | null {
+    const check = (need: number, of: Provider) => (dry ? this.peekGate(need, of) : this.gate(need, of));
+    return check(plan.need, provider) ?? (mode === 'both' ? check(plan.secondNeed, otherProvider(provider, this.c.settings().providers)) : null);
   }
 
   /**
@@ -674,12 +848,13 @@ export class Autopilot {
    * account a card's tag or the project's pinned model names runs it; otherwise, of the accounts that may
    * start it now, the one with more room left under its own limits (the default provider when they are
    * about even), or, when neither may, the one that can soonest. Auto's reason joins the pick's.
+   * `dry` looks at the gates without any of their effects (see peekGate), for showing the decision.
    */
-  decide(p: Project, file: string, card: CardView, mode: ProviderMode = this.modeOf(p)): Decision {
+  decide(p: Project, file: string, card: CardView, mode: ProviderMode = this.modeOf(p), dry = false): Decision {
     if (mode !== 'auto') {
       const provider = mode === 'both' ? p.leadProvider : mode;
       const plan = this.plan(p, file, card, provider, mode);
-      return { provider, plan, gate: this.gateFor(mode, provider, plan) };
+      return { provider, plan, gate: this.gateFor(mode, provider, plan, dry) };
     }
     const s = this.c.settings();
     // A tag or pin naming a provider you didn't add has no say: Auto picks among the ones you did.
@@ -689,7 +864,7 @@ export class Autopilot {
     const named = tagged ?? pinned;
     const options: Decision[] = (named ? [named] : this.autoAccounts()).map((provider) => {
       const plan = this.plan(p, file, card, provider, mode);
-      return { provider, plan, gate: this.gateFor(mode, provider, plan) };
+      return { provider, plan, gate: this.gateFor(mode, provider, plan, dry) };
     });
     const open = options.filter((o) => !o.gate);
     const name = (d: Decision) => PROVIDER_SHORT[d.provider];
@@ -772,6 +947,20 @@ export class Autopilot {
    * if a run needing `needPct` of the window may start now.
    */
   gate(needPct: number, provider: Provider = 'claude'): Gate | null {
+    const { gate, effects } = this.evalGate(needPct, provider);
+    for (const run of effects) run();
+    return gate;
+  }
+
+  /** The same answer as gate() with none of what it does along the way (notices, meta, a check of a provider that is down). */
+  peekGate(needPct: number, provider: Provider = 'claude'): Gate | null {
+    return this.evalGate(needPct, provider).gate;
+  }
+
+  /** The gate, and what gate() does besides answering, as closures to run (or not): they are applied in order. */
+  private evalGate(needPct: number, provider: Provider): { gate: Gate | null; effects: (() => void)[] } {
+    const effects: (() => void)[] = [];
+    const out = (gate: Gate | null) => ({ gate, effects });
     // The provider's own limits, when limited apart from Claude.
     const s = providerSettings(this.c.settings(), provider);
     const name = PROVIDER_NAMES[provider];
@@ -780,26 +969,29 @@ export class Autopilot {
     const now = Date.now();
     const soon = (t: number | null) => t ?? now + s.probeIntervalMin * 60_000;
     // Adding the provider in Settings wakes autopilot, so this only waits for that.
-    if (!added(s, provider)) return { kind: 'off', reason: notAdded(provider), until: now + 3600_000, manual: true };
+    if (!added(s, provider)) return out({ kind: 'off', reason: notAdded(provider), until: now + 3600_000, manual: true });
 
     if (st.weeklyCapHit && s.resumeOnWeeklyReset && (st.week.usedPct ?? 0) < s.weeklyCapPct) {
-      usage.setWeeklyCapHit(false);
-      st = usage.state();
+      effects.push(() => usage.setWeeklyCapHit(false));
+      st = { ...st, weeklyCapHit: false };
     }
     const capped = (): Gate => {
       // With auto-resume, sleep until the remembered weekly reset; otherwise the user has to change the limits.
       if (s.resumeOnWeeklyReset && st.week.resetsAt) {
-        this.awaitingReset.add(provider);
+        effects.push(() => this.awaitingReset.add(provider));
         return { kind: 'cap', reason: `${name} weekly cap of ${s.weeklyCapPct}% reached — resumes after the weekly reset ${fmtWhen(st.week.resetsAt)}`, until: st.week.resetsAt };
       }
       return { kind: 'cap', reason: `${name} weekly cap of ${s.weeklyCapPct}% reached — change the limits to continue`, until: now + 3600_000, manual: true };
     };
-    if (st.weeklyCapHit) return capped();
+    if (st.weeklyCapHit) return out(capped());
     if (st.week.usedPct !== null && st.week.usedPct >= s.weeklyCapPct) {
-      usage.setWeeklyCapHit(true);
-      const until = s.resumeOnWeeklyReset && st.week.resetsAt ? `the weekly reset ${fmtWhen(st.week.resetsAt)}` : 'you change the limits';
-      this.c.notifier.send('limits', 'Weekly cap reached', `${provider} is at ${fmtPct(st.week.usedPct)} of the week. Autopilot stops until ${until}.`);
-      return capped();
+      const used = st.week.usedPct;
+      effects.push(() => {
+        usage.setWeeklyCapHit(true);
+        const until = s.resumeOnWeeklyReset && st.week.resetsAt ? `the weekly reset ${fmtWhen(st.week.resetsAt)}` : 'you change the limits';
+        this.c.notifier.send('limits', 'Weekly cap reached', `${provider} is at ${fmtPct(used)} of the week. Autopilot stops until ${until}.`);
+      });
+      return out(capped());
     }
     // Planned by day, using up today's share of the cap is a pause that lifts on its own when the next plan day
     // starts: at midnight, or, once the weekly reset time is known, 24 hours on from it (days count from the reset).
@@ -807,17 +999,17 @@ export class Autopilot {
     const today = weekCapToday(s, date, st.week.resetsAt);
     if (today < s.weeklyCapPct && st.week.usedPct !== null && st.week.usedPct >= today) {
       const until = nextPlanDay(date, st.week.resetsAt);
-      return { kind: 'day', reason: `${name}: today's share of the weekly cap used (${fmtPct(st.week.usedPct)} of the ${today}% planned through ${planDayName(date, st.week.resetsAt)}) — continues ${fmtWhen(until)}`, until };
+      return out({ kind: 'day', reason: `${name}: today's share of the weekly cap used (${fmtPct(st.week.usedPct)} of the ${today}% planned through ${planDayName(date, st.week.resetsAt)}) — continues ${fmtWhen(until)}`, until });
     }
     const down = this.down(provider);
     if (down) {
-      if (now >= down.nextCheckAt) void this.checkProvider(provider);
+      if (now >= down.nextCheckAt) effects.push(() => void this.checkProvider(provider).catch((e) => console.error('[autopilot]', e)));
       const next = down.nextCheckAt > now ? `next check ${fmtWhen(down.nextCheckAt)}` : 'checking now';
-      return { kind: 'down', reason: `${provider} is unavailable (${down.error.slice(0, 80)}) · ${next}`, until: down.nextCheckAt };
+      return out({ kind: 'down', reason: `${provider} is unavailable (${down.error.slice(0, 80)}) · ${next}`, until: down.nextCheckAt });
     }
     if (st.rateLimitedUntil) {
-      this.awaitingReset.add(provider);
-      return { kind: 'limit', reason: `${provider} usage limit hit, resets ${fmtWhen(st.rateLimitedUntil)}`, until: st.rateLimitedUntil };
+      effects.push(() => this.awaitingReset.add(provider));
+      return out({ kind: 'limit', reason: `${provider} usage limit hit, resets ${fmtWhen(st.rateLimitedUntil)}`, until: st.rateLimitedUntil });
     }
     const limitKey = metaKey('limitHitUnknown', provider);
     const hitAt = this.c.db.getMeta<number | null>(limitKey, null);
@@ -826,24 +1018,26 @@ export class Autopilot {
       // (Claude's usage report, when readable, lifts the wait sooner).
       const at = hitAt + WINDOW_MS;
       if (now < at) {
-        this.awaitingReset.add(provider);
-        return { kind: 'limit', reason: `${provider} usage limit hit, checking again ${fmtWhen(at)}`, until: at };
+        effects.push(() => this.awaitingReset.add(provider));
+        return out({ kind: 'limit', reason: `${provider} usage limit hit, checking again ${fmtWhen(at)}`, until: at });
       }
-      this.c.db.setMeta(limitKey, null);
+      effects.push(() => this.c.db.setMeta(limitKey, null));
     }
     if (this.awaitingReset.has(provider)) {
-      this.awaitingReset.delete(provider);
-      this.c.notifier.send('limits', 'Usage limit reset', `${provider} is available again. Autopilot continues.`);
+      effects.push(() => {
+        this.awaitingReset.delete(provider);
+        this.c.notifier.send('limits', 'Usage limit reset', `${provider} is available again. Autopilot continues.`);
+      });
     }
     const used = st.window.usedPct ?? 0;
     if (used >= s.windowBudgetPct) {
-      return { kind: 'budget', reason: `${name} ${provider === 'claude' ? '5-hour' : 'window'} budget used (${fmtPct(used)} of ${s.windowBudgetPct}%)`, until: soon(st.window.resetsAt) };
+      return out({ kind: 'budget', reason: `${name} ${provider === 'claude' ? '5-hour' : 'window'} budget used (${fmtPct(used)} of ${s.windowBudgetPct}%)`, until: soon(st.window.resetsAt) });
     }
     // Would this task overshoot the budget? In a fresh window run anyway, or nothing big would ever run.
     if (used > 5 && used + needPct > s.windowBudgetPct) {
-      return { kind: 'fit', reason: `${name}: next task (~${fmtPct(needPct)}) would exceed the ${provider === 'claude' ? '5-hour' : 'window'} budget`, until: soon(st.window.resetsAt) };
+      return out({ kind: 'fit', reason: `${name}: next task (~${fmtPct(needPct)}) would exceed the ${provider === 'claude' ? '5-hour' : 'window'} budget`, until: soon(st.window.resetsAt) });
     }
-    return null;
+    return out(null);
   }
 
   /**
@@ -893,6 +1087,10 @@ export class Autopilot {
       else if (r.result.rateLimited && !this.c.usage.state().rateLimitedUntil) this.c.db.setMeta('limitHitUnknown', Date.now());
     } finally {
       this.busy = false;
+      if (this.stopping) {
+        this.stopping = false;
+        await this.stopTasks();
+      }
     }
   }
 
@@ -963,10 +1161,12 @@ export class Autopilot {
     if (resumed) this.c.notifier.send('info', 'Resuming task', resumed.title);
     let retryIn = 2000;
     const before = new Set(this.tasks.waiting().map((t) => t.id));
+    // The task this run resumed or started, once there is one.
+    const started = () => resumed ?? this.tasks.waiting().find((t) => !before.has(t.id));
     try {
       const outcome = await fn();
       // The task that just ran, if it is still unfinished: the one resumed, or the one this run started.
-      const waiting = this.tasks.waiting().find((t) => (resumed ? t.id === resumed.id : !before.has(t.id)));
+      const waiting = resumed ? this.tasks.waiting().find((t) => t.id === resumed.id) : started();
       provider = waiting ? taskProvider(waiting, this.c.settings().providers) : provider;
       if (outcome === 'unavailable') this.markDown(waiting ? this.tasks.unavailableError : this.ideas.unavailableError, provider);
       if (outcome === 'rate-limited') {
@@ -981,7 +1181,7 @@ export class Autopilot {
       const why = WAITING[outcome];
       if (waiting && why) await this.park(waiting, why);
     } catch (e) {
-      retryIn = await this.failed(e, resumed);
+      retryIn = await this.failed(e, started());
     } finally {
       this.busy = false;
       this.abort = null;
@@ -1008,10 +1208,9 @@ export class Autopilot {
    * instead of being retried forever; an error that isn't tied to a card is retried less and less often.
    * Returns how long to wait before the next pass.
    */
-  private async failed(e: unknown, resumed?: TaskRow): Promise<number> {
+  private async failed(e: unknown, task?: TaskRow): Promise<number> {
     const msg = (e as Error)?.message ?? String(e);
     console.error('[autopilot]', e);
-    const task = resumed ?? this.tasks.pending();
     const key = task ? `${task.project_id}:${task.card_id}` : 'run';
     const now = Date.now();
     const times = [...(this.failures.get(key) ?? []).filter((t) => now - t < FAILURE_WINDOW_MS), now];
@@ -1042,6 +1241,17 @@ export class Autopilot {
     return false;
   }
 
+  /** What a task runs on and why, for the status, and the card whose chat it continues. */
+  private pickOf(t: TaskRow): { pick?: string; why?: string; provider: Provider; chatOf?: string } {
+    const parent = t.chat_parent ? this.tasks.get(t.chat_parent) : undefined;
+    return {
+      ...(t.model && t.effort && { pick: `${t.model}/${t.effort}` }),
+      ...(t.why && { why: t.why }),
+      provider: taskProvider(t, this.c.settings().providers),
+      ...(parent?.title && { chatOf: parent.title }),
+    };
+  }
+
   private boardFile(p: Project): string | null {
     try {
       const f = p.kanbanPath ? resolveBoardFile(p.kanbanPath, this.c.guard) : null;
@@ -1050,11 +1260,6 @@ export class Autopilot {
       return null;
     }
   }
-}
-
-/** What a task runs on and why, for the status. */
-function pickOf(t: TaskRow, providers?: Provider[]): { pick?: string; why?: string; provider: Provider } {
-  return { ...(t.model && t.effort && { pick: `${t.model}/${t.effort}` }), ...(t.why && { why: t.why }), provider: taskProvider(t, providers) };
 }
 
 /** Codex takes no "max": it runs its strongest effort instead. */

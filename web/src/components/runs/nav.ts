@@ -1,15 +1,17 @@
-import { go } from '../../lib/router.svelte.ts';
+import { tick } from 'svelte';
 import { ui } from '../../lib/store.svelte.ts';
 
-// Go to the dashboard and put the cursor in the composer. The bump waits a beat so the composer
-// exists when it happens (from another page it is not mounted yet).
-export function writePrompt() {
-  go('/');
-  setTimeout(() => ui.focusComposer++, 60);
+// Open the floating prompt window (it only exists while it is open) and put the cursor in it. It floats over
+// whatever page is showing, so there is nowhere to navigate. Same three steps as newPrompt() in lib/commands.svelte.ts.
+export async function writePrompt() {
+  ui.composerOpen = true;
+  ui.composerMin = false;
+  await tick();
+  ui.focusComposer++;
 }
 
 /** "Follow up": the next prompt continues run `id`. */
 export function followUp(id: number) {
   ui.followUp = id;
-  writePrompt();
+  return writePrompt();
 }

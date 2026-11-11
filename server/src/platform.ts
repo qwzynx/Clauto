@@ -203,7 +203,9 @@ export function sleepSync(ms: number) {
 }
 
 /** How to open `url` as an app window of its own (Chrome, Edge, Brave or Chromium), or in the default browser without one. */
-export function browserCommand(url: string): [string, string[]] {
+export function browserCommand(base: string): [string, string[]] {
+  // The marker the page reports itself as Clauto's window by, so a window opened again can be found (see appWindow.ts).
+  const url = `${base}/?win=app`;
   if (isMac) {
     const apps = ['Google Chrome', 'Microsoft Edge', 'Brave Browser', 'Chromium'].flatMap((n) => ['/Applications', join(homedir(), 'Applications')].map((d) => join(d, `${n}.app`)));
     const app = apps.find((a) => existsSync(a));
@@ -215,7 +217,7 @@ export function browserCommand(url: string): [string, string[]] {
     const exe = rels.flatMap((rel) => roots.map((r) => join(r, rel))).find((p) => existsSync(p));
     return exe ? [exe, [`--app=${url}`]] : ['rundll32', ['url.dll,FileProtocolHandler', url]];
   }
-  const chrome = ['google-chrome-stable', 'google-chrome', 'chromium', 'chromium-browser', 'brave', 'microsoft-edge-stable'].map((c) => which(c)).find(Boolean);
+  const chrome = ['google-chrome-stable', 'google-chrome', 'chromium', 'chromium-browser', 'brave', 'brave-browser', 'microsoft-edge-stable'].map((c) => which(c)).find(Boolean);
   return chrome ? [chrome, [`--app=${url}`, '--class=clauto']] : ['xdg-open', [url]];
 }
 
@@ -271,8 +273,19 @@ public static class ClautoWindow {
 '@
 if ([ClautoWindow]::Focus()) { 'found' }`;
 
-/** Bring Clauto's app window to the front when one is open. Resolves to whether there was one (only looked for on Windows). */
+/**
+ * Linux: a window of class "clauto" (the browser's --class) brought forward with wmctrl, where it is installed.
+ * A Wayland-native browser ignores the class and a compositor may refuse to raise it: then this finds nothing.
+ */
+function focusLinuxWindow(): Promise<boolean> {
+  const wmctrl = which('wmctrl');
+  if (!wmctrl) return Promise.resolve(false);
+  return new Promise((res) => execFile(wmctrl, ['-xa', 'clauto'], { timeout: 5000 }, (err) => res(!err)));
+}
+
+/** Bring Clauto's app window to the front when one is open. Resolves to whether there was one (looked for on Windows, and on Linux where wmctrl is installed). */
 export function focusAppWindow(): Promise<boolean> {
+  if (process.platform === 'linux') return focusLinuxWindow();
   if (!isWin) return Promise.resolve(false);
   const encoded = Buffer.from(FOCUS_PS, 'utf16le').toString('base64');
   return new Promise((res) =>

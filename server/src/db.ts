@@ -109,6 +109,13 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE tasks ADD COLUMN completion_retries INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE tasks ADD COLUMN review_retries INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE tasks ADD COLUMN pending_prompt TEXT;`,
+  // A card may continue the chat of the card before it (chat_parent), which is only worth it while that chat is
+  // small (ctx_tokens); and a note sent to a running task waits here until its next run takes it (steer).
+  `ALTER TABLE tasks ADD COLUMN chat_parent INTEGER;
+   ALTER TABLE tasks ADD COLUMN ctx_tokens INTEGER;
+   ALTER TABLE tasks ADD COLUMN steer TEXT;
+   CREATE INDEX runs_status ON runs(status, project_id);
+   CREATE INDEX tasks_project_state ON tasks(project_id, state);`,
 ];
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -165,6 +172,7 @@ export const DEFAULT_SETTINGS: Settings = {
   escalate: true,
   selfCheck: true,
   desktopWidget: false,
+  appWindow: 'own',
 };
 
 function pickLimits(s: Partial<Settings>): Partial<Settings['codexLimits']> {
@@ -190,7 +198,24 @@ export const DEFAULT_PROJECT: ProjectConfig = {
   allowPush: false,
   autoDone: false,
   enabled: true,
+  chat: 'auto',
+  chatMaxCards: 5,
+  selfCheck: 'inherit',
+  testTimeoutMin: 20,
+  testAttempts: 3,
+  ideas: true,
+  env: {},
+  dailyCardLimit: 0,
+  iconFile: '',
 };
+
+/** A stored project with every setting it was saved without filled in. */
+function toProject(r: { id: number; priority: number; config: string }): Project {
+  // Projects saved before a project could have several run commands kept one in runCommand.
+  const { runCommand, ...cfg } = JSON.parse(r.config) as Partial<ProjectConfig> & { runCommand?: string };
+  if (!Array.isArray(cfg.runCommands)) cfg.runCommands = runCommand?.trim() ? [runCommand.trim()] : [];
+  return { ...DEFAULT_PROJECT, ...cfg, env: { ...cfg.env }, id: r.id, priority: r.priority };
+}
 
 export class Db {
   sql: DatabaseSync;
@@ -323,16 +348,12 @@ export class Db {
       priority: number;
       config: string;
     }[];
-    return rows.map((r) => {
-      // Projects saved before a project could have several run commands kept one in runCommand.
-      const { runCommand, ...cfg } = JSON.parse(r.config) as Partial<ProjectConfig> & { runCommand?: string };
-      if (!Array.isArray(cfg.runCommands)) cfg.runCommands = runCommand?.trim() ? [runCommand.trim()] : [];
-      return { ...DEFAULT_PROJECT, ...cfg, id: r.id, priority: r.priority };
-    });
+    return rows.map(toProject);
   }
 
   getProject(id: number): Project | undefined {
-    return this.listProjects().find((p) => p.id === id);
+    const row = this.sql.prepare('SELECT id, priority, config FROM projects WHERE id = ?').get(id) as { id: number; priority: number; config: string } | undefined;
+    return row && toProject(row);
   }
 
   createProject(cfg: ProjectConfig): Project {

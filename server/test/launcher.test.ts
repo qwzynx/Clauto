@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
-import { desktopEntry, desktopExecArg, resolvePort, pngToIco, pngToIcns, askHidden } from '../src/launcher.ts';
+import { desktopEntry, desktopExecArg, resolvePort, pngToIco, pngToIcns, askHidden, open, type OpenDeps } from '../src/launcher.ts';
+import { electronPath } from '../src/widget.ts';
 import { unitText, plistText, hiddenLauncher, portIn, repoRoot, cliPath, logFile, systemdQuote, looksLikeClauto, isClautoPid } from '../src/service.ts';
 import { which } from '../src/platform.ts';
 
@@ -12,6 +13,9 @@ test('launcher entry opens Clauto with this node, since the launcher has no nvm 
   // built with join(), so the expected paths use this OS's separators
   assert.ok(d.includes(`Exec=${desktopExecArg(process.execPath)} ${desktopExecArg(cliPath())} open\n`));
   assert.ok(d.includes(`Icon=${join(repoRoot(), 'web/public/icon-512.png')}`));
+  // The launcher waits for the window to appear and hands over its activation token.
+  assert.match(d, /^StartupNotify=true$/m);
+  assert.match(d, /^StartupWMClass=clauto$/m);
 });
 
 test('desktop Exec arguments are quoted only when they need it', () => {
@@ -138,4 +142,45 @@ test('piped input is read line by line without a terminal', async () => {
   const short = new PassThrough();
   short.end('only\n');
   assert.deepEqual(await askHidden(['a', 'b'], { input: short, output: new PassThrough() }), ['only', '']);
+});
+
+function openWorld(info: object | Error, post: { ok: boolean } | Error = { ok: true }) {
+  const log: string[] = [];
+  const deps: OpenDeps = {
+    start: async () => void log.push('start'),
+    fetch: async (url, init) => {
+      const u = String(url);
+      log.push(`${init?.method ?? 'GET'} ${u.replace('http://127.0.0.1:4711', '')}${init?.body ? ` ${init.body}` : ''}`);
+      const r = u.endsWith('/api/window') ? info : post;
+      if (r instanceof Error) throw r;
+      return { ok: (r as { ok?: boolean }).ok ?? true, json: async () => r } as Response;
+    },
+    spawnOwn: (url) => void log.push(`own ${url}`),
+    browser: async (url) => void log.push(`browser ${url}`),
+  };
+  return { log, deps };
+}
+
+test('`clauto open` asks the server to open the window when it is not the one that can start it', async () => {
+  const w = openWorld({ kind: 'service', runtime: false, installing: false, open: false, mode: 'own' });
+  await open(4711, w.deps);
+  assert.deepEqual(w.log, ['start', 'GET /api/window', 'POST /api/open-window {}']);
+  const app = openWorld({ kind: 'app', runtime: true, installing: false, open: false, mode: 'own' });
+  await open(4711, app.deps);
+  assert.deepEqual(app.log, ['start', 'GET /api/window', 'POST /api/open-window {}']);
+});
+
+test('`clauto open` starts its own window from the CLI when the service has the runtime', async () => {
+  const w = openWorld({ kind: 'service', runtime: true, installing: false, open: false, mode: 'own' });
+  await open(4711, w.deps);
+  assert.deepEqual(w.log, electronPath() ? ['start', 'GET /api/window', 'own http://localhost:4711'] : ['start', 'GET /api/window', 'POST /api/open-window {}']);
+});
+
+test('`clauto open` falls back to the browser only when the server cannot be asked', async () => {
+  const down = openWorld(new Error('refused'));
+  await open(4711, down.deps);
+  assert.deepEqual(down.log.at(-1), 'browser http://localhost:4711');
+  const refused = openWorld({ kind: 'service', runtime: false, installing: false, open: false, mode: 'browser' }, new Error('reset'));
+  await open(4711, refused.deps);
+  assert.deepEqual(refused.log.at(-1), 'browser http://localhost:4711');
 });

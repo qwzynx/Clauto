@@ -9,12 +9,12 @@ export const PREF = {
   sidebar: 'clauto.ui.sidebar',
   /** The sidebar left open on the Cockpit, where it folds to a rail of icons by default. */
   cockpitSidebar: 'clauto.ui.cockpitSidebar',
+  /** The Activity page's project and who filters. */
   historyFilters: 'clauto.ui.historyFilters',
-  runsFilters: 'clauto.ui.runsFilters',
-  insightsTab: 'clauto.ui.insightsTab',
+  insightsPeriod: 'clauto.ui.insightsPeriod',
+  insightsMeasure: 'clauto.ui.insightsMeasure',
+  insightsProvider: 'clauto.ui.insightsProvider',
   logWrap: 'clauto.ui.logWrap',
-  usageKind: 'clauto.ui.usageKind',
-  chartTables: 'clauto.ui.chartTables',
   manual: 'clauto.ui.manual',
   /** The dashboard's "Getting started" checklist: { dismissed?, started? } (started: autopilot has been on at least once). */
   gettingStarted: 'clauto.ui.gettingStarted',
@@ -22,8 +22,6 @@ export const PREF = {
   /** The one-time "Install Clauto as an app" toast on a phone has been shown (lib/install.svelte.ts). */
   installOffered: 'clauto.ui.installOffered',
   provider: 'clauto.provider',
-  chartProvider: 'clauto.chart-provider',
-  usageView: 'clauto.usage-view',
   /** The in-app terminal's text size on this device (routes/Terminal.svelte). */
   termFont: 'clauto.ui.termFont',
   // Settings › Accessibility (lib/a11y.svelte.ts). index.html reads these before first paint, so keep the names.
@@ -81,6 +79,23 @@ export function persisted<T>(key: string, fallback: T): { value: T } {
       writePref(key, next);
     },
   };
+}
+
+/**
+ * persisted() for a key that used to have another name: the old value is read once when the new key has none, stored
+ * under the new key, and the old key is removed.
+ */
+export function persistedFrom<T>(key: string, oldKey: string, fallback: T): { value: T } {
+  try {
+    if (localStorage.getItem(key) === null) {
+      const old = localStorage.getItem(oldKey);
+      if (old !== null) localStorage.setItem(key, old);
+    }
+    localStorage.removeItem(oldKey);
+  } catch {
+    // storage blocked: the old value is simply not carried over
+  }
+  return persisted(key, fallback);
 }
 
 // ---- theme: one reactive store the whole app reads (Settings, the Clauto menu, palette) ----

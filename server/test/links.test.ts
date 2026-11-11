@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { linkTargets, linkedNotes, notesSection, vaultDenyRules, vaultRoot } from '../src/kanban/links.ts';
@@ -128,4 +128,14 @@ test('when the folder is the vault itself, only the board is denied', () => {
   const { root, board } = vault();
   const b = ruleRoot(canonical(board));
   assert.deepEqual(vaultDenyRules([board], root), [`Read(${b})`, `Read(${b}/**)`, `Edit(${b})`, `Edit(${b}/**)`]);
+});
+
+test('a note that changed is read again, not served from what was read before', () => {
+  const { root, board, put } = vault();
+  assert.equal(linkedNotes(board, '[[Specs/Login]]')[0].text, 'login spec, see [[Secret]]');
+  // The same size and a modified time that differs.
+  put('Specs/Login.md', 'login spec, see [[Secrat]]');
+  const later = new Date(Date.now() + 5000);
+  utimesSync(join(root, 'Specs/Login.md'), later, later);
+  assert.equal(linkedNotes(board, '[[Specs/Login]]')[0].text, 'login spec, see [[Secrat]]');
 });

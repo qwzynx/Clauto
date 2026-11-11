@@ -203,3 +203,38 @@ test('leftovers of a crashed server are stopped when they still look like what w
   await Promise.race([exited, new Promise((r) => setTimeout(r, 8000))]);
   assert.equal(child.exitCode !== null || child.signalCode !== null, true);
 });
+
+test('the test command has no stdin to wait on, and gets the project\'s environment', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clauto-tests-'));
+  const t0 = Date.now();
+  const r = await runTests(dir, node("process.stdin.resume();process.stdin.on('end',()=>process.exit(0))"), undefined, 10_000);
+  assert.equal(r.ok, true);
+  assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms`);
+  const env = await runTests(dir, node("process.exit(process.env.PROJ_X === 'on' && process.env.CI === '1' ? 0 : 1)"), undefined, 10_000, { PROJ_X: 'on', CI: '0' });
+  assert.equal(env.ok, true);
+});
+
+test('the watchdog stops a CLI that goes quiet and reports it as a failed run, not a stop', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clauto-cli-'));
+  const bin = join(dir, 'cli.mjs');
+  writeFileSync(bin, `#!/usr/bin/env node\nprocess.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's' }) + '\\n');\nsetTimeout(() => {}, 60000);\n`);
+  chmodSync(bin, 0o755);
+  process.env.CLAUTO_CLAUDE_BIN = bin;
+  process.env.CLAUTO_RUN_IDLE_MS = '800';
+  try {
+    const t0 = Date.now();
+    const r = await runClaude({ cwd: dir, prompt: 'x', model: 'haiku', effort: 'low' });
+    assert.equal(r.ok, false);
+    assert.equal(r.killed, false);
+    assert.match(r.error ?? '', /produced no output for 1 seconds and was stopped/);
+    assert.ok(Date.now() - t0 < 8000);
+    process.env.CLAUTO_RUN_IDLE_MS = '60000';
+    process.env.CLAUTO_RUN_MAX_MS = '800';
+    const long = await runClaude({ cwd: dir, prompt: 'x', model: 'haiku', effort: 'low' });
+    assert.equal(long.killed, false);
+    assert.match(long.error ?? '', /ran for more than 1 seconds and was stopped/);
+  } finally {
+    delete process.env.CLAUTO_RUN_IDLE_MS;
+    delete process.env.CLAUTO_RUN_MAX_MS;
+  }
+});

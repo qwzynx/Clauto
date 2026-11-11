@@ -1,14 +1,14 @@
 // The desktop widget: a small always-on-top window on this computer's desktop, outside the browser, showing
 // how much of the 5-hour limit is used, and each provider's 5-hour and weekly use when it is opened. It is the web UI's #/widget page in a frameless Electron
 // window (desktop/), which Clauto installs the first time it is turned on and runs while it is on.
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import crossSpawn from 'cross-spawn';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { WidgetStatus } from '../../shared/types.ts';
 import type { Hub } from './hub.ts';
-import { isMac, isWin, killTree, npmEnv, sleepSync, trackChild } from './platform.ts';
+import { isMac, isWin, killPid, killTree, npmEnv, trackChild } from './platform.ts';
 import { repoRoot } from './service.ts';
 
 const TAIL = 2000;
@@ -30,6 +30,17 @@ export interface WidgetLauncher {
   start(url: string, on: WidgetHandlers): { stop(): void };
 }
 
+/** How a widget that stopped by itself is started again: the wait before each restart, and when it is given up on. */
+export interface RestartPolicy {
+  backoffMs: number[];
+  /** Given up after this many exits within `windowMs`. */
+  maxExits: number;
+  windowMs: number;
+}
+const DEFAULT_RESTARTS: RestartPolicy = { backoffMs: [2000, 10_000, 30_000], maxExits: 3, windowMs: 10 * 60_000 };
+/** An install that has not finished by then is stuck (a download that hangs), and is ended. */
+const INSTALL_TIMEOUT_MS = 10 * 60_000;
+
 const tail = (s: string, lines = 8) => s.trim().split('\n').slice(-lines).join('\n');
 
 export class DesktopWidget {
@@ -42,18 +53,26 @@ export class DesktopWidget {
   private url: () => string;
   private changed: () => void;
   private launcher: WidgetLauncher;
+  private restarts: RestartPolicy;
+  /** When it stopped by itself lately, and the restart that is waiting for its turn. */
+  private exits: number[] = [];
+  private restartTimer: NodeJS.Timeout | null = null;
 
-  constructor(hub: Hub, url: () => string, changed: () => void, launcher: WidgetLauncher = electronLauncher()) {
+  constructor(hub: Hub, url: () => string, changed: () => void, launcher: WidgetLauncher = electronLauncher(), restarts: RestartPolicy = DEFAULT_RESTARTS) {
     this.hub = hub;
     this.url = url;
     this.changed = changed;
     this.launcher = launcher;
+    this.restarts = restarts;
   }
 
   /** Run the widget or stop it, as the setting says. Resolves once it is started (or failed), not once its window shows. */
   async sync(on: boolean): Promise<WidgetStatus> {
     if (on && (this.proc || this.status.state === 'installing')) return this.status;
     const gen = ++this.gen;
+    // Turned on again while a restart waits: no need to wait any longer.
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    this.restartTimer = null;
     if (!on) {
       this.stop();
       return this.status;
@@ -69,16 +88,36 @@ export class DesktopWidget {
       }
       if (gen !== this.gen) return this.status;
     }
+    return this.launch(gen);
+  }
+
+  /** Start the widget's process; when it stops by itself, start it again after a wait, or give up. */
+  private launch(gen: number): WidgetStatus {
     this.set('starting');
     let proc: { stop(): void } | null = null;
+    let shown = false;
     try {
       proc = this.launcher.start(this.url(), {
         ready: () => {
+          shown = true;
           if (proc && this.proc === proc) this.set('running');
         },
         exit: (code, output) => {
           if (!proc || this.proc !== proc) return; // stopped on purpose
           this.proc = null;
+          // Another widget already holds the single-instance lock: it shows the widget, there is nothing to start.
+          if (code === 0 && !shown) return void this.set('running');
+          const now = Date.now();
+          this.exits = [...this.exits.filter((t) => now - t < this.restarts.windowMs), now];
+          if (this.exits.length < this.restarts.maxExits) {
+            const wait = this.restarts.backoffMs[Math.min(this.exits.length - 1, this.restarts.backoffMs.length - 1)] ?? 0;
+            this.set('starting');
+            this.restartTimer = setTimeout(() => {
+              this.restartTimer = null;
+              if (gen === this.gen && !this.proc) this.launch(gen);
+            }, wait);
+            return;
+          }
           const why = `The desktop widget stopped${code === null ? '' : ` (exit code ${code})`}.${output ? `\n\n${tail(output)}` : ''}`;
           this.fail(why);
           this.hub.send({ type: 'toast', level: 'warn', title: 'Desktop widget stopped', body: why.slice(-300) });
@@ -94,6 +133,10 @@ export class DesktopWidget {
   stop() {
     const proc = this.proc;
     this.proc = null;
+    this.gen++;
+    this.exits = [];
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    this.restartTimer = null;
     proc?.stop();
     if (this.status.state !== 'off') this.set('off');
   }
@@ -127,22 +170,45 @@ export function desktopStale(dir = desktopDir()): boolean {
   }
 }
 
+/** What `stopDesktopProcesses` found running from the desktop folder's Electron. */
+export interface StoppedDesktop {
+  /** How many processes were stopped. */
+  count: number;
+  /** One of them was Clauto's own window (--clauto-mode=window), which the caller may want to open again. */
+  window: boolean;
+}
+
+const run = (cmd: string, args: string[], timeout: number) =>
+  new Promise<string>((res) => execFile(cmd, args, { encoding: 'utf8', timeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (_err, out) => res(String(out ?? ''))));
+
 /**
- * Windows won't delete a program's files while it runs, so a widget still running (or left behind by a
- * crash) would stop npm from replacing them. Stop every process running from this folder's Electron.
- * Elsewhere files in use can be replaced, and nothing needs to stop.
+ * Stop what runs from this folder's Electron (the widget, Clauto's own window), so npm can replace its files:
+ * Windows won't delete a program's files while it runs. On Linux and macOS files in use can be replaced, but
+ * what runs would go on with the old build, so it is stopped there too (SIGTERM; the caller opens the window
+ * again afterwards, see `window`).
  */
-export function stopDesktopProcesses(dir = desktopDir()) {
-  if (!isWin) return;
-  const exe = join(dir, 'node_modules', 'electron', 'dist').toLowerCase().replace(/'/g, "''");
-  const ps = `Get-CimInstance Win32_Process -Filter "Name='electron.exe'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.ToLower().StartsWith('${exe}') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; 1 }`;
-  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 30_000 });
-  // Give Windows a moment to let go of the files of what was stopped.
-  if (r.stdout?.trim()) sleepSync(1000);
+export async function stopDesktopProcesses(dir = desktopDir()): Promise<StoppedDesktop> {
+  if (isWin) {
+    const exe = join(dir, 'node_modules', 'electron', 'dist').toLowerCase().replace(/'/g, "''");
+    const ps = `Get-CimInstance Win32_Process -Filter "Name='electron.exe'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.ToLower().StartsWith('${exe}') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; if ($_.CommandLine -like '*--clauto-mode=window*') { 'window' } else { 'other' } }`;
+    const lines = (await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], 30_000)).split('\n').map((l) => l.trim()).filter(Boolean);
+    // Give Windows a moment to let go of the files of what was stopped.
+    if (lines.length) await new Promise((r) => setTimeout(r, 1000));
+    return { count: lines.length, window: lines.includes('window') };
+  }
+  const want = join(dir, 'node_modules', 'electron', 'dist');
+  const found: { pid: number; window: boolean }[] = [];
+  for (const line of (await run('ps', ['-eo', 'pid=,command='], 10_000)).split('\n')) {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (!m || Number(m[1]) === process.pid || !m[2].includes(want)) continue;
+    found.push({ pid: Number(m[1]), window: m[2].includes('--clauto-mode=window') });
+  }
+  for (const f of found) killPid(f.pid, 'SIGTERM');
+  return { count: found.length, window: found.some((f) => f.window) };
 }
 
 /** The Electron binary the desktop folder installed, or null before it is. */
-function electronPath(dir: string): string | null {
+export function electronPath(dir = desktopDir()): string | null {
   try {
     // The electron package's main export is the path of the binary it downloaded; it throws when that failed.
     const path = createRequire(join(dir, 'package.json'))('electron') as unknown;
@@ -152,6 +218,54 @@ function electronPath(dir: string): string | null {
   }
 }
 
+/** Installs running now, by folder: the widget and Clauto's window share one runtime, so asking twice waits for the same npm. */
+const installs = new Map<string, Promise<void>>();
+
+export interface InstallOptions {
+  timeoutMs?: number;
+  /** What to run in the folder instead of `npm ci` (for the tests). */
+  command?: [string, string[]];
+}
+
+export function installRuntime(dir: string, o: InstallOptions = {}): Promise<void> {
+  const timeoutMs = o.timeoutMs ?? INSTALL_TIMEOUT_MS;
+  let p = installs.get(dir);
+  if (p) return p;
+  p = new Promise<void>((resolve, reject) => {
+    // npm ci starts by deleting the folder: nothing may be running from it.
+    void stopDesktopProcesses(dir).then(() => {
+      // cross-spawn: npm is npm.cmd on Windows
+      const [cmd, args] = o.command ?? ['npm', ['ci', '--no-audit', '--no-fund', '--loglevel=error']];
+      const child = crossSpawn(cmd, args, { cwd: dir, env: npmEnv(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      let out = '';
+      let timedOut = false;
+      const read = (d: Buffer) => (out = (out + d.toString()).slice(-TAIL));
+      child.stdout?.on('data', read);
+      child.stderr?.on('data', read);
+      // A download that hangs would leave the install, and what waits for it, stuck for good.
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killTree(child);
+      }, timeoutMs);
+      child.on('error', (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        if (timedOut) reject(new Error(`Installing the desktop runtime took longer than ${Math.round(timeoutMs / 60_000)} minutes, so it was stopped. Check the internet connection and try again.`));
+        else if (code === 0 && electronPath(dir)) resolve();
+        else reject(new Error(tail(out) || `npm ci exited with code ${code}.`));
+      });
+    });
+  }).finally(() => installs.delete(dir));
+  installs.set(dir, p);
+  return p;
+}
+
+/** Whether the desktop runtime is being installed right now (by the widget or for Clauto's window). */
+export const installingRuntime = (dir = desktopDir()) => installs.has(dir);
+
 /** The real thing: Electron from desktop/node_modules, installed with npm on first use. */
 export function electronLauncher(dir = desktopDir(), dataDir?: string): WidgetLauncher {
   return {
@@ -160,19 +274,7 @@ export function electronLauncher(dir = desktopDir(), dataDir?: string): WidgetLa
       return 'Clauto is running without a desktop session (no DISPLAY or WAYLAND_DISPLAY), so there is nowhere to show the widget. Start Clauto from your desktop, or pass the display to its service: systemctl --user import-environment DISPLAY WAYLAND_DISPLAY, then restart Clauto.';
     },
     installed: () => electronPath(dir) !== null,
-    install: () =>
-      new Promise<void>((resolve, reject) => {
-        // npm ci starts by deleting the folder: nothing may be running from it.
-        stopDesktopProcesses(dir);
-        // cross-spawn: npm is npm.cmd on Windows
-        const child = crossSpawn('npm', ['ci', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: dir, env: npmEnv(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-        let out = '';
-        const read = (d: Buffer) => (out = (out + d.toString()).slice(-TAIL));
-        child.stdout?.on('data', read);
-        child.stderr?.on('data', read);
-        child.on('error', reject);
-        child.on('close', (code) => (code === 0 && electronPath(dir) ? resolve() : reject(new Error(tail(out) || `npm ci exited with code ${code}.`))));
-      }),
+    install: () => installRuntime(dir),
     start(url, on) {
       const exe = electronPath(dir);
       if (!exe) throw new Error('Its desktop runtime (Electron) is missing; turn the widget off and on to install it again.');

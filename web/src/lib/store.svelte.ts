@@ -53,7 +53,31 @@ export const app = $state({
   /** Shells the in-app terminal is running, as last pushed; null until the server says (see lib/terminal.svelte.ts). */
   terminals: null as TerminalSession[] | null,
   now: Date.now(),
+  /** The start of the current minute: changes once a minute. Screens that derive "today" or a period from the time read this, so they do not recompute every second. */
+  minute: Math.floor(Date.now() / 60000) * 60000,
+  /** How many runs have finished since the page opened (app.finished is capped, so its size stops changing). Refetch on it. */
+  runsDone: 0,
 });
+
+// Clauto's own desktop window is opened at /?win=app. Remember that for this tab (a reload keeps it) and take the
+// parameter off the address; the event stream tells the server, which then raises this window instead of opening another.
+const APP_WIN_KEY = 'clauto.win';
+let appWindow = false;
+try {
+  if (new URLSearchParams(location.search).get('win') === 'app') {
+    try {
+      sessionStorage.setItem(APP_WIN_KEY, '1');
+    } catch {
+      // storage blocked: the marker lasts until this page is reloaded
+    }
+    appWindow = true;
+    const url = new URL(location.href);
+    url.searchParams.delete('win');
+    history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  } else appWindow = sessionStorage.getItem(APP_WIN_KEY) === '1';
+} catch {
+  // no sessionStorage or location: not the app window
+}
 
 /** Cross-component UI state (frozen contract; see DESIGN.md §E). */
 export const ui = $state({
@@ -101,6 +125,7 @@ export function setPreview(projectId: number, preview: Preview | null) {
 
 let toastId = 0;
 const timers = new Map<number, { timer: ReturnType<typeof setTimeout> | null; remaining: number; startedAt: number }>();
+const TOAST_MAX = 50;
 
 export function toast(level: Toast['level'], title: string, body = '', opts: { action?: ToastAction } = {}) {
   const id = ++toastId;
@@ -110,6 +135,12 @@ export function toast(level: Toast['level'], title: string, body = '', opts: { a
   const ttl = a11y.notifyTime === 'sticky' ? 0 : a11y.notifyTime === 'long' ? base * 2.5 : base;
   app.toasts.push({ id, level, title, body, action: opts.action, ttl, paused: false });
   if (ttl) timers.set(id, { timer: setTimeout(() => dismiss(id), ttl), remaining: ttl, startedAt: Date.now() });
+  // Only a few show at a time: drop the oldest ones that would have closed by themselves, then the oldest of all.
+  while (app.toasts.length > TOAST_MAX) {
+    const old = app.toasts.find((t) => t.id !== id && t.ttl > 0) ?? app.toasts.find((t) => t.id !== id);
+    if (!old) break;
+    dismiss(old.id);
+  }
   return id;
 }
 export function dismiss(id: number) {
@@ -140,7 +171,13 @@ export function resumeToast(id: number) {
 
 function browserNotify(title: string, body: string) {
   try {
-    if (document.hidden && 'Notification' in window && Notification.permission === 'granted') new Notification(title, { body, icon: '/icon-192.png' });
+    if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+      const n = new Notification(title, { body, icon: '/icon-192.png' });
+      n.onclick = () => {
+        window.focus();
+        n.close();
+      };
+    }
   } catch {
     // unsupported
   }
@@ -259,10 +296,10 @@ function heard() {
   }, QUIET_MS);
 }
 
-export function connect() {
+export function connect(): () => void {
   source?.close();
   if (!app.connected) linkDown();
-  source = new EventSource('/api/events');
+  source = new EventSource(appWindow ? '/api/events?win=app' : '/api/events');
   heard();
   source.onopen = () => {
     app.connected = true;
@@ -282,7 +319,13 @@ export function connect() {
     }
     switch (e.type) {
       case 'state':
-        app.state = app.state ? { ...app.state, ...e.data } : (e.data as AppState);
+        // Only the parts that changed arrive: set those on the state we have, so the others keep their identity and
+        // nothing that reads them runs again. The first message is the whole state.
+        if (!app.state) app.state = e.data as AppState;
+        else {
+          const cur = app.state as unknown as Record<string, unknown>;
+          for (const [k, v] of Object.entries(e.data)) cur[k] = v;
+        }
         seedEvents();
         break;
       case 'run-log':
@@ -290,6 +333,7 @@ export function connect() {
         break;
       case 'run-done':
         finishRun(e.run);
+        app.runsDone++;
         break;
       case 'board':
         app.lastBoardEvent = e.event;
@@ -334,6 +378,15 @@ export function connect() {
         retry = setTimeout(connect, 3000);
       });
   };
+  return disconnect;
+}
+
+/** Close the stream and stop every timer that would open it again. */
+function disconnect() {
+  source?.close();
+  source = null;
+  for (const t of [retry, quiet, linkTimer]) if (t) clearTimeout(t);
+  retry = quiet = linkTimer = null;
 }
 
 /** Reconnect right away (OfflineBanner "Retry now"). */
@@ -344,16 +397,22 @@ export function reconnect() {
 
 // The clock ticks once a second for "2m ago" labels. A hidden tab doesn't need that: stop, and catch up when it is shown again.
 let clock: ReturnType<typeof setInterval> | null = null;
+function tick() {
+  const t = Date.now();
+  app.now = t;
+  const m = Math.floor(t / 60000) * 60000;
+  if (m !== app.minute) app.minute = m;
+}
 function startClock() {
   if (clock || document.hidden) return;
-  clock = setInterval(() => (app.now = Date.now()), 1000);
+  clock = setInterval(tick, 1000);
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     if (clock) clearInterval(clock);
     clock = null;
   } else {
-    app.now = Date.now();
+    tick();
     startClock();
   }
 });

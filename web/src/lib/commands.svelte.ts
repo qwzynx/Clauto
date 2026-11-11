@@ -5,8 +5,8 @@
 import { tick } from 'svelte';
 import { PROVIDER_SHORT, type AutopilotProvider, type Project, type Provider } from '../../../shared/types.ts';
 import { app, ui } from './store.svelte.ts';
-import { route, go } from './router.svelte.ts';
-import { autopilot, refreshUsage, setAutopilotProvider, stopRun } from './actions.ts';
+import { go } from './router.svelte.ts';
+import { autopilot, refreshUsage, setAutopilotProvider, skipCard, stopRun } from './actions.ts';
 import { PREF, setTheme, theme, writePref } from './prefs.svelte.ts';
 import { checkUpdates, installUpdate } from './updates.svelte.ts';
 
@@ -31,15 +31,16 @@ export const shell = $state({
   armStop: false,
 });
 
+/** The same names as the Settings page's own section index. */
 export const SETTINGS_SECTIONS: [string, string][] = [
   ['account', 'Providers & billing'],
-  ['limits', 'Autopilot limits'],
+  ['limits', 'Limits'],
   ['schedule', 'Active hours'],
   ['models', 'Models'],
   ['picks', 'Smart picks'],
   ['usage-data', 'Usage data'],
   ['notifications', 'Notifications'],
-  ['access', 'Access from other devices'],
+  ['access', 'Access'],
   ['service', 'Running 24/7'],
   ['appearance', 'Appearance'],
   ['accessibility', 'Accessibility'],
@@ -47,7 +48,7 @@ export const SETTINGS_SECTIONS: [string, string][] = [
   ['about', 'About'],
 ];
 
-/** Go to the dashboard and focus the composer (the `/` key, the New prompt buttons). */
+/** Open the prompt window and focus it (the `/` key, the New prompt buttons). */
 export async function newPrompt() {
   ui.paletteOpen = false;
   // The prompt window floats over whatever page is open: no need to go anywhere first.
@@ -73,16 +74,10 @@ export function openStatus(armStop = false) {
   ui.statusOpen = true;
 }
 
-/** Ask the composer to use a dial preset. Persisted for a composer that mounts later; the event reaches one that is already mounted. */
+/** A new prompt on a dial preset: the preference is written and the prompt window opens with it, wherever you are. */
 export async function setDialPreset(value: number) {
   writePref(PREF.dial, value);
-  if (route.parts.length) {
-    go('/');
-    await tick();
-    await new Promise((r) => setTimeout(r, 140));
-  }
-  window.dispatchEvent(new CustomEvent('clauto:dial', { detail: { value } }));
-  ui.focusComposer++;
+  await newPrompt();
 }
 
 function activeRunning(): number | null {
@@ -97,13 +92,15 @@ export function buildCommands(query: string): Command[] {
 
   // Navigation
   const pages: [string, string, string, string, string][] = [
-    ['Go to Home', '/', 'home', 'g d', 'home'],
+    ['Go to Cockpit', '/', 'gauge', 'g d', 'home dashboard'],
+    ['Go to Queue', '/queue', 'runs', '', 'autopilot next playlist'],
     ['Go to Projects', '/projects', 'folder', 'g p', 'repos priority'],
-    ['Go to History', '/history', 'history', 'g h', 'activity events cards'],
-    ['History: Runs', '/history?view=runs', 'runs', 'g r', 'prompts tasks'],
+    ['Go to Activity', '/history', 'history', 'g h', 'history events cards'],
+    ['Activity: Runs', '/history?view=runs', 'runs', 'g r', 'history prompts tasks'],
+    ['Go to Insights', '/insights', 'chart', '', 'usage stats charts'],
     ['Go to Settings', '/settings', 'settings', 'g s', 'preferences options'],
   ];
-  for (const [title, path, icon, keys, keywords] of pages) add({ id: `go:${path}`, title, group: 'Navigate', icon, keys, keywords, run: () => go(path) });
+  for (const [title, path, icon, keys, keywords] of pages) add({ id: `go:${path}`, title, group: 'Navigate', icon, keys: keys || undefined, keywords, run: () => go(path) });
   for (const p of s?.projects ?? []) add({ id: `project:${p.id}`, title: `Open project: ${p.name}`, group: 'Navigate', icon: 'folder', keywords: p.dir, run: () => go(`/projects/${p.id}`) });
   const m = query.trim().match(/^#?(\d{1,7})$/);
   if (m) add({ id: `run:${m[1]}`, title: `Open run #${m[1]}`, group: 'Navigate', icon: 'runs', run: () => go(`/runs/${m[1]}`) });
@@ -120,9 +117,10 @@ export function buildCommands(query: string): Command[] {
     const a = s.autopilot;
     const working = a.mode === 'working' || a.mode === 'pausing';
     if (!a.enabled) add({ id: 'ap:start', title: a.mode === 'paused' ? 'Resume autopilot' : 'Start autopilot', group: 'Autopilot', icon: 'play', run: () => void autopilot('start') });
-    else add({ id: 'ap:pause', title: 'Pause autopilot', group: 'Autopilot', icon: 'pause', run: () => void autopilot('pause') });
-    if (a.mode === 'working') add({ id: 'ap:pause-after', title: 'Pause after this task', group: 'Autopilot', icon: 'pause', run: () => void autopilot('pause-after') });
-    if (working || (a.mode === 'paused' && a.current)) add({ id: 'ap:stop', title: 'Stop the running task now…', group: 'Autopilot', icon: 'stop', danger: true, keywords: 'kill cancel', run: () => openStatus(true) });
+    else add({ id: 'ap:pause', title: working ? 'Pause now' : 'Pause autopilot', group: 'Autopilot', icon: 'pause', keywords: 'stop hold', run: () => void autopilot('pause') });
+    if (a.mode === 'working') add({ id: 'ap:pause-after', title: 'Pause after this card', group: 'Autopilot', icon: 'pause', run: () => void autopilot('pause-after') });
+    if (working) add({ id: 'ap:skip', title: 'Skip this card', group: 'Autopilot', icon: 'arrow', keywords: 'next backlog', run: () => void skipCard() });
+    if (working || (a.mode === 'paused' && a.current)) add({ id: 'ap:stop', title: 'Stop now…', group: 'Autopilot', icon: 'stop', danger: true, keywords: 'kill cancel', run: () => openStatus(true) });
     const added = s.settings.providers;
     const choices: [AutopilotProvider, string][] = [['project', 'each project’s own provider'], ...(added.length > 1 ? [['auto', 'Auto, whichever account has more room'] as [AutopilotProvider, string]] : []), ...added.map((p) => [p, `${PROVIDER_SHORT[p]} only`] as [AutopilotProvider, string])];
     for (const [v, label] of choices)

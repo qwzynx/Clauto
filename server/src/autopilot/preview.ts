@@ -168,7 +168,8 @@ export class Previewer {
       const child = spawn(pr.command, {
         shell: true,
         cwd: l.preview.dir,
-        env: { ...env, CLAUTO_PREVIEW: '1', FORCE_COLOR: '0' },
+        // The project's own environment (its settings) on top of this server's, as the test command gets it.
+        env: { ...env, ...p.env, CLAUTO_PREVIEW: '1', FORCE_COLOR: '0' },
         stdio: ['ignore', 'pipe', 'pipe'],
         // SW_HIDE can be inherited by a native app launched through the shell.
         windowsHide: !desktop,

@@ -243,7 +243,7 @@ A checklist on the dashboard walks you through the same steps the first time.
 
 | Command | What it does |
 | --- | --- |
-| `clauto open` | Start if needed and open Clauto as an app window (same as the launcher icon) |
+| `clauto open` | Start if needed and open Clauto's window, or bring it to the front when it is already open (same as the launcher icon) |
 | `clauto status` | What autopilot is doing and current usage |
 | `clauto start` / `stop` / `restart` | Control the background server |
 | `clauto logs -f` | Follow the server log |
@@ -254,7 +254,10 @@ A checklist on the dashboard walks you through the same steps the first time.
 
 Clauto checks for updates in the background whenever the server starts or you open the app, by comparing its checkout with the upstream `clauto update` pulls from. To check again, open the **Clauto** menu (the mark at the start of the top bar) or **Settings → About** and press **Check**. When new code is available, a dot appears on the mark and the button becomes **Update**: it runs the same steps as `clauto update` (`git pull --ff-only`, install dependencies, rebuild), then restarts Clauto and reloads the page. Wait for running tasks, prompts and reviews to finish before updating. If `git pull` refuses because of local changes or commits, the error is shown and nothing is discarded.
 
-With Chrome, Edge, Brave or Chromium installed, `clauto open` opens Clauto as its own app window; otherwise it opens in your default browser. Closing that window doesn't stop anything, because the background service does the work.
+`clauto open` and the launcher icon open Clauto in **one window of its own**. Opening it again, from the launcher, the command line or the desktop widget's *Open Clauto*, brings that window forward instead of adding another. The window runs on Clauto's desktop runtime ([Electron](https://www.electronjs.org), the same one the [desktop widget](#desktop-widget) uses). Where the runtime isn't installed, Clauto opens as an app window of Chrome, Edge, Brave or Chromium, or in your default browser, and still only once. *Settings → Running 24/7 → Clauto's window* installs the runtime (about 100 MB), or keeps the browser window if you prefer it. Closing the window doesn't stop anything, because the background service does the work.
+
+> [!NOTE]
+> On Wayland the desktop decides whether a window may come to the front. Started from the app launcher, Clauto's window does; started from a terminal, some desktops only mark it as wanting attention.
 
 ### Keyboard shortcuts
 
@@ -313,11 +316,16 @@ In **Projects → Add project**, set:
 | :-- | :-- |
 | **Project folder** | The git repo the AI works in. |
 | **Kanban board** | The Obsidian Kanban `.md` file, a [plain Markdown task list](#plain-markdown-lists), or the folder it's in (a folder with no Kanban board falls back to its `TODO.md`, `TASKS.md`, `ROADMAP.md` or `BACKLOG.md`). Clauto reads and writes only this file in your vault, plus it reads the notes a card links to (see [Linked notes](#linked-notes)). Use *Create board / Add missing lanes* to get the standard lanes. You can also copy [`templates/Project Board.md`](templates/Project%20Board.md) into your vault's templates folder and make boards from it in Obsidian, or start from [`templates/Project Tasks.md`](templates/Project%20Tasks.md), a plain task list without the Kanban front matter and settings. Drop a `.md` file on the project's page to make it the board, and use *Edit* on the Board panel to change the file in Clauto. |
-| **Test command** | Run after every card. A failure gets one fix attempt, then the card is blocked. |
+| **Test command** | Run after every card. A failure gets repair runs (two by default), then the card is blocked. **Tests** sets how long the command may run and how often it may run on one card. |
 | **Base branch** | Every new card's `clauto/<slug>` branch starts here. |
 | **Model & effort** | The **dial** (Low / Auto / Max), or a pinned model and effort, plus the autopilot provider. |
 | **Allowed permissions** | The tool allowlist. See [Permissions](#permissions). |
 | **Extra instructions** | Optional text added to every run in the project. |
+| **Chats** | Whether a card may continue the chat of the card before it: *Auto* (a quick AI check decides whether the two are related), *Always* or *Never*, and how many cards one chat may hold. See [One chat for related cards](#one-chat-for-related-cards). |
+| **Checking its work** | [Self-check](#self-check) for this project: as in Settings, always or never. |
+| **Icebox ideas**, **Cards per day** | Whether autopilot keeps its own ideas in this project's Icebox, and the most cards it starts here per day (0 for no limit). |
+| **Environment** *(optional)* | `NAME=value` lines set for the AI, the test command and the run commands of this project. |
+| **Icon** *(optional)* | An image in the project folder to use instead of the icon Clauto finds. |
 | **Push branch** *(optional)* | The branch *Review & push* merges finished cards into and pushes. Empty means the base branch. |
 | **Run command** + **app address** *(optional)* | How to start the app, so you can [try a card](#trying-a-card) before merging it. |
 
@@ -329,7 +337,9 @@ The standard lanes:
                           queue
 ```
 
-Projects are an **ordered list**, and autopilot goes through them by priority (drag to reorder).
+Projects are an **ordered list**, and autopilot goes through them by priority (drag to reorder). *Copy these settings to a new project*, at the foot of a project's settings, starts another project from the same choices.
+
+On a project's **Board** tab you can work on the board without opening Obsidian: click a card to edit its title and text, drag it to another place or lane, add cards at the foot of a lane, or open a card's ⋯ menu to move it, **Run next** (it goes to the top of This week and autopilot takes this project first), **Answer & retry** a blocked card, or delete it. Each change is written to the board file straight away.
 
 <details>
 <summary><b>Tags, the dial and pinned models</b></summary>
@@ -516,7 +526,7 @@ flowchart LR
   FX -. "still fails after repairs" .-> BL["⛔ Blocked<br/>with the reason"]
 ```
 
-1. **Branch.** Each new card gets its own `clauto/<slug>` branch from the configured base branch, including related cards. Branch names get a numeric suffix when needed. If the configured base is missing, the card is blocked with an explanation.
+1. **Branch.** A new card gets its own `clauto/<slug>` branch from the configured base branch, unless it continues the chat of the card before it, when it works on that card's branch (see [One chat for related cards](#one-chat-for-related-cards)). Branch names get a numeric suffix when needed. If the configured base is missing, the card is blocked with an explanation.
 2. **Doing.** The card moves to Doing.
 3. **Run.** The AI runs headless with the project's allowlist. It is told to do everything the card asks, in every place it applies, to build UI changes on the app's existing theme, styles and components, and to build and run the project's tests before it reports done. Then it goes over its own changes against the card once more in the same session (see [Self-check](#self-check)).
 4. **Test.** The test command runs (through `sh`, or `cmd.exe` on Windows). If it fails, the AI gets up to two fix attempts in the same session, on stronger options within its effort cap (see [Retries](#retries)). Each repair is reviewed again when self-check or paired review is enabled.
@@ -525,6 +535,17 @@ flowchart LR
 
 > [!NOTE]
 > **Blocked.** A card goes to Blocked after bounded recovery cannot resolve a question, incomplete work, denied permission or failed review; after two CLI errors; or after tests still fail following two repair runs. Clauto writes why on the card and commits any partial work to the task branch. Answer on the card and drag it back to This week to retry it as a new round. The retry continues on the same branch, and the partial-work commit is folded into the final commits.
+
+### One chat for related cards
+
+By hand, you keep a follow-up in the same chat instead of explaining the project again. Autopilot does the same: a card that starts right after another one in the same project may **continue that card's chat** (the CLI session) and work **on the same branch**, with commits of its own.
+
+- **Who decides.** On *Auto* (the default), a quick run on the provider's cheapest model, without tools, reads the new card and what the earlier one did (its title, summary and changed files) and says whether the new card builds on that work, changes the same code or belongs to the same change. Unsure means no. *Always* continues without asking, and *Never* gives every card a chat and a branch of its own. Choose per project under **Chats**. A card's own tag has the last word: `#same-chat` continues, `#new-chat` starts fresh.
+- **When a chat can be continued.** The earlier card finished (Testing or Done) on the same provider, its branch still waits for review with nothing unfinished on it, the chat is small (under about 80,000 tokens), holds fewer cards than the project allows (5 by default) and ended within the last 6 hours. Otherwise the card gets a new chat on a new branch.
+- **Review.** A branch with several cards shows once in [Review & push](#review--push), with each of them. Every card keeps its own commits, and they are merged or discarded together. A card that gets blocked on a shared branch takes its unfinished work to a branch of its own, so the finished cards stay ready.
+- **Another round of the same card** (you answered its question, or sent it back from Testing) continues that card's own chat, so the AI still knows what it did and asked. With *Never*, every round starts fresh.
+
+The card's note says whose chat it continued, and a run's page shows the card, the chat's id and every run of that chat.
 
 ### Icebox ideas
 
@@ -648,13 +669,13 @@ This, [retries](#retries), the [self-check](#self-check), [pacing](#pacing) and 
 
 When you prompt by hand, you read what the AI did and ask for what it missed before you try it. Unattended, nobody does, so once the AI says a card is done, autopilot continues the **same session** once: it reads its own `git diff` against the card, requirement by requirement, fixes what it missed, builds and runs the tests again, and proposes the commits for the whole card. Only then do the project's tests run.
 
-It costs an extra run per implementation or test repair, including on Fast and Fastest. Paired cards use the other provider's review instead. A failed check does not count as reviewed: it retries up to twice, and a missing session starts a fresh review with the whole card. Turn self-check off with *Check its own work* in Settings.
+It costs an extra run per implementation or test repair, including on Fast and Fastest. Paired cards use the other provider's review instead. A failed check does not count as reviewed: it retries up to twice, and a missing session starts a fresh review with the whole card. Turn self-check off with *Check its own work* in Settings, or decide it for one project under **Checking its work**.
 
 The AI is asked to inspect the repository, turn the card into acceptance criteria, plan the implementation, finish each requirement and report what it actually verified. A successful CLI exit or a plain-text promise is not enough: Clauto requires a structured `done` report with a summary, verification evidence and no reported unfinished requirements. These reports complement the configured test command; they cannot prove the AI's claims by themselves.
 
 ### Retries
 
-Failures are **counted apart**: CLI errors get one retry, failed tests get two repair runs, and incomplete or malformed results get up to two continuation runs. A `needs_input` answer first gets a chance to resolve routine choices from the repository or use a reasonable reversible default. If it still needs an external prerequisite, the exact question is written on the blocked card. Recovery never grants new permissions or bypasses a denied tool.
+Failures are **counted apart**: CLI errors get one retry, failed tests get two repair runs (a project can change that under **Tests**), and incomplete or malformed results get up to two continuation runs. A CLI that prints nothing for 40 minutes, or runs for more than 6 hours, is stopped and counted as a CLI error instead of holding autopilot up. A `needs_input` answer first gets a chance to resolve routine choices from the repository or use a reasonable reversible default. If it still needs an external prerequisite, the exact question is written on the blocked card. Recovery never grants new permissions or bypasses a denied tool.
 
 Implementation retries use the **next stronger option** within the card's effort cap (see the [effort dial](#effort-dial) table). Recovery drops the "work economically" note even when the selected model cannot escalate. Self-checks and paired reviews get up to two recovery runs on their selected option; persistent failures keep the work out of Testing.
 
@@ -707,10 +728,15 @@ At this pace the budget runs out at 16:40
 
 | Control | What it does |
 | :-- | :-- |
-| ⏸️ **Pause** | Stops right away without failing the card. The task continues where it left off when you start autopilot again. |
+| ⏸️ **Pause after this card** | Lets the running card finish, then stops. |
+| ⏸️ **Pause now** | Stops right away without failing the card. The task continues where it left off when you start autopilot again. |
+| ⏭️ **Skip this card** | Sets the running card aside: what the AI did so far is kept on the card's branch, the card goes to the Backlog, and autopilot takes the next one. |
 | ⏹️ **Stop now** | Kills the running task and moves its card to Blocked. |
+| 💬 **Tell it something** | A note typed under the live output interrupts the current step, and the same chat carries on with it. |
+| ⏫ **Run next** | On a card in the Queue or on a board: it moves to the top of This week and autopilot takes its project first. Budgets and active hours still apply. |
 | 🌙 **Active hours** | Optional. Limits when autopilot runs, e.g. only at night (default window 23:00–07:00 when enabled). |
 
+- The **Queue** page lists, for the next cards of every project, what each will run on, what it is expected to use and what it is waiting for, so nothing autopilot decides is a surprise.
 - While a task waits (paused, outside active hours, or for a limit or an outage), its unfinished changes are **parked in a temporary commit** on its branch and your checkout goes back to the base branch, so your own work isn't mixed into the card's. Resuming restores them exactly as the AI left them; the temporary commit never reaches the final history. If you left uncommitted changes of your own in the meantime, the task waits for you to commit or stash them.
 - A task held by its provider's limits (a usage limit, the window budget, the weekly cap or an outage) **steps aside** instead of holding up the board. Autopilot moves on to cards another provider can run, such as cards on Auto or in projects set to the other provider, and the task continues first as soon as its own provider has room again.
 - If **three cards in a row** are blocked because their runs keep erroring (an expired login, a broken CLI), autopilot pauses with a notification instead of blocking the whole lane.
@@ -749,8 +775,8 @@ flowchart LR
   DN -- "Push" --> PU["⬆️ Push base<br/>(never force)"]
 ```
 
-- The dialog lists each finished `clauto/*` branch with its card, lane, test result, commits and changed files. It also lists commits on the base branch that aren't pushed yet.
-- Cards in Testing or Done are ticked. Cards with partial work from a blocked round aren't ticked by default.
+- The dialog lists each finished `clauto/*` branch with its card, lane, test result, commits and changed files. A branch that holds several related cards is listed once, with each of them (see [One chat for related cards](#one-chat-for-related-cards)). It also lists commits on the base branch that aren't pushed yet.
+- Cards in Testing or Done are ticked. Cards with partial work from a blocked round aren't ticked by default, and a branch is ready only while every card on it is still in Testing or Done.
 - **Not yet** closes it. Everything stays on its branch, so you can keep working and come back later.
 - **Discard** deletes the task branch locally and any pushed copies, and moves the card **To Backlog** by default. Choose **Redo it** to send it back to This week or **Delete card** to remove it from the board. If the card runs again, it gets a new branch from the project's current base branch (main by default), with none of the discarded work.
 - **Merge** replays the ticked branches onto the base branch one by one, without merge commits, so every card's own commits stay in the history. Then it runs the test command on the result. Merged cards move to Done with a note, and their branches are deleted. Nothing is pushed yet.
@@ -1071,7 +1097,7 @@ flowchart LR
 | :-- | :-- |
 | **Server** | `server/src`: Hono API, the autopilot loop, the Kanban parser and watcher, Claude and Codex CLI runners, the usage estimator, budgets, pacing and card sizing |
 | **Web** | `web/src`: Svelte 5 + Tailwind v4, installable as a PWA, with a command palette, charts and a light/dark theme |
-| **Desktop** | `desktop/`: the optional Electron widget, started and stopped by the server |
+| **Desktop** | `desktop/`: Clauto's own window (one at a time, started by `clauto open`) and the optional widget, both on Electron |
 | **Shared** | `shared/types.ts`, `shared/limits.ts`: types and limit math used by both sides |
 | **Storage** | One SQLite file through Node's built-in `node:sqlite`. No other database, no cloud. |
 
@@ -1091,7 +1117,7 @@ The dev UI listens on this computer only. To try it from a phone, set `CLAUTO_DE
 | API | [Hono](https://hono.dev/) on `@hono/node-server` |
 | Storage | SQLite through the built-in `node:sqlite` |
 | UI | [Svelte 5](https://svelte.dev/) + [Vite](https://vite.dev/) + [Tailwind CSS v4](https://tailwindcss.com/), Inter and JetBrains Mono |
-| Desktop widget | [Electron](https://www.electronjs.org), downloaded on first use |
+| Clauto's window and the desktop widget | [Electron](https://www.electronjs.org), downloaded on first use |
 | Process spawning | `cross-spawn` for the `claude` and `codex` CLIs on every OS |
 | Tests | `node --test`, with fake Claude and Codex CLIs, temporary git repos and boards |
 
@@ -1114,8 +1140,10 @@ Clauto/
 │   │   ├── providers.ts     # Claude vs Codex: ladders, limits, Auto provider
 │   │   ├── pick.ts          # model + effort choice for prompts and cards
 │   │   ├── runner.ts        # runs, sessions, resume
-│   │   ├── widget.ts        # starts and stops the desktop widget
-│   │   ├── autopilot/       # loop, task, git, ideas, ship (Review & push), preview (Try it), hours
+│   │   ├── widget.ts        # starts and stops the desktop widget, installs the desktop runtime
+│   │   ├── appWindow.ts     # opens Clauto's window, once
+│   │   ├── routes/          # the window, autopilot's controls and the chat views
+│   │   ├── autopilot/       # loop, task, branches (one chat for related cards), git, ideas, ship (Review & push), preview (Try it), hours
 │   │   ├── kanban/          # Obsidian Kanban parser, board writer, link resolver, watcher
 │   │   ├── usage/           # estimator, calibrate, budget, forecast, lean (pacing), sizing, spend
 │   │   ├── claude/          # claude CLI runner and usage API
@@ -1126,10 +1154,9 @@ Clauto/
 │   └── src/
 │       ├── routes/          # Dashboard, Projects, Runs, History, Settings, Privacy, Widget, …
 │       ├── components/      # composer, now (autopilot + usage), runs, settings, widget, …
-│       ├── charts/          # usage, tasks, estimate vs actual
 │       ├── shell/           # app shell, command palette, shortcuts, status
 │       └── ui/              # gauges, meters, dialogs, menus, …
-├── desktop/                 # Electron desktop widget (main.js, preload.cjs)
+├── desktop/                 # Electron: Clauto's window (window.js) and the widget (widget.js, preload.cjs)
 ├── shared/                  # types.ts, limits.ts, review.ts
 ├── templates/               # Project Board.md (Obsidian Kanban), Project Tasks.md (plain list)
 └── docs/                    # screenshots, provider notes, design prompts

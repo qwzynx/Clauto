@@ -1,11 +1,11 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import type { RunSummary } from '../../../shared/types.ts';
+  import type { RunSummary, RunTask } from '../../../shared/types.ts';
   import { limitsFor } from '../../../shared/limits.ts';
   import { api, ApiError } from '../lib/api.ts';
   import { app, toast } from '../lib/store.svelte.ts';
   import { copyText } from '../lib/clipboard.ts';
-  import { dateTime, duration, pct, range } from '../lib/format.ts';
+  import { ago, dateTime, duration, pct, range } from '../lib/format.ts';
   import { pending, stopRun } from '../lib/actions.ts';
   import PageHeader from '../ui/PageHeader.svelte';
   import StatusBadge from '../ui/StatusBadge.svelte';
@@ -14,7 +14,9 @@
   import RouteSkeleton from '../ui/RouteSkeleton.svelte';
   import LogView from '../ui/LogView.svelte';
   import Spinner from '../ui/Spinner.svelte';
+  import CopyButton from '../ui/CopyButton.svelte';
   import Icon from '../components/Icon.svelte';
+  import RunStatus from '../components/runs/RunStatus.svelte';
   import EstimateBar from '../components/EstimateBar.svelte';
   import RunSection from '../components/runs/RunSection.svelte';
   import { fitOf } from '../components/runs/fit.ts';
@@ -70,12 +72,38 @@
     });
   });
 
+  // A card's run: the card, and the chat it belongs to.
+  let task = $state<RunTask | null>(null);
+  let taskSeq = 0;
+  $effect(() => {
+    const rid = id;
+    const isTask = run?.kind === 'task';
+    void run?.status;
+    untrack(() => {
+      const my = ++taskSeq;
+      if (!isTask) {
+        task = null;
+        return;
+      }
+      api.get<RunTask | null>(`/runs/${rid}/task`)
+        .then((t) => {
+          if (my === taskSeq) task = t;
+        })
+        .catch(() => {
+          if (my === taskSeq) task = null;
+        });
+    });
+  });
+  // Pushing happens on the project page, where the branch can be reviewed first.
+  const pushable = $derived(!!task?.branch && ['testing', 'done'].includes(task.state.toLowerCase()) && !!run?.projectId);
+
   const running = $derived(run?.status === 'running');
   const lines = $derived(
     run ? (running ? [...parseLog(run.log), ...(app.logs[id] ?? []).slice(Math.max(0, liveBase - (app.logBase[id] ?? 0)))] : parseLog(run.log)) : [],
   );
   const fit = $derived(run ? fitOf(run) : null);
   const project = $derived(run?.projectId ? app.state?.projects.find((p) => p.id === run!.projectId)?.name : undefined);
+  const projectHref = $derived(run?.projectId ? `#/projects/${run.projectId}` : null);
   const api$ = $derived(run ? app.state?.providerUsage[run.provider]?.source === 'api' : false);
   // The bar shows usage *now*, so it only reads true for a run that is fresh.
   const barUsage = $derived(run && (running || Date.now() - run.startedAt < 30 * 60_000) ? app.state?.providerUsage[run.provider] : undefined);
@@ -103,6 +131,9 @@
       <button type="button" class="btn btn-secondary btn-sm" onclick={copyPrompt}><Icon name="copy" size={14} />Copy prompt</button>
       {#if run.kind === 'prompt' && !running}
         <button type="button" class="btn btn-secondary btn-sm" onclick={() => followUp(run!.id)}><Icon name="arrow" size={14} />Follow up</button>
+      {/if}
+      {#if run.kind === 'task' && !running && pushable}
+        <a class="btn btn-secondary btn-sm" href="#/projects/{run.projectId}"><Icon name="git-merge" size={14} />Follow up in Review & push</a>
       {/if}
       {#if running}
         <button type="button" class="btn btn-danger btn-sm" disabled={pending.runs[id]} aria-busy={pending.runs[id] || undefined} onclick={() => stopRun(id)}>
@@ -150,12 +181,42 @@
         <span><span class="k">Started</span> {dateTime(run.startedAt)}</span>
         <span><span class="k">{running ? 'Running for' : 'Took'}</span> {running ? duration(app.now - run.startedAt) : run.endedAt ? duration(run.endedAt - run.startedAt) : '–'}</span>
         {#if run.costUnits}<span>{api$ ? `$${run.costUnits.toFixed(3)}` : `${run.costUnits.toFixed(3)} cost units`}</span>{/if}
-        {#if project}<span><span class="k">Project</span> {project}</span>{/if}
+        {#if project}<span><span class="k">Project</span> {#if projectHref}<a class="link" href={projectHref}>{project}</a>{:else}{project}{/if}</span>{/if}
       </div>
+      {#if run.sessionId}
+        <div class="info chat-id"><span class="k">Chat id</span><code class="sid">{run.sessionId}</code><CopyButton text={run.sessionId} label="Copy chat id" size="xs" /></div>
+      {/if}
       {#if tokens.length}
         <div class="info tabular"><span class="k">Tokens</span> {#each tokens as t, i (t)}<span>{t}</span>{/each}</div>
       {/if}
     </Panel>
+
+    {#if task}
+      <Panel label="Card">
+        <div class="card-t">
+          <strong class="card-title">{task.title}</strong>
+          <span class="tag">{task.state}</span>
+          {#if task.round > 1}<span class="tag">Round {task.round}</span>{/if}
+        </div>
+        <div class="info">
+          {#if task.branch}<span><span class="k">Branch</span> <code class="sid">{task.branch}</code></span>{/if}
+          {#if projectHref && project}<span><span class="k">Project</span> <a class="link" href={projectHref}>{project}</a></span>{/if}
+        </div>
+        {#if task.chatOf}<p class="hint">Continues the chat of "{task.chatOf.title}".</p>{/if}
+        {#if task.chat.length > 1}
+          <h3 class="chat-h">This chat</h3>
+          <ul class="chat" aria-label="Runs of this chat">
+            {#each task.chat as c (c.runId)}
+              <li class:cur={c.runId === id}>
+                <RunStatus status={c.status} size={14} />
+                {#if c.runId === id}<span class="ct" aria-current="true">{c.title} <span class="k">· this run</span></span>{:else}<a class="ct link" href="#/runs/{c.runId}">{c.title}</a>{/if}
+                <span class="when k tabular">{ago(c.startedAt, app.now)}</span>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </Panel>
+    {/if}
 
     <RunSection title="Prompt" copy={run.prompt} copyLabel="Copy prompt">
       <pre class="txt mono">{run.prompt}</pre>
@@ -278,6 +339,60 @@
     margin-top: 8px;
     font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
+  }
+.card-t {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+  }
+  .card-title {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: calc(15px * var(--fs, 1));
+  }
+  .sid {
+    font-family: var(--font-mono);
+    font-size: calc(12.5px * var(--fs, 1));
+    overflow-wrap: anywhere;
+  }
+  .chat-id {
+    align-items: center;
+    gap: 6px;
+  }
+  .chat-h {
+    margin-top: 16px;
+    font-size: calc(11px * var(--fs, 1));
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+  .chat {
+    margin: 6px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .chat li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 34px;
+    border-top: 1px solid var(--line-subtle);
+    font-size: calc(13px * var(--fs, 1));
+  }
+  .chat li.cur {
+    font-weight: 600;
+  }
+  .chat .ct {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .when {
+    flex: none;
   }
   @media (max-width: 767.98px) {
     .facts {

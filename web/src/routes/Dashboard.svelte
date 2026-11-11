@@ -77,7 +77,7 @@
       <div class="hl">
         <!-- The top bar carries the greeting where there is one; beside the sidebar it sits here. -->
         {#if layout.sidebar}<div class="when">{greeting} · {date}</div>{/if}
-        <h1 tabindex="-1">{#each brief as [t, kind], k (k)}{#if kind}<span class={kind}>{t}</span>{:else}{t}{/if}{/each}</h1>
+        <h1 id="page-title" tabindex="-1">{#each brief as [t, kind], k (k)}{#if kind}<span class={kind}>{t}</span>{:else}{t}{/if}{/each}</h1>
       </div>
       <button type="button" class="btn btn-primary np" onclick={() => void newPrompt()}><Icon name="plus" size={16} />New prompt<Keys keys="/" /></button>
     </header>

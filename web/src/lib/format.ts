@@ -43,12 +43,24 @@ export function ago(ts: number | null | undefined, now = Date.now()): string {
   return `${Math.round(s / 86400)}d ago`;
 }
 
+// Built once: making an Intl formatter is slow, and these run per row and per chart label.
+const clockFmt = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' });
+const dateTimeFmt = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const weekdayFmt = new Intl.DateTimeFormat([], { weekday: 'short' });
+const tightFmt = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
+const hourFmt = new Intl.DateTimeFormat([], { hour: 'numeric' });
+
 export function clock(ts: number): string {
-  return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return clockFmt.format(ts);
 }
 
 export function dateTime(ts: number): string {
-  return new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return dateTimeFmt.format(ts);
+}
+
+/** "Mon", "Tue" (locale). */
+export function weekdayShort(ts: number): string {
+  return weekdayFmt.format(ts);
 }
 
 /** Wall-clock time, e.g. "16:08" / "4:08 PM" (locale). */
@@ -69,7 +81,7 @@ export function dayTime(ts: number, now = Date.now()): string {
   const t = clock(ts);
   if (days === 0) return `Today ${t}`;
   if (days === 1) return `Yesterday ${t}`;
-  if (days > 1 && days < 7) return `${new Date(ts).toLocaleDateString([], { weekday: 'short' })} ${t}`;
+  if (days > 1 && days < 7) return `${weekdayFmt.format(ts)} ${t}`;
   return dateTime(ts);
 }
 
@@ -98,15 +110,23 @@ export function countdownShort(to: number | null, now = Date.now()): string {
 
 /** A wall-clock time in the fewest characters, for the tightest places: "17:50", or "5:50p" where the locale uses AM/PM. */
 export function clockTight(ts: number): string {
-  return new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' })
-    .formatToParts(new Date(ts))
+  return tightFmt
+    .formatToParts(ts)
     .map((p) => (p.type === 'dayPeriod' ? p.value.trim()[0]?.toLowerCase() ?? '' : p.type === 'literal' && p.value.trim() === '' ? '' : p.value))
+    .join('');
+}
+
+/** An hour on an axis, in the fewest characters: "17", or "5p" where the locale uses AM/PM. */
+export function hourTight(ts: number): string {
+  return hourFmt
+    .formatToParts(ts)
+    .map((p) => (p.type === 'dayPeriod' ? (p.value.trim()[0]?.toLowerCase() ?? '') : p.type === 'literal' ? '' : p.value))
     .join('');
 }
 
 /** When something ahead happens: "14:30", with the weekday when it is more than 20 hours out ("Thu 09:00"). */
 export function aheadTime(ts: number, now = Date.now()): string {
-  return ts - now < 20 * 3600_000 ? clock(ts) : `${new Date(ts).toLocaleDateString([], { weekday: 'short' })} ${clock(ts)}`;
+  return ts - now < 20 * 3600_000 ? clock(ts) : `${weekdayFmt.format(ts)} ${clock(ts)}`;
 }
 
 /**

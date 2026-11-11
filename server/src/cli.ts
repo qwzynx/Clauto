@@ -3,16 +3,11 @@ import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { resolve } from 'node:path';
-import { createApp } from './app.ts';
-import { installed } from './providers.ts';
 import { Db } from './db.ts';
 import { Auth } from './auth.ts';
 import { installService, uninstallService, clearPidFile, pidFile } from './service.ts';
 import * as launcher from './launcher.ts';
-import { exitOnCodeChange } from './reload.ts';
-import { Tailscale } from './tailscale.ts';
 import { inShell, onShell } from './shell.ts';
-import { renderUnicodeCompact } from 'uqr';
 import type { AppState } from '../../shared/types.ts';
 
 function flag(args: string[], name: string): string | undefined {
@@ -68,6 +63,8 @@ async function main() {
 
   switch (cmd) {
     case 'serve': {
+      // Loaded only here: `clauto open`, `stop` and the like start without the whole server.
+      const [{ createApp }, { installed }, { exitOnCodeChange }] = await Promise.all([import('./app.ts'), import('./providers.ts'), import('./reload.ts')]);
       // A stray rejection (a failed notification, a dropped connection) shouldn't take a running autopilot down.
       process.on('unhandledRejection', (reason) => console.error('[unhandled rejection]', reason));
       // Anything else leaves the process in an unknown state: log it and let the service supervisor restart us.
@@ -98,6 +95,8 @@ async function main() {
         console.log(`Clauto listening on:\n  ${addresses(port).join('\n  ')}`);
         server.boot();
         void server.updates.check();
+        // After an update, the launcher entry written at install time may be out of date.
+        if (!inShell && launcher.refreshLauncherEntry()) console.log('Updated the app launcher entry.');
       });
       if (supervised) exitOnCodeChange(server);
       // Exit straight away: state is already in SQLite, and an interrupted task
@@ -154,6 +153,7 @@ async function main() {
       break;
     }
     case 'phone': {
+      const [{ Tailscale }, { renderUnicodeCompact }] = await Promise.all([import('./tailscale.ts'), import('uqr')]);
       const s = await new Tailscale(port).enable();
       process.exitCode = s.state === 'ready' && !s.funnel ? 0 : 1;
       if (s.state === 'ready') {

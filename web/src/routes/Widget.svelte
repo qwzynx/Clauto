@@ -8,8 +8,9 @@
   }
   /** What the desktop widget's window offers the page (desktop/preload.cjs). */
   interface WidgetBridge {
-    layout(): Promise<Layout>;
-    onLayout(fn: (l: Layout) => void): void;
+    layout(): Promise<Layout | null>;
+    /** Newer windows return a function that stops listening; older ones return nothing. */
+    onLayout(fn: (l: Layout) => void): void | (() => void);
     setInteractive(on: boolean): Promise<void>;
     /** Missing in a widget window started before it was added. */
     alive?(beat: { hidden: boolean; frameAt: number }): Promise<void>;
@@ -27,7 +28,7 @@
 </script>
 
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { app, pending, providers } from '../lib/store.svelte.ts';
   import { refreshAllUsage, setDesktopWidget } from '../lib/actions.ts';
   import { api } from '../lib/api.ts';
@@ -91,7 +92,8 @@
   const GROW_MS = 320;
 
   const live = $derived(app.connected && !!app.state);
-  const views = $derived<PaceView[]>(live && app.state ? providers().map((p) => paceOf(app.state!, p, app.now)) : []);
+  // The pace (with its date arithmetic) moves by the minute; only the countdown text below ticks every second.
+  const views = $derived<PaceView[]>(live && app.state ? providers().map((p) => paceOf(app.state!, p, app.minute)) : []);
   const n = $derived(Math.max(1, Math.min(3, views.length)));
   const v = $derived(verdict(views));
   const nearest = $derived.by(() => {
@@ -108,6 +110,8 @@
   let placed = $state(false);
   /** The folded widget's middle, px from the strip's top. */
   let cy = $state(0);
+  /** Where that is as a share of the strip's height: it is what is kept, so a new height can work cy out again. */
+  let ratio = $state(0.3);
   /** How far its near side is from the edge: 0 against it, more while it is loose. */
   let inset = $state(0);
   let loose = $state(false);
@@ -145,21 +149,38 @@
   onMount(() => {
     document.documentElement.classList.add('widget-mode');
     document.title = 'Clauto widget';
-    const place = (l: Layout) => {
+    // The window refuses (null) when it is gone or not ready: keep the last good layout.
+    const place = (l: Layout | null | undefined) => {
+      if (!l || (l.edge !== 'left' && l.edge !== 'right') || !Number.isFinite(l.ratio)) return;
       edge = l.edge;
+      ratio = l.ratio;
       cy = clampCy(l.ratio * H);
       placed = true;
     };
+    let off: void | (() => void);
     if (bridge) {
-      void bridge.layout().then(place);
-      bridge.onLayout((l) => {
+      bridge.layout().then(place, () => {});
+      off = bridge.onLayout((l) => {
         collapse();
         place(l);
       });
     } else {
       place({ edge: 'right', ratio: 0.3, platform: '' });
     }
-    return () => document.documentElement.classList.remove('widget-mode');
+    return () => {
+      document.documentElement.classList.remove('widget-mode');
+      if (typeof off === 'function') off();
+      clearTimeout(regionTimer);
+      cancelAnimationFrame(regionFrame);
+    };
+  });
+  // A new resolution or monitor changes the window's height after the layout message may have arrived: the place
+  // along the edge is the stored ratio of whatever the height is now.
+  $effect(() => {
+    void H;
+    untrack(() => {
+      if (placed && !dragging && !loose && !press) cy = clampCy(ratio * H);
+    });
   });
 
   // The widget's window outlives Clauto's restarts and only reconnects, so after one (an update, most of
@@ -259,22 +280,44 @@
   // grows or shrinks the shape covers both sizes, so neither is cut off halfway.
   type Rect = { x: number; y: number; width: number; height: number };
   let lastRegion: Rect | null = null;
+  let sentRegion: Rect | null = null;
+  /** Everything the box covered since it last rested: sent while it moves, so neither size is cut off. */
+  let cover: Rect | null = null;
   let regionTimer: ReturnType<typeof setTimeout> | undefined;
+  let regionFrame = 0;
+  const same = (a: Rect | null, b: Rect) => !!a && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+  function sendRegion(r: Rect) {
+    if (!bridge || same(sentRegion, r)) return;
+    sentRegion = r;
+    void bridge.setRegion(r).catch(() => {});
+  }
   $effect(() => {
     if (!placed || !bridge) return;
     const x = edge === 'right' ? W - inset - boxW : inset;
     const r: Rect = { x: x - 8, y: top - 8, width: boxW + 16, height: boxH + 16 };
     const prev = lastRegion;
     lastRegion = r;
-    clearTimeout(regionTimer);
     if (!prev) {
-      void bridge.setRegion(r);
+      sendRegion(r);
       return;
     }
-    const x0 = Math.min(prev.x, r.x);
-    const y0 = Math.min(prev.y, r.y);
-    void bridge.setRegion({ x: x0, y: y0, width: Math.max(prev.x + prev.width, r.x + r.width) - x0, height: Math.max(prev.y + prev.height, r.y + r.height) - y0 });
-    regionTimer = setTimeout(() => void bridge.setRegion(r), dur(GROW_MS) + 60);
+    const c0 = cover ?? prev;
+    const x0 = Math.min(c0.x, r.x);
+    const y0 = Math.min(c0.y, r.y);
+    cover = { x: x0, y: y0, width: Math.max(c0.x + c0.width, r.x + r.width) - x0, height: Math.max(c0.y + c0.height, r.y + r.height) - y0 };
+    // Every frame of the growth lands here: send the covering shape at most once a frame, and the final one when it stops.
+    if (!regionFrame)
+      regionFrame = requestAnimationFrame(() => {
+        regionFrame = 0;
+        if (cover) sendRegion(cover);
+      });
+    clearTimeout(regionTimer);
+    regionTimer = setTimeout(() => {
+      cancelAnimationFrame(regionFrame);
+      regionFrame = 0;
+      cover = null;
+      sendRegion(r);
+    }, dur(GROW_MS) + 60);
   });
 
   // Every second while the page runs: a window whose page has stopped (hung, broken by an error, or drawing no
@@ -293,8 +336,11 @@
   /** The box's middle across, where the pointer holds it while it is loose. */
   const middleX = () => (edge === 'right' ? W - inset - boxW / 2 : inset + boxW / 2);
 
+  let draggedTimer: ReturnType<typeof setTimeout> | undefined;
   function down(e: PointerEvent) {
     if (open || e.button !== 0) return;
+    // A drag with no click after it must not swallow this press's click.
+    dragged = false;
     press = { id: e.pointerId, sx: e.screenX, sy: e.screenY, gx: e.clientX - middleX(), gy: e.clientY - cy, moved: false, loose: false };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
@@ -329,31 +375,42 @@
     press = null;
     dragging = false;
     if (!p.moved) return;
+    // The click that ends a drag comes right after the release; if none does, forget the drag.
     dragged = true;
+    clearTimeout(draggedTimer);
+    draggedTimer = setTimeout(() => (dragged = false), 300);
     cancelAnimationFrame(raf);
     if (!p.loose || !bridge) {
-      void bridge?.place(cy / H);
+      ratio = cy / H;
+      void bridge?.place(ratio)?.catch?.(() => {});
       return;
     }
     // Where its middle was let go, on the screen; the window then jumps to that side's edge.
     const sx = e.screenX - p.gx;
     const sy = e.screenY - p.gy;
     hidden = true;
-    await frame();
-    const res = await bridge.dock(sx, sy);
-    let from = LOOSE_GAP;
-    if (res) {
-      edge = res.edge;
-      cy = clampCy(sy - res.y);
-      const half = boxW / 2;
-      from = Math.min(Math.max(res.edge === 'right' ? res.x + W - sx - half : sx - half - res.x, 0), W - boxW);
+    try {
+      await frame();
+      const res = await bridge.dock(sx, sy).catch(() => null);
+      let from = LOOSE_GAP;
+      if (res) {
+        edge = res.edge;
+        cy = clampCy(sy - res.y);
+        ratio = cy / H;
+        const half = boxW / 2;
+        from = Math.min(Math.max(res.edge === 'right' ? res.x + W - sx - half : sx - half - res.x, 0), W - boxW);
+      }
+      inset = from;
+      await frame();
+      hidden = false;
+      // It flows back into the edge from where it was let go.
+      await snapTo(520, (x) => easeOutBack(x, 1.2), (k) => (inset = Math.max(0, from * (1 - k))));
+    } finally {
+      // Whatever went wrong, the widget must not stay invisible or loose.
+      hidden = false;
+      inset = 0;
+      loose = false;
     }
-    inset = from;
-    await frame();
-    hidden = false;
-    // It flows back into the edge from where it was let go.
-    await snapTo(520, (x) => easeOutBack(x, 1.2), (k) => (inset = Math.max(0, from * (1 - k))));
-    loose = false;
   }
   function click() {
     if (dragged) {
