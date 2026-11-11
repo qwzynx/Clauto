@@ -6,7 +6,7 @@ import { app, Menu, Tray, dialog, nativeImage, session, utilityProcess } from 'e
 import { appendFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mainWindow } from '../desktop/window.js';
+import { mainWindow, ensureActivationToken } from '../desktop/window.js';
 import { hideWidget, showWidget } from '../desktop/widget.js';
 import { oldService, setStartsAtLogin, startAtLoginByDefault, startsAtLogin } from './startup.js';
 
@@ -36,7 +36,11 @@ app.setName('Clauto');
 if (dev) app.setPath('userData', join(dataDir, 'electron'));
 // Windows shows notifications under this name; electron-builder registers the same id for the installed app.
 if (process.platform === 'win32') app.setAppUserModelId(dev ? process.execPath : 'com.clauto.app');
-if (!app.requestSingleInstanceLock()) app.exit(0);
+await ensureActivationToken();
+if (!app.requestSingleInstanceLock()) {
+  app.exit(0);
+  process.exit(0);
+}
 
 function log(text) {
   if (dev) process.stdout.write(text);

@@ -31,7 +31,14 @@ if (data) {
   mkdirSync(data, { recursive: true });
   app.setPath('userData', data);
 }
-if (!app.requestSingleInstanceLock()) app.exit(0);
+if (windowMode) {
+  const { ensureActivationToken } = await import('./window.js');
+  await ensureActivationToken();
+}
+if (!app.requestSingleInstanceLock()) {
+  app.exit(0);
+  process.exit(0);
+}
 
 /** Clauto's icon from the repository's web build, or an empty image (the window then has the system's default). */
 function icon() {

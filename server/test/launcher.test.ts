@@ -16,6 +16,7 @@ test('launcher entry opens Clauto with this node, since the launcher has no nvm 
   // The launcher waits for the window to appear and hands over its activation token.
   assert.match(d, /^StartupNotify=true$/m);
   assert.match(d, /^StartupWMClass=clauto$/m);
+  assert.match(d, /^SingleMainWindow=true$/m);
 });
 
 test('desktop Exec arguments are quoted only when they need it', () => {

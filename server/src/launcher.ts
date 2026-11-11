@@ -243,6 +243,7 @@ Categories=Development;Utility;
 Keywords=claude;kanban;obsidian;ai;
 StartupWMClass=clauto
 StartupNotify=true
+SingleMainWindow=true
 `;
 }
 

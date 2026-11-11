@@ -2,9 +2,98 @@
 // of its own, started by `clauto open`; one at a time, see its single-instance lock) and by Clauto's desktop app (app/).
 import { app, BrowserWindow, nativeTheme, shell } from 'electron';
 import { readFileSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
 import { join } from 'node:path';
 
-const linux = process.platform === 'linux';
+/**
+ * On Wayland, a background process (the server answering the widget's Open button, or a CLI/launcher without a
+ * focused surface) has no activation token, or only a `_TIME0` token that Mutter refuses. Register a startup
+ * notification ID with the compositor via `gtk_shell1.notify_launch` before `requestSingleInstanceLock()` forwards
+ * `XDG_ACTIVATION_TOKEN` to the running window, so Mutter raises and focuses the existing window in place.
+ */
+export function ensureActivationToken() {
+  if (process.platform !== 'linux') return Promise.resolve();
+  const cur = process.env.XDG_ACTIVATION_TOKEN || process.env.DESKTOP_STARTUP_ID || '';
+  const runtime = process.env.XDG_RUNTIME_DIR;
+  const display = process.env.WAYLAND_DISPLAY || 'wayland-0';
+  if (!runtime) return Promise.resolve();
+
+  const u32 = (n) => {
+    const b = Buffer.alloc(4);
+    b.writeUInt32LE(n >>> 0, 0);
+    return b;
+  };
+  const str = (s) => {
+    const raw = Buffer.from(s + '\0', 'utf8');
+    const pad = (4 - (raw.length & 3)) & 3;
+    return Buffer.concat([u32(raw.length), raw, Buffer.alloc(pad)]);
+  };
+  const msg = (obj, op, ...parts) => {
+    const body = Buffer.concat(parts);
+    const hdr = Buffer.alloc(8);
+    hdr.writeUInt32LE(obj, 0);
+    hdr.writeUInt32LE(((body.length + 8) << 16) | op, 4);
+    return Buffer.concat([hdr, body]);
+  };
+
+  return new Promise((resolve) => {
+    const token = cur && !cur.endsWith('_TIME0') ? cur : `clauto-${process.pid}-${Date.now()}`;
+    const sock = net.createConnection(join(runtime, display));
+    const done = (ok) => {
+      clearTimeout(timer);
+      sock.destroy();
+      if (ok) {
+        process.env.XDG_ACTIVATION_TOKEN = token;
+        process.env.DESKTOP_STARTUP_ID = token;
+      }
+      resolve();
+    };
+    const timer = setTimeout(() => done(false), 200);
+    sock.on('error', () => done(false));
+    sock.on('connect', () => {
+      sock.write(Buffer.concat([msg(1, 1, u32(2)), msg(1, 0, u32(3))]));
+    });
+    let buf = Buffer.alloc(0);
+    let shellName = 0;
+    let shellVer = 0;
+    sock.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      while (buf.length >= 8) {
+        const obj = buf.readUInt32LE(0);
+        const word = buf.readUInt32LE(4);
+        const size = word >>> 16;
+        const op = word & 0xffff;
+        if ( size < 8 || buf.length < size) break;
+        const payload = buf.subarray(8, size);
+        buf = buf.subarray(size);
+        if (obj === 2 && op === 0) {
+          const name = payload.readUInt32LE(0);
+          const slen = payload.readUInt32LE(4);
+          const iface = payload.subarray(8, 8 + slen - 1).toString('utf8');
+          const pad = (4 - (slen & 3)) & 3;
+          const ver = payload.readUInt32LE(8 + slen + pad);
+          if (iface === 'gtk_shell1' && ver >= 3) {
+            shellName = name;
+            shellVer = Math.min(ver, 3);
+          }
+        } else if (obj === 3 && op === 0) {
+          if (!shellName) return done(false);
+          sock.write(
+            Buffer.concat([
+              msg(2, 0, u32(shellName), str('gtk_shell1'), u32(shellVer), u32(4)),
+              msg(4, 3, str(token)),
+              msg(1, 0, u32(5)),
+            ]),
+          );
+        } else if (obj === 5 && op === 0) {
+          sock.write(msg(1, 0, u32(6)));
+        } else if (obj === 6 && op === 0) {
+          return done(true);
+        }
+      }
+    });
+  });
+}
 
 /**
  * Clauto's window for the page at `url` (which has the `?win=app` marker the page reports itself by) on `origin`.
@@ -103,16 +192,6 @@ export function mainWindow({ origin, url, icon, dev = false, hideOnClose = false
     if (w.isMinimized()) w.restore();
     w.show();
     w.focus();
-    // Best effort: a Wayland or X11 window can't raise itself without an activation token from whoever asked
-    // for it. A window that has just been mapped normally gets the focus; one that stays behind is unmapped
-    // and mapped again once, which many desktops treat as a request to show it.
-    if (linux)
-      setTimeout(() => {
-        if (!w.isDestroyed() && !w.isFocused()) {
-          w.hide();
-          w.show();
-        }
-      }, 250);
     return w;
   }
 
