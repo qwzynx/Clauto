@@ -6,7 +6,7 @@ import type { Hub } from './hub.ts';
 import type { Settings } from '../../shared/types.ts';
 import type { Notice, UrlNotifier } from './urlNotify.ts';
 
-export type NotifyKind = 'blocked' | 'testing' | 'done' | 'limits' | 'errors' | 'info';
+export type NotifyKind = 'blocked' | 'testing' | 'done' | 'limits' | 'errors' | 'info' | 'usage';
 
 /** What a notification can say besides its title and one-line body, for the channels with room for it. */
 export interface NoticeMore {
@@ -16,6 +16,11 @@ export interface NoticeMore {
   path?: string;
   /** Lines in place of the body where there is room: ntfy and the desktop. */
   lines?: (string | null | undefined | false)[];
+  /** For ntfy and webhooks, in place of the kind's own (see Notice in urlNotify.ts). */
+  emoji?: string;
+  priority?: number;
+  tags?: string[];
+  event?: string;
 }
 
 /**
@@ -63,7 +68,19 @@ export class Notifier {
 
 function notice(kind: Notice['kind'], title: string, body: string, more: NoticeMore): Notice {
   const lines = (more.lines ?? []).filter((l): l is string => typeof l === 'string' && !!l.trim());
-  return { kind, title, body, ...(lines.length ? { lines } : {}), project: more.project ?? null, ...(more.path ? { path: more.path } : {}) };
+  const { emoji, priority, tags, event } = more;
+  return {
+    kind,
+    title,
+    body,
+    ...(lines.length ? { lines } : {}),
+    project: more.project ?? null,
+    ...(more.path ? { path: more.path } : {}),
+    ...(emoji ? { emoji } : {}),
+    ...(priority ? { priority } : {}),
+    ...(tags?.length ? { tags } : {}),
+    ...(event ? { event } : {}),
+  };
 }
 
 // Windows toast through PowerShell. Title and body come in through the environment, never the script text.

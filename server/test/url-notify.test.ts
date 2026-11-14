@@ -74,6 +74,23 @@ test('ntfy gets a JSON publish with priority, tags, a tap that opens Clauto, and
   assert.deepEqual(u.view().last && { ok: u.view().last!.ok, error: u.view().last!.error }, { ok: true, error: null });
 });
 
+test('a usage alert brings its own emoji, priority and tags, and its event reaches a webhook', async () => {
+  const s = server();
+  const u = new UrlNotifier(db(), { fetch: s.fetch, secureUrl: async () => null });
+  const usage = { kind: 'usage' as const, title: "Claude's 5-hour window reset", body: 'A fresh window starts.', emoji: 'arrows_counterclockwise', priority: 4, tags: ['Claude'], event: 'reset', path: '/' };
+  u.set({ url: 'http://localhost:8090/clauto', on: true });
+  u.send(usage);
+  await u.flush();
+  assert.deepEqual(s.sent[0].body.tags, ['arrows_counterclockwise', 'Claude']);
+  assert.equal(s.sent[0].body.priority, 4);
+  u.set({ url: 'https://hooks.example.com/in', format: 'json' });
+  u.send(usage);
+  await u.flush();
+  assert.equal(s.sent[1].body.kind, 'usage');
+  assert.equal(s.sent[1].body.event, 'reset');
+  assert.equal(s.sent[1].body.priority, 4);
+});
+
 test('without a secure address or a link override, nothing to tap; an override wins', async () => {
   const s = server();
   const u = new UrlNotifier(db(), { fetch: s.fetch });

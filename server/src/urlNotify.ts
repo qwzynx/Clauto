@@ -7,7 +7,7 @@ import { URL_NOTIFY_FORMATS } from '../../shared/types.ts';
 
 /** What happened, as every channel gets it (see Notifier in notify.ts). */
 export interface Notice {
-  kind: 'blocked' | 'testing' | 'done' | 'limits' | 'errors' | 'info' | 'security' | 'test';
+  kind: 'blocked' | 'testing' | 'done' | 'limits' | 'errors' | 'info' | 'usage' | 'security' | 'test';
   title: string;
   /** One line, as the in-app toast shows it. */
   body: string;
@@ -17,6 +17,12 @@ export interface Notice {
   project?: string | null;
   /** The page in Clauto a tap opens ("/projects/3"). */
   path?: string;
+  /** In place of the kind's own: an ntfy emoji shortcode, a priority (1 … 5), more tags. */
+  emoji?: string;
+  priority?: number;
+  tags?: string[];
+  /** What happened within the kind, for a webhook ("reset", "soon", "level" for usage alerts). */
+  event?: string;
 }
 
 interface Stored {
@@ -36,7 +42,7 @@ const META = 'urlNotify';
 const EMPTY: Stored = { on: false, url: null, token: null, format: 'ntfy', linkBase: '', status: false };
 
 /** ntfy priority (1 min … 5 max): a card that needs you and errors buzz harder, small news stays quiet. */
-const PRIORITY: Record<Notice['kind'], number> = { blocked: 4, errors: 4, security: 4, limits: 3, testing: 3, done: 3, test: 3, info: 2 };
+const PRIORITY: Record<Notice['kind'], number> = { blocked: 4, errors: 4, security: 4, limits: 3, testing: 3, done: 3, test: 3, usage: 3, info: 2 };
 /** ntfy shows these emoji shortcodes in front of the title. */
 const EMOJI: Record<Notice['kind'], string> = {
   blocked: 'no_entry',
@@ -46,6 +52,7 @@ const EMOJI: Record<Notice['kind'], string> = {
   errors: 'warning',
   security: 'lock',
   info: 'information_source',
+  usage: 'bar_chart',
   test: 'bell',
 };
 /** What the "Open" button says, by where it goes. */
@@ -347,7 +354,8 @@ export class UrlNotifier {
       const body = {
         source: 'clauto',
         kind: n.kind,
-        priority: PRIORITY[n.kind],
+        ...(n.event ? { event: n.event } : {}),
+        priority: n.priority ?? PRIORITY[n.kind],
         title: cut(n.title, MAX_TITLE),
         body: n.body,
         text,
@@ -359,13 +367,13 @@ export class UrlNotifier {
     }
     // ntfy's JSON publish: the topic goes in the body, so titles with any characters arrive as written.
     const { server, topic } = splitNtfy(s.url!)!;
-    const tags = [EMOJI[n.kind], ...(n.project ? [n.project] : [])];
+    const tags = [n.emoji ?? EMOJI[n.kind], ...(n.project ? [n.project] : []), ...(n.tags ?? [])];
     const body: Record<string, unknown> = {
       topic,
       title: cut(n.title, MAX_TITLE),
       // ntfy needs some text; an event that is all title repeats nothing.
       message: text || ' ',
-      priority: PRIORITY[n.kind],
+      priority: n.priority ?? PRIORITY[n.kind],
       tags,
     };
     if (link) {

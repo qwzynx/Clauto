@@ -198,7 +198,10 @@ export interface Settings extends Limits {
     errors: boolean;
     /** Smaller news: a merge or push finished, new Icebox ideas, a provider back, a task resuming. */
     info: boolean;
+    /** Usage alerts: a limit resetting, a reset coming up, usage passing a level. What each one does is in `usageAlerts`. */
+    usage: boolean;
   };
+  usageAlerts: UsageAlerts;
   /** Claude's models and efforts, cheapest first: what the dial and autopilot choose from. */
   ladder: Rung[];
   /** The same for Codex. Its model "default" is the Codex CLI's own default model. */
@@ -255,6 +258,25 @@ export interface WindowInfo {
   /** A Clauto window on this computer is connected. */
   open: boolean;
   mode: Settings['appWindow'];
+}
+
+/** Settings → Notifications → Usage alerts, for every provider you added. */
+export interface UsageAlerts {
+  /** A 5-hour window reset (and, when it was the cause, the limit lifted). */
+  windowReset: boolean;
+  /** The week reset. */
+  weekReset: boolean;
+  /** Minutes before a 5-hour window resets to remind you; 0 = off. */
+  windowSoonMin: number;
+  /** Remind only when at most this much of the window is used, so there is some left to use; 100 = always. */
+  windowSoonUnderPct: number;
+  /** Hours before the week resets to remind you; 0 = off. */
+  weekSoonHours: number;
+  weekSoonUnderPct: number;
+  /** Tell when a 5-hour window's usage passes each of these percentages (once each per window). */
+  windowAt: number[];
+  /** The same for the week. */
+  weekAt: number[];
 }
 
 export interface WindowState {

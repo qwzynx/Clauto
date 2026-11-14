@@ -31,7 +31,7 @@ const pct = (v: number | null | undefined) => (v === null || v === undefined ? '
 const cards = (n: number) => (n === 1 ? '1 card' : `${n} cards`);
 
 /** "14:30", or "Thu 9:00" when it is further than 20 hours out. */
-function when(ts: number, c: Clock) {
+export function when(ts: number, c: Clock) {
   return ts - c.now < 20 * 3600_000 ? c.time(ts) : `${c.day(ts)} ${c.time(ts)}`;
 }
 

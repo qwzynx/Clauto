@@ -1026,7 +1026,11 @@ export class Autopilot {
     if (this.awaitingReset.has(provider)) {
       effects.push(() => {
         this.awaitingReset.delete(provider);
-        this.c.notifier.send('limits', 'Usage limit reset', `${provider} is available again. Autopilot continues.`);
+        // With usage alerts telling resets, they say it (once, with the numbers).
+        const ua = this.c.settings();
+        if (!(ua.notifications.usage && (ua.usageAlerts.windowReset || ua.usageAlerts.weekReset))) {
+          this.c.notifier.send('limits', 'Usage limit reset', `${provider} is available again. Autopilot continues.`);
+        }
       });
     }
     const used = st.window.usedPct ?? 0;

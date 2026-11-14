@@ -37,6 +37,7 @@
   import PhoneApp from '../components/settings/PhoneApp.svelte';
   import TerminalAccess from '../components/settings/TerminalAccess.svelte';
   import UrlNotify from '../components/settings/UrlNotify.svelte';
+  import UsageAlerts from '../components/settings/UsageAlerts.svelte';
   import { install } from '../lib/install.svelte.ts';
   import { loadModels, models } from '../lib/models.svelte.ts';
 
@@ -993,6 +994,7 @@
             <Toggle bind:checked={s.notifications.limits} label="Limits reached or reset" />
             <Toggle bind:checked={s.notifications.errors} label="Errors" />
             <Toggle bind:checked={s.notifications.info} label="Smaller news" hint="Merges and pushes finished, new Icebox ideas, a provider back, a task resuming." />
+            <UsageAlerts bind:on={s.notifications.usage} bind:alerts={s.usageAlerts} />
           </div>
         </div>
       </Section>

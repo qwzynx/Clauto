@@ -465,11 +465,19 @@ Clauto can also send each event to a URL: an [ntfy](https://ntfy.sh) topic, or a
 1. In **Settings → Notifications → ntfy or another URL**, enter the topic address, such as `http://localhost:8090/clauto` for ntfy running on this computer or `https://ntfy.sh/<a-long-random-name>`, and an access token if your server needs one. Clauto sends a test right away.
 2. In the ntfy app on your phone, subscribe to the same topic. With ntfy on this computer, use this computer's tailnet address as the server (`http://100.x.y.z:8090`, shown under the address), so your phone reaches it over Tailscale.
 
-Taps open Clauto at its secure tailnet address when *Phone app* is set up, otherwise at this computer's tailnet address; *More → Taps open Clauto at* sets your own. The **Webhook (JSON)** format posts `{source, kind, priority, title, body, text, project, url, at}` to the address, with the token as `Authorization: Bearer`. The address and token stay on this computer (the app only shows enough of the address to recognise it) and can be changed only from this computer or your tailnet. A send that fails is retried twice and then shown under the address; it never holds up autopilot.
+Taps open Clauto at its secure tailnet address when *Phone app* is set up, otherwise at this computer's tailnet address; *More → Taps open Clauto at* sets your own. The **Webhook (JSON)** format posts `{source, kind, priority, title, body, text, project, url, at}` to the address (usage alerts add `event`: `reset`, `soon` or `level`), with the token as `Authorization: Bearer`. The address and token stay on this computer (the app only shows enough of the address to recognise it) and can be changed only from this computer or your tailnet. A send that fails is retried twice and then shown under the address; it never holds up autopilot.
 
 **Live status on ntfy.** Switch on *Live status on ntfy* under the address to also get the live status there: one notification with each account's 5-hour and weekly usage and when it resets, and what autopilot is doing, that replaces itself as things change (ntfy's sequence IDs; it needs a recent ntfy app on the phone). It doesn't buzz, its buttons pause, start or stop autopilot (your phone calls Clauto directly, over the tailnet), and it says when Clauto has stopped. Times are clock times (`resets 14:30`), since ntfy shows the text as it was sent. It updates within 20 seconds of a change and every 15 minutes regardless; on ntfy.sh, which limits free messages per day, at most every 5 minutes. Unlike the live status above, it doesn't need the installed app or the secure address, but ntfy can't pin it: swiped away, it comes back with the next update. Switching it off removes it from the phone.
 
 The events themselves are chosen once under **What they're about** and go to every place that's on: this computer, the phone's live status and the URL. *Smaller news* (merges and pushes finished, new Icebox ideas, a provider back) is off by default. A terminal opened from another device is always sent.
+
+**Usage alerts.** Switched on under *What they're about*, they tell you about each provider's limits, whether or not autopilot is running:
+
+- **Resets.** A 5-hour window or the week reset, with what it ended at; when the provider had cut you off, that the limit is lifted.
+- **Before a reset.** A reminder some minutes before a 5-hour window resets (15 by default) or some hours before the week does (off by default), with how much is left to use. It can be kept for a window with room left, such as at most 70% used.
+- **Usage levels.** When a 5-hour window or the week passes a percentage you choose (90% and 80% by default, up to five each), once per window.
+
+Clauto checks every half minute. It remembers what it told across restarts, so an alert doesn't come twice, and a reset that happened while Clauto was stopped isn't sent late. With resets switched on, autopilot's own *Usage limit reset* notice is left out, so it isn't said twice.
 
 #### Terminal on your phone
 

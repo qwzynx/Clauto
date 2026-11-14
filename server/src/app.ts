@@ -27,6 +27,7 @@ import { Notifier } from './notify.ts';
 import { UrlNotifier } from './urlNotify.ts';
 import { WebPush, parseSubscription } from './webpush.ts';
 import { LiveNotifier, type LiveBase } from './live.ts';
+import { UsageAlerts } from './usageAlerts.ts';
 import { Autopilot } from './autopilot/loop.ts';
 import { Shipper } from './autopilot/ship.ts';
 import { projectReport } from './autopilot/report.ts';
@@ -123,6 +124,16 @@ export function createApp(
   /** The same status as one ntfy notification, when that is switched on (set up below, with the URL channel). */
   let ntfyLive: LiveNotifier | null = null;
   notifier.onAlert = (kind, title, body) => live.alert(kind, title, body);
+  // A limit resetting, a reset coming up, usage passing a level (Settings → Notifications → Usage alerts).
+  const usageAlerts = new UsageAlerts({
+    db,
+    settings,
+    read: () => settings().providers.map((p) => {
+      const u = p === 'claude' ? usage.state() : runner.usageFor(p).state();
+      return { provider: p, window: u.window, week: u.week, limitedUntil: u.rateLimitedUntil };
+    }),
+    send: (title, body, more) => notifier.send('usage', title, body, more),
+  });
 
   const watcher = new BoardWatcher(db, store, guard, (m) => {
     autopilot.tasks.logEvent({
@@ -1485,6 +1496,7 @@ export function createApp(
     usageTimer.unref();
     live.start();
     ntfyLive?.start();
+    usageAlerts.start();
     // Once shortly after start (a server that restarts often would never reach a daily timer), then daily.
     const safePrune = () => {
       try {
@@ -1509,6 +1521,7 @@ export function createApp(
     widget.stop();
     live.stop();
     ntfyLive?.stop();
+    usageAlerts.stop();
     if (usageTimer) clearInterval(usageTimer);
     if (pruneTimer) clearInterval(pruneTimer);
     if (pruneSoon) clearTimeout(pruneSoon);
@@ -1518,7 +1531,7 @@ export function createApp(
   const drain = () => autopilot.drain();
   const restartBlocked = () => updates.busy;
 
-  return { app, boot, close, drain, idle, restartBlocked, updates, prune, db, autopilot, shipper, hub, usage, runner, store, estimator, calibrator, auth, webPush, live, ntfyLive: ntfyLive!, notifier, terminal };
+  return { app, boot, close, drain, idle, restartBlocked, updates, prune, db, autopilot, shipper, hub, usage, runner, store, estimator, calibrator, auth, webPush, live, ntfyLive: ntfyLive!, usageAlerts, notifier, terminal };
 }
 
 /** A request the client got wrong: the message is shown to them as is. */
@@ -1744,6 +1757,22 @@ function parseSettings(body: unknown, prev: Settings): Settings {
     const n = b.notifications as Record<string, unknown> | null;
     if (!n || typeof n !== 'object' || Array.isArray(n)) throw new BadRequest('notifications must be an object');
     for (const k of Object.keys(prev.notifications) as (keyof Settings['notifications'])[]) if (has(n, k)) next.notifications[k] = boolField(n[k], prev.notifications[k]);
+  }
+  if (has(b, 'usageAlerts')) {
+    const u = b.usageAlerts as Record<string, unknown> | null;
+    if (!u || typeof u !== 'object' || Array.isArray(u)) throw new BadRequest('usageAlerts must be an object');
+    const a = { ...prev.usageAlerts };
+    for (const k of ['windowReset', 'weekReset'] as const) if (has(u, k)) a[k] = boolField(u[k], a[k]);
+    if (has(u, 'windowSoonMin')) a.windowSoonMin = clamp(Math.round(number(u.windowSoonMin, 'usageAlerts.windowSoonMin')), 0, 240);
+    if (has(u, 'weekSoonHours')) a.weekSoonHours = clamp(Math.round(number(u.weekSoonHours, 'usageAlerts.weekSoonHours')), 0, 72);
+    for (const k of ['windowSoonUnderPct', 'weekSoonUnderPct'] as const) if (has(u, k)) a[k] = clamp(Math.round(number(u[k], `usageAlerts.${k}`)), 1, 100);
+    for (const k of ['windowAt', 'weekAt'] as const) {
+      if (!has(u, k)) continue;
+      const list = u[k];
+      if (!Array.isArray(list) || list.length > 5) throw new BadRequest(`usageAlerts.${k} must list up to 5 percentages`);
+      a[k] = [...new Set(list.map((v) => clamp(Math.round(number(v, `usageAlerts.${k}`)), 1, 100)))].sort((x, y) => x - y);
+    }
+    next.usageAlerts = a;
   }
   if (has(b, 'ladder')) next.ladder = ladder(b.ladder, 'ladder', EFFORTS);
   if (has(b, 'codexLadder')) next.codexLadder = ladder(b.codexLadder, 'codexLadder', CODEX_EFFORTS);

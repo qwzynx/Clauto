@@ -140,7 +140,8 @@ export const DEFAULT_SETTINGS: Settings = {
   resumeOnWeeklyReset: false,
   startNextWindow: true,
   activeHours: { enabled: false, start: '23:00', end: '07:00' },
-  notifications: { desktop: true, blocked: true, testing: true, done: false, limits: true, errors: true, info: false },
+  notifications: { desktop: true, blocked: true, testing: true, done: false, limits: true, errors: true, info: false, usage: false },
+  usageAlerts: { windowReset: true, weekReset: true, windowSoonMin: 15, windowSoonUnderPct: 100, weekSoonHours: 0, weekSoonUnderPct: 100, windowAt: [90], weekAt: [80] },
   ladder: [
     { model: 'haiku', effort: 'low' },
     { model: 'haiku', effort: 'medium' },
@@ -293,6 +294,7 @@ export class Db {
       ...stored,
       activeHours: { ...DEFAULT_SETTINGS.activeHours, ...stored.activeHours },
       notifications: { ...DEFAULT_SETTINGS.notifications, ...stored.notifications },
+      usageAlerts: { ...DEFAULT_SETTINGS.usageAlerts, ...stored.usageAlerts },
       ladder: stored.ladder?.length ? stored.ladder : DEFAULT_SETTINGS.ladder,
       codexLadder: stored.codexLadder?.length ? stored.codexLadder : codexLadderOf(codexModel),
       antigravityLadder: stored.antigravityLadder?.length ? stored.antigravityLadder : antigravityLadderOf(),
