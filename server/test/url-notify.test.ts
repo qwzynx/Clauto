@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AppState } from '../../shared/types.ts';
+import type { AppState, LiveStatus } from '../../shared/types.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'clauto-urlnotify-'));
 process.env.CLAUTO_DATA_DIR = join(root, 'data');
@@ -16,12 +16,14 @@ mkdirSync(process.env.CLAUTO_DATA_DIR, { recursive: true });
 const { createApp } = await import('../src/app.ts');
 const { Db } = await import('../src/db.ts');
 const { UrlNotifier, splitNtfy, urlProblem } = await import('../src/urlNotify.ts');
+const { statusText } = await import('../src/ntfyStatus.ts');
 
 let n = 0;
 const db = () => new Db(join(root, `u${++n}.db`));
 
 interface Sent {
   url: string;
+  method: string;
   headers: Record<string, string>;
   body: Record<string, unknown>;
 }
@@ -30,7 +32,7 @@ interface Sent {
 function server(statuses: (number | 'down')[] = []) {
   const sent: Sent[] = [];
   const fetch = (async (url: string, init: RequestInit) => {
-    sent.push({ url, headers: init.headers as Record<string, string>, body: JSON.parse(init.body as string) });
+    sent.push({ url, method: init.method ?? 'GET', headers: init.headers as Record<string, string>, body: init.body ? JSON.parse(init.body as string) : {} });
     const s = statuses.shift() ?? 200;
     if (s === 'down') throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
     return new Response(s === 200 ? '{"id":"x"}' : '{"error":"nope"}', { status: s });
@@ -156,6 +158,108 @@ test('the address and token never reach the page, and only this computer or the 
     const t = await req('/api/notify/url/test', 'POST', {});
     assert.deepEqual(await t.json(), { ok: true, error: null });
     assert.equal(s.sent.at(-1)!.body.title, 'Clauto can reach you here');
+  } finally {
+    inst.close();
+  }
+});
+
+const H = 3600_000;
+const T0 = Date.UTC(2026, 10, 14, 12, 0);
+/** Clock times as "HH:MM" UTC, so the text doesn't depend on where the tests run. */
+const clock = { now: T0, time: (ts: number) => new Date(ts).toISOString().slice(11, 16), day: (ts: number) => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(ts).getUTCDay()] };
+function status(o: Partial<LiveStatus['autopilot']> = {}, extra: Partial<LiveStatus> = {}): LiveStatus {
+  return {
+    at: T0,
+    avg: 37.4,
+    providers: [
+      { provider: 'claude', name: 'Claude', window: { usedPct: 37.4, resetsAt: T0 + 2 * H } as never, week: { usedPct: 52, resetsAt: T0 + 50 * H } as never, limitedUntil: null, error: null },
+      { provider: 'codex', name: 'Codex', window: { usedPct: 100, resetsAt: T0 + H } as never, week: { usedPct: 80, resetsAt: null } as never, limitedUntil: T0 + H, error: null },
+    ],
+    autopilot: { mode: 'working', reason: '', nextWakeAt: null, task: { title: 'Fix login', project: 'Shop', step: 'running tests', startedAt: T0 - 0.25 * H, pick: 'Sonnet · low' }, queued: 3, next: 'Other', ...o },
+    alert: null,
+    ...extra,
+  };
+}
+
+test('the status reads like the phone one, with clock times instead of countdowns', () => {
+  const t = statusText(status(), clock);
+  assert.equal(t.title, '37% used · Autopilot working');
+  assert.equal(
+    t.message,
+    ['Claude 37% · resets 14:00', '    week 52% · resets Mon 14:00', 'Codex: limit hit, back 13:00', '    week 80%', '', 'Working since 11:45 · Sonnet · low', 'Fix login', 'Shop · running tests', '3 cards in This week', '', 'Updated 12:00'].join('\n'),
+  );
+  assert.deepEqual(t.actions.map((a) => a.action), ['pause', 'pause-after']);
+  assert.deepEqual(statusText(status({ mode: 'paused', task: null }), clock).actions, [{ label: 'Resume', action: 'start' }]);
+  const idle = statusText(status({ mode: 'waiting', task: null, nextWakeAt: T0 + 0.5 * H, reason: 'Outside active hours' }), clock).message;
+  assert.match(idle, /Waiting · next check 12:30\nOutside active hours\nNext: Other\n3 cards/);
+  const off = statusText(status({}, { offline: true }), clock);
+  assert.equal(off.title, 'Clauto is offline');
+  assert.match(off.message, /^Stopped at 12:00\. The last status:/);
+  assert.deepEqual(off.actions, []);
+});
+
+test('the live status replaces itself on ntfy, quietly, with buttons that reach Clauto', async () => {
+  const s = server();
+  const u = new UrlNotifier(db(), { fetch: s.fetch, secureUrl: async () => 'http://100.64.0.1:4711' });
+  u.set({ url: 'http://localhost:8090/clauto' });
+  await u.sendStatus(status());
+  assert.equal(s.sent.length, 0, 'off until switched on');
+  assert.throws(() => u.set({ format: 'json', status: true }), /ntfy/);
+  u.set({ status: true });
+  assert.equal(u.statusOn(), true);
+  assert.equal(u.view().on, false, 'the events switch is its own');
+  await u.sendStatus(status());
+  await u.sendStatus(status({ mode: 'paused', task: null }));
+  assert.equal(s.sent.length, 2);
+  const [a, b] = s.sent.map((r) => r.body);
+  assert.equal(a.sequence_id, 'clauto-status');
+  assert.equal(b.sequence_id, 'clauto-status', 'the same ID, so the phone replaces it');
+  assert.equal(a.priority, 2);
+  assert.equal(a.click, 'http://100.64.0.1:4711/#/');
+  assert.deepEqual(a.actions, [
+    { action: 'http', label: 'Pause', url: 'http://100.64.0.1:4711/api/autopilot', method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"action":"pause"}' },
+    { action: 'http', label: 'Stop after task', url: 'http://100.64.0.1:4711/api/autopilot', method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"action":"pause-after"}' },
+    { action: 'view', label: 'Open', url: 'http://100.64.0.1:4711/#/' },
+  ]);
+  assert.equal((b.actions as { label: string }[])[0].label, 'Resume');
+  assert.equal(u.view().last, null, 'status updates are not "the last send"');
+
+  // Switched off: taken off the phone.
+  u.set({ status: false });
+  await u.flush();
+  assert.deepEqual(s.sent.at(-1)!.method, 'DELETE');
+  assert.equal(s.sent.at(-1)!.url, 'http://localhost:8090/clauto/clauto-status');
+  await u.sendStatus(status());
+  assert.equal(s.sent.length, 3);
+});
+
+test("a status that can't be sent says why in Settings, until one goes through", async () => {
+  const s = server([500]);
+  const u = new UrlNotifier(db(), { fetch: s.fetch });
+  u.set({ url: 'http://localhost:8090/clauto', status: true });
+  await u.sendStatus(status());
+  assert.match(u.view().statusError!, /HTTP 500/);
+  assert.equal(s.sent.length, 1, 'not retried: the next update supersedes it');
+  assert.equal(s.sent[0].body.actions, undefined, 'no buttons without an address that reaches Clauto');
+  await u.sendStatus(status());
+  assert.equal(u.view().statusError, null);
+});
+
+test('switching the status on in Settings sends it at once', async () => {
+  const s = server();
+  const inst = createApp({ db: db(), notifyFetch: s.fetch, tailscale: { status: async () => ({ state: 'ready', url: 'https://pc.tail1.ts.net', funnel: false }) } as never });
+  try {
+    const put = (json: unknown) => inst.app.request('/api/notify/url', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(json) }, { incoming: { socket: { remoteAddress: '127.0.0.1' } } });
+    assert.equal((await put({ url: 'http://localhost:8090/clauto' })).status, 200);
+    assert.equal((await put({ status: true })).status, 200);
+    await inst.ntfyLive.flush();
+    await inst.notifier.url!.flush();
+    const sent = s.sent.filter((r) => r.body.sequence_id === 'clauto-status');
+    assert.equal(sent.length, 1);
+    assert.match(String(sent[0].body.title), /used · Autopilot/);
+    assert.equal(sent[0].body.click, 'https://pc.tail1.ts.net/#/');
+    const state = (await (await inst.app.request('/api/state', {}, { incoming: { socket: { remoteAddress: '127.0.0.1' } } })).json()) as AppState;
+    assert.equal(state.urlNotify.status, true);
   } finally {
     inst.close();
   }

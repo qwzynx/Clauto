@@ -191,6 +191,21 @@
         {/if}
       </p>
 
+      {#if view.format === 'ntfy'}
+        <div class="live">
+          <Toggle
+            checked={view.status}
+            label="Live status on ntfy"
+            hint={`One notification with each account's usage and when it resets, and what autopilot is doing, replaced as it changes (within 20 seconds${view.target?.includes('ntfy.sh') ? '; every 5 minutes on ntfy.sh' : ''}). It doesn't buzz.${view.linkUsed ? ' Its buttons pause, start or stop autopilot.' : ' With an address taps open (under More), it gets Pause and Start buttons too.'}`}
+            disabled={busy !== ''}
+            onchange={(v) => patch({ status: v }, 'toggle')}
+          />
+          {#if view.status && view.statusError}
+            <p class="status"><span class="bad"><Icon name="alert" size={14} /> The live status didn't go out: {view.statusError}</span></p>
+          {/if}
+        </div>
+      {/if}
+
       <div class="actions">
         <button class="btn btn-secondary btn-sm" type="button" onclick={test} disabled={busy !== ''}><Icon name="bell" size={14} />Send a test</button>
         <button class="btn btn-ghost btn-sm" type="button" onclick={startEdit} disabled={busy !== ''}>Change address</button>
@@ -313,6 +328,12 @@
   }
   .muted {
     color: var(--ink-3);
+  }
+  .live {
+    display: grid;
+    gap: 4px;
+    padding-top: 4px;
+    border-top: 1px solid var(--line-subtle);
   }
   .actions {
     display: flex;

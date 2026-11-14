@@ -102,7 +102,7 @@ async function main() {
       // Exit straight away: state is already in SQLite, and an interrupted task
       // resumes from its saved session on the next start. Phones showing the live status are told first, for up
       // to 2 seconds, so they don't keep showing it as current.
-      const exit = () => void Promise.race([server.live.goodbye(), new Promise((r) => setTimeout(r, 2000))]).finally(() => process.exit(0));
+      const exit = () => void Promise.race([Promise.all([server.live.goodbye(), server.ntfyLive.goodbye()]), new Promise((r) => setTimeout(r, 2000))]).finally(() => process.exit(0));
       process.on('SIGTERM', exit);
       process.on('SIGINT', exit);
       // The desktop app quitting: a utility process gets no signal it could catch on Windows.

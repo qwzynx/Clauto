@@ -574,6 +574,10 @@ export interface UrlNotifyView {
   linkUsed: string | null;
   /** How the last send went. */
   last: { at: number; ok: boolean; title: string; error: string | null } | null;
+  /** The live status (usage and autopilot) is kept as one notification on the ntfy topic. */
+  status: boolean;
+  /** Why the live status didn't go out last time; null when it did. */
+  statusError: string | null;
 }
 
 /** Changing the URL channel (PUT /api/notify/url). Leaving a key out keeps it; `token: null` removes the token. */
@@ -583,6 +587,7 @@ export interface UrlNotifyPatch {
   token?: string | null;
   format?: UrlNotifyFormat;
   linkBase?: string;
+  status?: boolean;
 }
 
 /**

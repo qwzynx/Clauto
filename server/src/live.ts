@@ -1,6 +1,13 @@
 import type { LiveStatus } from '../../shared/types.ts';
 import type { WebPush } from './webpush.ts';
 
+/** Where the status goes: Web Push to the phones that turned it on, or an ntfy topic (ntfyStatus.ts). */
+export interface LiveSink {
+  /** Nothing is built or sent while this is 0. */
+  readonly count: number;
+  send(status: LiveStatus, opts: { ttl: number; topic: string; urgency: 'normal' }, sub?: Parameters<WebPush['send']>[2]): Promise<void>;
+}
+
 /** Always replaced in place on the phone (the notification's tag), and on the push service while undelivered (its topic). */
 const TOPIC = 'clauto-status';
 /** A phone that is off this long gets the next update instead of a stale one. */
@@ -16,8 +23,8 @@ export type LiveBase = Omit<LiveStatus, 'alert'>;
 export interface LiveOptions {
   /** With nothing changed, still send this often, so the countdowns stay right to the minute. */
   refreshMs: number;
-  /** Changes closer together than this go out together. */
-  minGapMs: number;
+  /** Changes closer together than this go out together (a function: worked out at each send). */
+  minGapMs: number | (() => number);
   /** How long to wait after a change for the ones that come with it. */
   settleMs: number;
 }
@@ -42,7 +49,7 @@ const round = (v: number | null) => (v === null ? null : Math.round(v));
  * Nothing is built or sent while no device has turned it on.
  */
 export class LiveNotifier {
-  private push: WebPush;
+  private push: LiveSink;
   private build: () => LiveBase;
   private now: () => number;
   private latest: LiveStatus['alert'] = null;
@@ -53,7 +60,7 @@ export class LiveNotifier {
   private timer: NodeJS.Timeout | null = null;
   private sending: Promise<void> = Promise.resolve();
 
-  constructor(push: WebPush, build: () => LiveBase, now: () => number = Date.now, o: Partial<LiveOptions> = {}) {
+  constructor(push: LiveSink, build: () => LiveBase, now: () => number = Date.now, o: Partial<LiveOptions> = {}) {
     this.push = push;
     this.build = build;
     this.now = now;
@@ -107,13 +114,14 @@ export class LiveNotifier {
     const since = this.now() - this.lastAt;
     const changed = key !== this.lastShown;
     if (!force && !changed && since < this.o.refreshMs) return;
-    if (!force && since < this.o.minGapMs) {
+    const gap = typeof this.o.minGapMs === 'function' ? this.o.minGapMs() : this.o.minGapMs;
+    if (!force && since < gap) {
       // Too soon after the last one: send when the gap is over, with whatever is current then.
       if (!this.settle) {
         this.settle = setTimeout(() => {
           this.settle = null;
           this.check(false);
-        }, this.o.minGapMs - since);
+        }, gap - since);
         this.settle.unref?.();
       }
       return;

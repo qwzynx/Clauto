@@ -120,6 +120,8 @@ export function createApp(
   const notifier = new Notifier(hub, settings);
   const webPush = new WebPush(db, opts.pushFetch);
   const live = new LiveNotifier(webPush, () => liveStatus());
+  /** The same status as one ntfy notification, when that is switched on (set up below, with the URL channel). */
+  let ntfyLive: LiveNotifier | null = null;
   notifier.onAlert = (kind, title, body) => live.alert(kind, title, body);
 
   const watcher = new BoardWatcher(db, store, guard, (m) => {
@@ -183,6 +185,7 @@ export function createApp(
   function pushState() {
     if (closed) return;
     live.poke();
+    ntfyLive?.poke();
     pushVersion++;
     if (pushTimer) return;
     pushTimer = setTimeout(() => {
@@ -570,6 +573,14 @@ export function createApp(
     onChange: () => pushState(),
   });
   notifier.url = urlNotify;
+  // Updated when what it shows changes, at most every 20 seconds (so a button pressed on it shows soon; every 5 minutes
+  // on ntfy.sh, which limits free messages per day), and every 15 minutes regardless. No countdowns, so no minute ticks.
+  ntfyLive = new LiveNotifier(
+    { get count() { return urlNotify.statusOn() ? 1 : 0; }, send: (s) => urlNotify.sendStatus(s) },
+    () => liveStatus(),
+    Date.now,
+    { refreshMs: 15 * 60_000, settleMs: 3_000, minGapMs: () => (urlNotify.onNtfySh() ? 5 * 60_000 : 20_000) },
+  );
   app.get('/api/phone-access', async (c) => c.json(await tailscale.status()));
   app.post('/api/phone-access', async (c) => {
     // It changes this computer's Tailscale setup: same rule as the PIN.
@@ -591,13 +602,17 @@ export function createApp(
       return v as string | null;
     };
     try {
+      const wasOn = urlNotify.statusOn();
       const view = urlNotify.set({
         on: b.on === undefined ? undefined : b.on === true,
         url: str('url', 2000),
         token: str('token', 500),
         format: b.format === undefined ? undefined : (b.format as UrlNotifyPatch['format']),
         linkBase: str('linkBase', 500) ?? undefined,
+        status: b.status === undefined ? undefined : b.status === true,
       });
+      // Just switched on, or moved: show it there now.
+      if (urlNotify.statusOn() && (!wasOn || b.url !== undefined || b.token !== undefined)) ntfyLive?.check(true);
       pushState();
       return c.json(view);
     } catch (e) {
@@ -1469,6 +1484,7 @@ export function createApp(
     usageTimer = setInterval(() => void pollUsage(), USAGE_TICK_MS);
     usageTimer.unref();
     live.start();
+    ntfyLive?.start();
     // Once shortly after start (a server that restarts often would never reach a daily timer), then daily.
     const safePrune = () => {
       try {
@@ -1492,6 +1508,7 @@ export function createApp(
     terminal.close();
     widget.stop();
     live.stop();
+    ntfyLive?.stop();
     if (usageTimer) clearInterval(usageTimer);
     if (pruneTimer) clearInterval(pruneTimer);
     if (pruneSoon) clearTimeout(pruneSoon);
@@ -1501,7 +1518,7 @@ export function createApp(
   const drain = () => autopilot.drain();
   const restartBlocked = () => updates.busy;
 
-  return { app, boot, close, drain, idle, restartBlocked, updates, prune, db, autopilot, shipper, hub, usage, runner, store, estimator, calibrator, auth, webPush, live, notifier, terminal };
+  return { app, boot, close, drain, idle, restartBlocked, updates, prune, db, autopilot, shipper, hub, usage, runner, store, estimator, calibrator, auth, webPush, live, ntfyLive: ntfyLive!, notifier, terminal };
 }
 
 /** A request the client got wrong: the message is shown to them as is. */

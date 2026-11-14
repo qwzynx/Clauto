@@ -1,7 +1,8 @@
 // Notifications sent to a URL: ntfy (https://ntfy.sh, or one running on this computer) or any webhook that takes JSON.
 // The address and token are kept in the database's meta table, not in Settings, because Settings goes to every page.
 import type { Db } from './db.ts';
-import type { UrlNotifyFormat, UrlNotifyPatch, UrlNotifyView } from '../../shared/types.ts';
+import type { LiveStatus, UrlNotifyFormat, UrlNotifyPatch, UrlNotifyView } from '../../shared/types.ts';
+import { statusText, systemClock } from './ntfyStatus.ts';
 import { URL_NOTIFY_FORMATS } from '../../shared/types.ts';
 
 /** What happened, as every channel gets it (see Notifier in notify.ts). */
@@ -24,10 +25,15 @@ interface Stored {
   token: string | null;
   format: UrlNotifyFormat;
   linkBase: string;
+  /** Keep the live status (usage and autopilot) as one ntfy notification, replaced as it changes. */
+  status: boolean;
 }
 
+/** The live status notification's ntfy sequence ID: each one replaces the one before. */
+export const STATUS_SEQ = 'clauto-status';
+
 const META = 'urlNotify';
-const EMPTY: Stored = { on: false, url: null, token: null, format: 'ntfy', linkBase: '' };
+const EMPTY: Stored = { on: false, url: null, token: null, format: 'ntfy', linkBase: '', status: false };
 
 /** ntfy priority (1 min … 5 max): a card that needs you and errors buzz harder, small news stays quiet. */
 const PRIORITY: Record<Notice['kind'], number> = { blocked: 4, errors: 4, security: 4, limits: 3, testing: 3, done: 3, test: 3, info: 2 };
@@ -117,6 +123,8 @@ export class UrlNotifier {
   private d: Required<Omit<UrlNotifyDeps, 'onChange'>> & Pick<UrlNotifyDeps, 'onChange'>;
   private queue: Promise<unknown> = Promise.resolve();
   private last: UrlNotifyView['last'] = null;
+  /** Why the live status didn't go out last time, null once it does. */
+  private statusError: string | null = null;
   /** The secure address, looked up at most every 10 minutes: the lookup runs the Tailscale CLI. */
   private secure: { at: number; url: string | null } | null = null;
 
@@ -149,6 +157,8 @@ export class UrlNotifier {
       linkBase: s.linkBase,
       linkUsed: s.linkBase || this.secure?.url || null,
       last: this.last,
+      status: this.statusOn(),
+      statusError: this.statusOn() ? this.statusError : null,
     };
   }
 
@@ -183,9 +193,19 @@ export class UrlNotifier {
       if (p.on && !next.url) throw new Error('Add the address first.');
       next.on = p.on;
     }
+    if (p.status !== undefined) {
+      if (p.status && (!next.url || next.format !== 'ntfy')) throw new Error('The live status needs an ntfy address.');
+      next.status = p.status;
+    }
     // A new address starts with a clean slate: the last error was about the old one.
     if (next.url !== s.url) this.setLast(null);
     if (!next.url) next.on = false;
+    if (!next.url || next.format !== 'ntfy') next.status = false;
+    // The status leaves the old place: taken off the phone there, before the next one goes to the new place.
+    const wasOn = s.status && !!s.url && s.format === 'ntfy';
+    const moved = next.url !== s.url || next.token !== s.token;
+    if (wasOn && (!next.status || moved)) this.clearStatus(s);
+    if (!next.status) this.statusError = null;
     this.db.setMeta(META, next);
     if (next.url && !next.linkBase && !this.secure) void this.linkBase(next).then(() => this.d.onChange?.(), () => {});
     return this.view();
@@ -213,6 +233,85 @@ export class UrlNotifier {
     const run = this.queue.then(() => this.deliver(s, n, false));
     this.queue = run.catch(() => {});
     return run;
+  }
+
+  /** The live status goes to ntfy: an ntfy address is set and its switch is on (whether or not events are). */
+  statusOn(): boolean {
+    const s = this.stored();
+    return s.status && !!s.url && s.format === 'ntfy';
+  }
+
+  /** The address is on ntfy.sh, whose free plan limits messages per day. */
+  onNtfySh(): boolean {
+    const u = this.stored().url;
+    try {
+      return !!u && new URL(u).hostname.endsWith('ntfy.sh');
+    } catch {
+      return false;
+    }
+  }
+
+  /** Sends the live status, replacing the one before on the phone. One try: the next update supersedes it. */
+  sendStatus(status: LiveStatus): Promise<void> {
+    const s = this.stored();
+    if (!(s.status && s.url && s.format === 'ntfy')) return Promise.resolve();
+    const run = this.queue.then(async () => {
+      const base = await this.linkBase(s);
+      const t = statusText(status, systemClock(this.d.now()));
+      const { server, topic } = splitNtfy(s.url!)!;
+      const body: Record<string, unknown> = {
+        topic,
+        sequence_id: STATUS_SEQ,
+        title: t.title,
+        message: t.message,
+        // Low: shown without a sound or a buzz, whatever changed. The events come as notifications of their own.
+        priority: 2,
+        tags: [status.offline ? 'zzz' : 'bar_chart'],
+      };
+      if (base) {
+        body.click = `${base}/#/`;
+        body.icon = `${base}/icon-192.png`;
+        // The phone calls Clauto itself (over the tailnet, where it needs no PIN), then the next status redraws it.
+        body.actions = [
+          ...t.actions.map((a) => ({ action: 'http', label: a.label, url: `${base}/api/autopilot`, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: a.action }) })),
+          { action: 'view', label: 'Open', url: `${base}/#/` },
+        ];
+      }
+      const error = await this.post(s, server, body);
+      if (error !== this.statusError) {
+        this.statusError = error;
+        this.d.onChange?.();
+      }
+    });
+    this.queue = run.catch(() => {});
+    return this.queue as Promise<void>;
+  }
+
+  /** Takes the live status off the phone (ntfy deletes by sequence ID). */
+  private clearStatus(s: Stored) {
+    const target = s.url && splitNtfy(s.url);
+    if (!target) return;
+    const headers: Record<string, string> = {};
+    if (s.token) headers.authorization = `Bearer ${s.token}`;
+    const url = `${target.server}${target.topic}/${STATUS_SEQ}`;
+    this.queue = this.queue.then(() => this.d.fetch(url, { method: 'DELETE', headers, signal: AbortSignal.timeout(TIMEOUT_MS) }).then((r) => r.body?.cancel())).catch(() => {});
+  }
+
+  /** One POST: null when it went through, otherwise why not. */
+  private async post(s: Stored, url: string, body: unknown): Promise<string | null> {
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (s.token) headers.authorization = `Bearer ${s.token}`;
+    try {
+      const res = await this.d.fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(TIMEOUT_MS) });
+      if (res.ok) {
+        await res.body?.cancel().catch(() => {});
+        return null;
+      }
+      const said = await res.text().then((t) => readError(t), () => '');
+      return `${res.status === 401 || res.status === 403 ? 'Not allowed' : `HTTP ${res.status}`}${said ? `: ${said}` : ''}`;
+    } catch (e) {
+      return describe(e);
+    }
   }
 
   /** Settles once everything queued so far has been tried (for the tests and for shutdown). */
@@ -293,9 +392,7 @@ export class UrlNotifier {
         error = `${res.status === 401 || res.status === 403 ? 'Not allowed' : `HTTP ${res.status}`}${said ? `: ${said}` : ''}${res.status === 401 || res.status === 403 ? '. Check the access token.' : ''}`;
         retry = res.status === 429 || res.status >= 500;
       } catch (e) {
-        const err = e as Error & { cause?: { code?: string } };
-        const code = err.cause?.code;
-        error = err.name === 'TimeoutError' ? 'No answer within 10 seconds' : code === 'ECONNREFUSED' ? 'Nothing is listening at that address' : code === 'ENOTFOUND' ? 'That host name is unknown' : err.message;
+        error = describe(e);
         retry = true;
       }
       if (!retry || attempt >= RETRY_MS.length || !retries) break;
@@ -305,6 +402,13 @@ export class UrlNotifier {
     this.setLast({ at: this.d.now(), ok: result.ok, title: cut(n.title, 120), error });
     return result;
   }
+}
+
+/** A failed request in words. */
+function describe(e: unknown): string {
+  const err = e as Error & { cause?: { code?: string } };
+  const code = err.cause?.code;
+  return err.name === 'TimeoutError' ? 'No answer within 10 seconds' : code === 'ECONNREFUSED' ? 'Nothing is listening at that address' : code === 'ENOTFOUND' ? 'That host name is unknown' : err.message;
 }
 
 /** ntfy answers errors as {"error": "..."}; anything else is shown as its first line. */
