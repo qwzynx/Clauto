@@ -144,6 +144,11 @@
                 <td>When a card is finished or blocked, a limit is hit, or an error happens. Your OS may sync notifications to other devices, depending on its own settings.</td>
               </tr>
               <tr>
+                <th scope="row"><strong>The notification URL you configure</strong> (an ntfy topic or a webhook)</th>
+                <td>Card titles, projects, short status messages, and a link back to Clauto</td>
+                <td>Only after you add the address under Settings → Notifications, for the events switched on there. ntfy.sh or any other server you choose keeps them under its own terms.</td>
+              </tr>
+              <tr>
                 <th scope="row"><strong>The app address you configure</strong></th>
                 <td>A request to check that your app has started</td>
                 <td>While a <strong>Try it</strong> preview starts</td>

@@ -24,6 +24,7 @@ import { ADAPTERS, added, installed, isProvider, metaKey, notAdded, providerChoi
 import { Runner, toSummary } from './runner.ts';
 import { Hub } from './hub.ts';
 import { Notifier } from './notify.ts';
+import { UrlNotifier } from './urlNotify.ts';
 import { WebPush, parseSubscription } from './webpush.ts';
 import { LiveNotifier, type LiveBase } from './live.ts';
 import { Autopilot } from './autopilot/loop.ts';
@@ -68,6 +69,7 @@ import type {
   ProviderMode,
   Rung,
   Settings,
+  UrlNotifyPatch,
 } from '../../shared/types.ts';
 import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, CHAT_MODES, CODEX_EFFORTS, EFFORTS, PROVIDERS, PROVIDER_SHORT } from '../../shared/types.ts';
 import { planDays } from '../../shared/limits.ts';
@@ -87,9 +89,10 @@ const FORECAST_TTL_MS = 20_000;
  * `openWindow`: opens Clauto's app window at a URL on this computer (the tests stand in for it).
  * `updates`: stands in for fetching and installing updates in tests. `restart`: replaces this server after an update.
  * `pushFetch`: stands in for the push services in tests.
+ * `notifyFetch`: stands in for the URL notifications' server (ntfy or a webhook) in tests.
  */
 export function createApp(
-  opts: { db?: Db; installed?: (p: Provider) => boolean; port?: number; widget?: WidgetLauncher; openWindow?: (url: string) => void; openTerminal?: (dir: string) => Promise<void>; updates?: UpdateDriver; restart?: () => void | Promise<void>; pushFetch?: typeof fetch; tailscale?: Tailscale; terminal?: Pick<TerminalDeps, 'gate' | 'sessions' | 'unsupported'> } = {},
+  opts: { db?: Db; installed?: (p: Provider) => boolean; port?: number; widget?: WidgetLauncher; openWindow?: (url: string) => void; openTerminal?: (dir: string) => Promise<void>; updates?: UpdateDriver; restart?: () => void | Promise<void>; pushFetch?: typeof fetch; notifyFetch?: typeof fetch; tailscale?: Tailscale; terminal?: Pick<TerminalDeps, 'gate' | 'sessions' | 'unsupported'> } = {},
 ) {
   const db = opts.db ?? new Db();
   if (opts.installed) db.settleProviders(opts.installed);
@@ -384,6 +387,7 @@ export function createApp(
       update: updates.status,
       previews: previews.list(),
       widget: widget.status,
+      urlNotify: urlNotify.view(),
     };
   }
 
@@ -550,11 +554,59 @@ export function createApp(
 
   // Phone access: Clauto over HTTPS inside the tailnet (tailscale serve), which a phone can install as an app.
   const tailscale = opts.tailscale ?? new Tailscale(opts.port ?? 4711);
+  // Taps on a URL notification open Clauto where a phone reaches it: the secure tailnet address when Phone app is set
+  // up, otherwise this computer's tailnet IP (no PIN needed from the tailnet).
+  const urlNotify = new UrlNotifier(db, {
+    fetch: opts.notifyFetch,
+    secureUrl: async () => {
+      const a = await tailscale.status().catch(() => null);
+      if (a?.state === 'ready') return a.url;
+      if (opts.tailscale) return null;
+      const ip = Object.entries(networkInterfaces())
+        .flatMap(([name, list]) => (list ?? []).filter((x) => x.family === 'IPv4' && !x.internal && (name.startsWith('tailscale') || isTrustedAddress(x.address))))
+        .map((x) => x.address)[0];
+      return ip ? `http://${ip}:${opts.port ?? 4711}` : null;
+    },
+    onChange: () => pushState(),
+  });
+  notifier.url = urlNotify;
   app.get('/api/phone-access', async (c) => c.json(await tailscale.status()));
   app.post('/api/phone-access', async (c) => {
     // It changes this computer's Tailscale setup: same rule as the PIN.
     if (!trusted(c)) return c.json({ error: 'Set up phone access from this computer or your tailnet.' }, 403);
     return c.json(await tailscale.enable());
+  });
+
+  // Notifications sent to a URL (ntfy or a webhook). They make this computer send requests to an address you give,
+  // and the address and token stay on the server: set and tested from this computer or the tailnet only.
+  app.put('/api/notify/url', async (c) => {
+    if (!trusted(c)) return c.json({ error: 'Set up URL notifications from this computer or your tailnet.' }, 403);
+    const b = await c.req.json<Record<string, unknown>>().catch(() => null);
+    if (!b || typeof b !== 'object' || Array.isArray(b)) return c.json({ error: 'Send an object' }, 400);
+    const str = (k: string, max: number) => {
+      const v = b[k];
+      if (v === undefined) return undefined;
+      if (v !== null && typeof v !== 'string') throw new BadRequest(`${k} must be a string`);
+      if (typeof v === 'string' && v.length > max) throw new BadRequest(`${k} is too long`);
+      return v as string | null;
+    };
+    try {
+      const view = urlNotify.set({
+        on: b.on === undefined ? undefined : b.on === true,
+        url: str('url', 2000),
+        token: str('token', 500),
+        format: b.format === undefined ? undefined : (b.format as UrlNotifyPatch['format']),
+        linkBase: str('linkBase', 500) ?? undefined,
+      });
+      pushState();
+      return c.json(view);
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, 400);
+    }
+  });
+  app.post('/api/notify/url/test', async (c) => {
+    if (!trusted(c)) return c.json({ error: 'Send a test from this computer or your tailnet.' }, 403);
+    return c.json(await urlNotify.test());
   });
 
   // settings

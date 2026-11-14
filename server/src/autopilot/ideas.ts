@@ -151,7 +151,7 @@ export class IdeaKeeper {
     const ideas = r.ok ? parseIdeas(r.structured ?? tryJson(r.text), this.titles(file)).slice(0, this.missing(p, file)) : [];
     if (!ideas.length) {
       const why = r.ok ? 'the AI returned no usable ideas' : (r.error ?? 'unknown error');
-      this.c.notifier.send('errors', 'Could not add Icebox ideas', `${p.name} · ${why.slice(0, 200)}`);
+      this.c.notifier.send('errors', 'Could not add Icebox ideas', `${p.name} · ${why.slice(0, 200)}`, { project: p.name, path: `/projects/${p.id}` });
       return 'blocked';
     }
 
@@ -165,7 +165,7 @@ export class IdeaKeeper {
     ideas.forEach((i, k) =>
       this.tasks.logEvent({ projectId: p.id, cardId: ids[k], title: i.title, fromLane: null, toLane: IDEA_LANE, actor: 'ai', note: IDEA_NOTE, usagePct: null, model: null, effort: null, split: null }),
     );
-    this.c.notifier.send('info', `${ideas.length} new Icebox ${ideas.length === 1 ? 'idea' : 'ideas'}`, `${p.name} · ${ideas.map((i) => i.title).join(' · ')}`);
+    this.c.notifier.send('info', `${ideas.length} new Icebox ${ideas.length === 1 ? 'idea' : 'ideas'}`, `${p.name} · ${ideas.map((i) => i.title).join(' · ')}`, { project: p.name, path: `/projects/${p.id}` });
     return 'finished';
   }
 

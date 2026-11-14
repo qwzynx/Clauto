@@ -196,6 +196,8 @@ export interface Settings extends Limits {
     done: boolean;
     limits: boolean;
     errors: boolean;
+    /** Smaller news: a merge or push finished, new Icebox ideas, a provider back, a task resuming. */
+    info: boolean;
   };
   /** Claude's models and efforts, cheapest first: what the dial and autopilot choose from. */
   ladder: Rung[];
@@ -550,6 +552,37 @@ export interface AppState {
   /** Card branches running for you to try, at most one per project. */
   previews: Preview[];
   widget: WidgetStatus;
+  /** Notifications sent to a URL (ntfy or a webhook). The address itself stays on the server. */
+  urlNotify: UrlNotifyView;
+}
+
+export const URL_NOTIFY_FORMATS = ['ntfy', 'json'] as const;
+/** 'ntfy': ntfy's JSON publish (title, priority, tags, a tap that opens Clauto). 'json': a plain JSON POST for any webhook. */
+export type UrlNotifyFormat = (typeof URL_NOTIFY_FORMATS)[number];
+
+/** What the app may show of the URL channel (server/src/urlNotify.ts). */
+export interface UrlNotifyView {
+  on: boolean;
+  format: UrlNotifyFormat;
+  /** Enough to recognise the address: "http://localhost:8090/cl…ts". Null when none is set. */
+  target: string | null;
+  /** A token is stored (sent as a bearer token). */
+  hasToken: boolean;
+  /** Where a tap opens Clauto; empty means Clauto's secure tailnet address when there is one. */
+  linkBase: string;
+  /** The address taps open now, after the automatic choice. */
+  linkUsed: string | null;
+  /** How the last send went. */
+  last: { at: number; ok: boolean; title: string; error: string | null } | null;
+}
+
+/** Changing the URL channel (PUT /api/notify/url). Leaving a key out keeps it; `token: null` removes the token. */
+export interface UrlNotifyPatch {
+  on?: boolean;
+  url?: string | null;
+  token?: string | null;
+  format?: UrlNotifyFormat;
+  linkBase?: string;
 }
 
 /**

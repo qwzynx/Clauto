@@ -476,7 +476,7 @@ export class Autopilot {
         const key = `aside:${pending.id}`;
         if (!this.warned.has(key)) {
           this.warned.add(key);
-          this.c.notifier.send('limits', `Task set aside: ${pending.title}`, `${gate.reason}. It continues once ${PROVIDER_NAMES[provider]} has room again; meanwhile autopilot works on cards another provider can run.`);
+          this.c.notifier.send('limits', `Task set aside: ${pending.title}`, `${gate.reason}. It continues once ${PROVIDER_NAMES[provider]} has room again; meanwhile autopilot works on cards another provider can run.`, { path: `/projects/${pending.project_id}` });
         }
         reasons.push(`"${pending.title}" set aside: ${gate.reason}`);
         earliest = Math.min(earliest, gate.until);
@@ -494,7 +494,7 @@ export class Autopilot {
       if (clash) {
         if (!this.warned.has(key)) {
           this.warned.add(key);
-          this.c.notifier.send('errors', `Task waiting: ${pending.title}`, clash);
+          this.c.notifier.send('errors', `Task waiting: ${pending.title}`, clash, { path: `/projects/${pending.project_id}` });
         }
         return this.sleepUntil(Date.now() + 30_000, clash);
       }
@@ -542,7 +542,7 @@ export class Autopilot {
         const key = `${p.id}:${problem}`;
         if (!this.warned.has(key)) {
           this.warned.add(key);
-          this.c.notifier.send('errors', `${p.name} is on hold`, problem);
+          this.c.notifier.send('errors', `${p.name} is on hold`, problem, { project: p.name, path: `/projects/${p.id}` });
         }
         continue;
       }

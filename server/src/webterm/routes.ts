@@ -82,7 +82,7 @@ export function terminalRoutes(app: Hono, d: TerminalDeps) {
     }
     if (opened.created) {
       console.log(`[terminal] opened for ${p.name} (${p.dir}) on ${v.device}${v.login ? ` (${v.login})` : ''}`);
-      if (!v.local) d.notifier.security(`Terminal opened on ${v.device}`, `A shell in ${p.name} is running on this computer, opened from ${v.device}. End it in Settings → Access.`);
+      if (!v.local) d.notifier.security(`Terminal opened on ${v.device}`, `A shell in ${p.name} is running on this computer, opened from ${v.device}. End it in Settings → Access.`, { project: p.name, path: "/settings" });
     }
     return c.json({ session: opened.session.info(), created: opened.created });
   });

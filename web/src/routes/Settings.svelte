@@ -36,6 +36,7 @@
   import ApiBilling from '../components/settings/ApiBilling.svelte';
   import PhoneApp from '../components/settings/PhoneApp.svelte';
   import TerminalAccess from '../components/settings/TerminalAccess.svelte';
+  import UrlNotify from '../components/settings/UrlNotify.svelte';
   import { install } from '../lib/install.svelte.ts';
   import { loadModels, models } from '../lib/models.svelte.ts';
 
@@ -936,13 +937,34 @@
 
       <!-- 7 · Notifications -->
       <Section id="notifications" icon="bell" title="Notifications">
+        <h3 class="sub">Where they go</h3>
         <div class="toggles">
-          <Toggle bind:checked={s.notifications.desktop} label="Desktop notifications" hint="Shown on this PC via notify-send, even with no window open." />
-          <Toggle bind:checked={s.notifications.blocked} label="Card moved to Blocked" />
-          <Toggle bind:checked={s.notifications.testing} label="Card ready in Testing" />
-          <Toggle bind:checked={s.notifications.done} label="Card moved to Done" />
-          <Toggle bind:checked={s.notifications.limits} label="Limits reached or reset" />
-          <Toggle bind:checked={s.notifications.errors} label="Errors" />
+          <Toggle bind:checked={s.notifications.desktop} label="This computer" hint="A desktop notification from Clauto, even with no window open." />
+        </div>
+        <div class="zone browser">
+          <div class="b-text">
+            <p class="b-title">Live status on this device</p>
+            <p class="note">
+              {#if live === 'needs-https'}{#if install.secureUrl}Needs the secure address. <a class="link" href={install.secureUrl}>Open Clauto there</a>, install it, and turn this on in the installed app.{:else}Needs the secure address. Set up <strong>Phone app</strong> under Access below, then open Clauto there and install it.{/if}
+              {:else if live === 'unsupported'}This browser can't show it. On Android, open Clauto in Chrome and add it to your home screen.
+              {:else if live === 'dev'}Not under the dev server: the service worker that draws it only runs in a build.
+              {:else if live === 'denied'}Notifications are blocked. Allow them for this site in your browser's settings.
+              {:else}One notification that stays up to date: average usage and autopilot's state, and every account's usage with when it resets when you expand it. Pause or start autopilot from its buttons. The events switched on below show on it and buzz once.{/if}
+            </p>
+          </div>
+          {#if live === 'on'}
+            <div class="live-on">
+              <span class="tag tag-good"><Icon name="check" size={12} />On</span>
+              <button class="btn btn-ghost btn-sm" disabled={liveBusy} aria-busy={liveBusy || undefined} onclick={() => setLive(false)}>Turn off</button>
+            </div>
+          {:else if live === 'off'}
+            <button class="btn btn-secondary btn-sm" disabled={liveBusy} aria-busy={liveBusy || undefined} onclick={() => setLive(true)}>
+              {#if liveBusy}<Spinner size={14} />{/if}Show live status here
+            </button>
+          {/if}
+        </div>
+        <div class="zone">
+          <UrlNotify {trusted} tailnetAddress={system?.addresses.find((a) => a.tailnet && /^\d+\.\d+\.\d+\.\d+$/.test(a.address))?.address ?? null} />
         </div>
         <div class="zone browser">
           <div class="b-text">
@@ -960,27 +982,18 @@
             <button class="btn btn-secondary btn-sm" onclick={askNotify}>Also notify on this device</button>
           {/if}
         </div>
-        <div class="zone browser">
-          <div class="b-text">
-            <p class="b-title">Live status on this device</p>
-            <p class="note">
-              {#if live === 'needs-https'}{#if install.secureUrl}Needs the secure address. <a class="link" href={install.secureUrl}>Open Clauto there</a>, install it, and turn this on in the installed app.{:else}Needs the secure address. Set up <strong>Phone app</strong> under Access below, then open Clauto there and install it.{/if}
-              {:else if live === 'unsupported'}This browser can't show it. On Android, open Clauto in Chrome and add it to your home screen.
-              {:else if live === 'dev'}Not under the dev server: the service worker that draws it only runs in a build.
-              {:else if live === 'denied'}Notifications are blocked. Allow them for this site in your browser's settings.
-              {:else}One notification that stays up to date: average usage and autopilot's state, and every account's usage with when it resets when you expand it. Pause or start autopilot from its buttons. The events switched on above show on it and buzz once.{/if}
-            </p>
+
+        <div class="zone">
+          <h3 class="sub">What they're about</h3>
+          <p class="note">Each one goes everywhere above that's on. Opening a terminal from another device is always sent.</p>
+          <div class="toggles mt">
+            <Toggle bind:checked={s.notifications.testing} label="Card ready in Testing" hint="What it did, its commits and what it used." />
+            <Toggle bind:checked={s.notifications.done} label="Card moved to Done" />
+            <Toggle bind:checked={s.notifications.blocked} label="Card moved to Blocked" hint="Why it stopped, so you can answer from your phone." />
+            <Toggle bind:checked={s.notifications.limits} label="Limits reached or reset" />
+            <Toggle bind:checked={s.notifications.errors} label="Errors" />
+            <Toggle bind:checked={s.notifications.info} label="Smaller news" hint="Merges and pushes finished, new Icebox ideas, a provider back, a task resuming." />
           </div>
-          {#if live === 'on'}
-            <div class="live-on">
-              <span class="tag tag-good"><Icon name="check" size={12} />On</span>
-              <button class="btn btn-ghost btn-sm" disabled={liveBusy} aria-busy={liveBusy || undefined} onclick={() => setLive(false)}>Turn off</button>
-            </div>
-          {:else if live === 'off'}
-            <button class="btn btn-secondary btn-sm" disabled={liveBusy} aria-busy={liveBusy || undefined} onclick={() => setLive(true)}>
-              {#if liveBusy}<Spinner size={14} />{/if}Show live status here
-            </button>
-          {/if}
         </div>
       </Section>
 

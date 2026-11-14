@@ -140,7 +140,7 @@ export const DEFAULT_SETTINGS: Settings = {
   resumeOnWeeklyReset: false,
   startNextWindow: true,
   activeHours: { enabled: false, start: '23:00', end: '07:00' },
-  notifications: { desktop: true, blocked: true, testing: true, done: false, limits: true, errors: true },
+  notifications: { desktop: true, blocked: true, testing: true, done: false, limits: true, errors: true, info: false },
   ladder: [
     { model: 'haiku', effort: 'low' },
     { model: 'haiku', effort: 'medium' },

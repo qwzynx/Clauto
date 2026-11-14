@@ -378,7 +378,7 @@ export class Shipper {
       if (job.state !== 'queued') return;
       Object.assign(job, { state: 'error', step: 'finished', error: (e as Error).message });
       this.emit(job);
-      this.c.notifier.send('errors', `Follow-up on ${branch} didn't start`, `${p.name} · ${job.error}`);
+      this.c.notifier.send('errors', `Follow-up on ${branch} didn't start`, `${p.name} · ${job.error}`, { project: p.name, path: `/projects/${p.id}` });
     }
   }
 
@@ -501,8 +501,8 @@ export class Shipper {
     job.state = finished && job.testsPassed !== false ? 'done' : 'error';
     job.step = 'finished';
     this.emit(job);
-    if (job.state === 'done') this.c.notifier.send('testing', `Refined: ${task.title}`, `${p.name} · ${job.summary ?? ''}`);
-    else this.c.notifier.send('errors', `Follow-up on ${task.title} didn't finish`, `${p.name} · ${job.error ?? ''}`);
+    if (job.state === 'done') this.c.notifier.send('testing', `Refined: ${task.title}`, `${p.name} · ${job.summary ?? ''}`, { project: p.name, path: `/projects/${p.id}` });
+    else this.c.notifier.send('errors', `Follow-up on ${task.title} didn't finish`, `${p.name} · ${job.error ?? ''}`, { project: p.name, path: `/projects/${p.id}` });
   }
 
   /** Take one commit out of a card branch. Commits already on a remote are never rewritten. */
@@ -688,9 +688,9 @@ export class Shipper {
     if (original !== base && (await g.branchExists(dir, original))) await g.checkout(dir, original).catch(() => {});
     this.emit(job);
     const what = `${job.merged.length} card${job.merged.length === 1 ? '' : 's'} merged${job.pushed ? ' and pushed' : ''}`;
-    if (job.conflicts.length) this.c.notifier.send('errors', `${p.name}: merge conflicts need attention`, `${what}. ${job.conflicts.map((c) => c.title).join(', ')} could not be merged. Open Review & push and choose Resolve conflicts.${job.error ? ` ${job.error}` : ''}`);
-    else if (job.state === 'done') this.c.notifier.send('info', `${p.name}: ${what}`, '');
-    else this.c.notifier.send('errors', `${p.name}: ${job.push ? 'merge and push' : 'merge'} failed`, job.error ?? '');
+    if (job.conflicts.length) this.c.notifier.send('errors', `${p.name}: merge conflicts need attention`, `${what}. ${job.conflicts.map((c) => c.title).join(', ')} could not be merged. Open Review & push and choose Resolve conflicts.${job.error ? ` ${job.error}` : ''}`, { project: p.name, path: `/projects/${p.id}` });
+    else if (job.state === 'done') this.c.notifier.send('info', `${p.name}: ${what}`, '', { project: p.name, path: `/projects/${p.id}` });
+    else this.c.notifier.send('errors', `${p.name}: ${job.push ? 'merge and push' : 'merge'} failed`, job.error ?? '', { project: p.name, path: `/projects/${p.id}` });
   }
 
   /**

@@ -458,6 +458,17 @@ One notification on your phone that stays up to date. Collapsed, it shows the av
 
 The status is sent with Web Push through your browser's push service (Google's on Android) and is encrypted end to end, so the push service can't read it. Updates are sent as soon as something on the notification changes, and every minute for the countdowns. The buttons reach Clauto directly, so they need your phone on the tailnet.
 
+#### ntfy and other URLs
+
+Clauto can also send each event to a URL: an [ntfy](https://ntfy.sh) topic, or any webhook that takes JSON. With ntfy you get a separate notification per event on your phone, with the project as a tag, a priority that matches the event (a blocked card or an error buzzes harder than a card ready to test), Clauto's icon, and a tap or an *Open* button that opens the project in Clauto. The live status above keeps working alongside it.
+
+1. In **Settings → Notifications → ntfy or another URL**, enter the topic address, such as `http://localhost:8090/clauto` for ntfy running on this computer or `https://ntfy.sh/<a-long-random-name>`, and an access token if your server needs one. Clauto sends a test right away.
+2. In the ntfy app on your phone, subscribe to the same topic. With ntfy on this computer, use this computer's tailnet address as the server (`http://100.x.y.z:8090`, shown under the address), so your phone reaches it over Tailscale.
+
+Taps open Clauto at its secure tailnet address when *Phone app* is set up, otherwise at this computer's tailnet address; *More → Taps open Clauto at* sets your own. The **Webhook (JSON)** format posts `{source, kind, priority, title, body, text, project, url, at}` to the address, with the token as `Authorization: Bearer`. The address and token stay on this computer (the app only shows enough of the address to recognise it) and can be changed only from this computer or your tailnet. A send that fails is retried twice and then shown under the address; it never holds up autopilot.
+
+The events themselves are chosen once under **What they're about** and go to every place that's on: this computer, the phone's live status and the URL. *Smaller news* (merges and pushes finished, new Icebox ideas, a provider back) is off by default. A terminal opened from another device is always sent.
+
 #### Terminal on your phone
 
 A project's **Terminal** button opens a shell in its folder. On this computer it opens a terminal window on the desktop. On your phone it opens the shell inside Clauto instead: it runs on this computer and shows on the phone, full screen, above the keyboard. A row of keys gives you what a phone keyboard lacks: Esc, Tab, Ctrl and Alt (tap one, then the key it goes with), the arrows, Home, End, Page Up, Page Down and paste.

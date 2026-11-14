@@ -1313,10 +1313,22 @@ export class TaskRunner {
     this.learn(() => this.c.calibrator.settle(fresh.id));
     this.c.db.setMeta('runErrorStreak', 0);
     if (moved) {
-      this.c.notifier.send('errors', `Finished but couldn't move the card: ${task.title}`, `${p.name} · ${moved}. ${mine > 0 ? `The work is on ${task.branch}.` : 'There were no file changes.'}`);
+      this.c.notifier.send('errors', `Finished but couldn't move the card: ${task.title}`, `${p.name} · ${moved}. ${mine > 0 ? `The work is on ${task.branch}.` : 'There were no file changes.'}`, {
+        project: p.name,
+        path: `/projects/${p.id}`,
+        lines: [moved, mine > 0 ? `The work is on ${task.branch}.` : 'There were no file changes.'],
+      });
       return 'finished';
     }
-    this.c.notifier.send(to === 'Done' ? 'done' : 'testing', `Ready in ${to}: ${task.title}`, `${p.name} · ${fresh.summary ?? ''} · ${this.usageLabel(fresh)}`);
+    this.c.notifier.send(to === 'Done' ? 'done' : 'testing', `Ready in ${to}: ${task.title}`, `${p.name} · ${fresh.summary ?? ''} · ${this.usageLabel(fresh)}`, {
+      project: p.name,
+      path: `/projects/${p.id}`,
+      lines: [
+        fresh.summary,
+        mine > 0 ? `${mine === 1 ? '1 commit' : `${mine} commits`} on ${task.branch}${p.testCommand && testsPassed ? ' · tests pass' : ''}` : 'No file changes',
+        `Used ${this.usageLabel(fresh)}`,
+      ],
+    });
     return 'finished';
   }
 
@@ -1376,7 +1388,11 @@ export class TaskRunner {
     }
     this.step(fresh, 'blocked', 'blocked', { blocked_reason: reason, pending_prompt: null });
     this.learn(() => this.c.calibrator.settle(fresh.id));
-    this.c.notifier.send('blocked', `Blocked: ${task.title}`, `${p.name} · ${reason}`);
+    this.c.notifier.send('blocked', `Blocked: ${task.title}`, `${p.name} · ${reason}`, {
+      project: p.name,
+      path: `/projects/${p.id}`,
+      lines: [reason, 'Answer it on the card in Clauto and it goes back to This week.'],
+    });
     return 'blocked';
   }
 }
