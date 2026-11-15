@@ -141,7 +141,8 @@ export class IdeaKeeper {
       signal,
     });
     const r = exec.result;
-    if (r.killed) return signal.reason === 'pause' ? 'paused' : 'finished';
+    // Skipped or stopped, the card goes ahead without new ideas; only a pause comes back to them.
+    if (r.killed) return (this.tasks.interrupt ?? signal.reason) === 'pause' ? 'paused' : 'finished';
     if (r.rateLimited) return 'rate-limited';
     if (r.unavailable) {
       this.unavailableError = r.error;

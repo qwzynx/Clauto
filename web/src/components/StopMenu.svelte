@@ -2,43 +2,66 @@
   import Icon from './Icon.svelte';
   import Popover from '../ui/Popover.svelte';
   import Menu, { type MenuItem } from '../ui/Menu.svelte';
-  import { autopilot, cardPending, pending, skipCard } from '../lib/actions.ts';
+  import { acceptCard, autopilot, cardPending, pending, skipCard, skipCheck } from '../lib/actions.ts';
+  import { app } from '../lib/store.svelte.ts';
   import { tooltip } from '../lib/tooltip.ts';
 
-  // The ways to interrupt a running card, each said in one line. While a card runs the button opens this menu (Stop now
-  // asks the caller to confirm, since the card goes to Blocked); with nothing running it is a plain Stop now.
-  let {
-    working,
-    disabled = false,
-    small = false,
-    tip = '',
-    onstopnow,
-  }: { working: boolean; disabled?: boolean; small?: boolean; tip?: string; onstopnow: () => void } = $props();
+  // Everything that can be done to the card in hand, each said in one line. What is offered follows where the card
+  // is: while the Icebox ideas run it is them that are skipped, a check can be left out only while it runs, and a
+  // card that is being committed can no longer be skipped or taken early. Stop now asks the caller to confirm, since
+  // the card goes to Blocked. A paused card has no run to pause, so its menu is what to do with the card itself.
+  let { disabled = false, small = false, tip = '', onstopnow }: { disabled?: boolean; small?: boolean; tip?: string; onstopnow: () => void } = $props();
 
   let open = $state(false);
   let trigger = $state<HTMLButtonElement>();
 
-  const busy = $derived(!!pending.autopilot || cardPending.skip);
-  const items = $derived<MenuItem[]>([
-    { id: 'pause', label: 'Pause now', description: 'The card stops and carries on when you resume.', icon: 'pause', disabled: busy },
-    { id: 'skip', label: 'Skip this card', description: 'Its work so far is kept. The card goes to the Backlog and autopilot takes the next one.', icon: 'arrow', disabled: busy },
-    { id: 'after', label: 'Pause after this card', description: 'Let the current card finish, then pause.', icon: 'pause', disabled: busy },
-    { id: 'now', label: 'Stop now…', description: 'Kill the running card. It goes to Blocked.', icon: 'stop', danger: true, separator: true },
-  ]);
+  const a = $derived(app.state?.autopilot);
+  const cur = $derived(a?.current ?? null);
+  /** A run is in progress (a card, or the Icebox ideas before one). */
+  const live = $derived(!!a && (a.mode === 'working' || a.mode === 'pausing') && !!cur);
+  const phase = $derived(cur?.phase);
+  const busy = $derived(!!pending.autopilot || cardPending.skip || cardPending.act);
+  const items = $derived.by<MenuItem[]>(() => {
+    const list: MenuItem[] = [];
+    const committing = phase === 'committing';
+    if (live) list.push({ id: 'pause', label: 'Pause now', description: phase === 'ideas' ? 'The ideas run stops. Autopilot carries on when you resume.' : 'The card stops and carries on when you resume.', icon: 'pause', disabled: busy });
+    if (live && phase === 'ideas') list.push({ id: 'skip', label: 'Skip the ideas', description: 'The card starts now, without new Icebox ideas.', icon: 'arrow', disabled: busy });
+    else if (cur?.taskId) {
+      list.push({
+        id: 'skip', label: 'Skip this card', icon: 'arrow', disabled: busy || committing,
+        description: committing ? 'It is being committed and will be in Testing in a moment.' : 'Its work so far is kept. The card goes to the Backlog and autopilot takes the next one.',
+      });
+      if (phase !== 'starting' && !committing) {
+        list.push({ id: 'accept', label: 'Take it as it is', description: 'Commit what it has done so far and move the card to Testing, without the checks and tests still to come.', icon: 'check', disabled: busy });
+      }
+      if (live && (phase === 'checking' || phase === 'reviewing')) {
+        list.push({ id: 'uncheck', label: phase === 'reviewing' ? 'Skip the review' : 'Skip the self-check', description: 'Leave the check out and go straight to the tests.', icon: 'arrow', disabled: busy });
+      }
+    }
+    if (live && a?.enabled) list.push({ id: 'after', label: 'Pause after this card', description: 'Let the current card finish, then pause.', icon: 'pause', disabled: busy });
+    list.push({ id: 'now', label: 'Stop now…', description: live ? 'Kill the running card. It goes to Blocked.' : 'Give up on the card. It goes to Blocked.', icon: 'stop', danger: true, separator: true });
+    return list;
+  });
 
   function select(item: MenuItem) {
     open = false;
     if (item.id === 'now') return onstopnow();
-    const done = item.id === 'pause' ? autopilot('pause') : item.id === 'skip' ? skipCard() : autopilot('pause-after');
+    const done =
+      item.id === 'pause' ? autopilot('pause')
+      : item.id === 'skip' ? skipCard()
+      : item.id === 'accept' ? acceptCard()
+      : item.id === 'uncheck' ? skipCheck()
+      : autopilot('pause-after');
     void done.then(() => trigger?.focus({ preventScroll: true }));
   }
-  // The task ended while the menu was open: nothing left to choose between.
+  // The card ended while the menu was open: nothing left to choose between.
   $effect(() => {
-    if (!working) open = false;
+    if (!cur) open = false;
   });
+  const title = $derived(live ? 'Interrupt this card' : 'The paused card');
 </script>
 
-{#if working}
+{#if cur}
   <button
     bind:this={trigger}
     type="button"
@@ -54,8 +77,8 @@
   >
     <Icon name="stop" size={small ? 13 : 14} /> Stop <Icon name="chevron-down" size={small ? 12 : 13} />
   </button>
-  <Popover bind:open anchor={trigger} placement="bottom-end" width={280} sheetOnPhone title="Interrupt this card" label="Interrupt this card">
-    <Menu {items} onselect={select} label="Interrupt this card" />
+  <Popover bind:open anchor={trigger} placement="bottom-end" width={300} sheetOnPhone {title} label={title}>
+    <Menu {items} onselect={select} label={title} />
   </Popover>
 {:else}
   <button type="button" class="btn btn-danger" class:btn-sm={small} {disabled} use:tooltip={tip} onclick={onstopnow}>

@@ -35,7 +35,7 @@
     const head = ap.headline === 'Autopilot off' ? 'Off' : ap.headline;
     return [next ? `Next in ${next.project}` : null, head, ap.time].filter(Boolean).join(' · ');
   });
-  const stage = $derived(cur ? stageOf(cur.step) : -1);
+  const stage = $derived(cur ? stageOf(cur.step, cur.phase) : -1);
   const enabled = $derived(!!s?.autopilot.enabled);
   const anyEnabled = $derived(!!s?.projects.some((p) => p.enabled));
   const effort = $derived(s ? EFFORT_LABEL[s.autopilot.effort] : 'Auto');
@@ -62,7 +62,7 @@
       <div class="btns">
         {#if !media.phone}
           <span class="stop-slot">
-            {#if ap.stoppable}<StopMenu small working={ap.mode === 'working'} tip={ap.mode === 'working' ? '' : 'Give up on the paused card'} onstopnow={() => openStatus(true)} />{/if}
+            {#if ap.stoppable}<StopMenu small tip={ap.working ? '' : 'Skip, take or stop the paused card'} onstopnow={() => openStatus(true)} />{/if}
           </span>
         {/if}
         <button

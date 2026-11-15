@@ -751,14 +751,20 @@ At this pace the budget runs out at 16:40
 | :-- | :-- |
 | ⏸️ **Pause after this card** | Lets the running card finish, then stops. |
 | ⏸️ **Pause now** | Stops right away without failing the card. The task continues where it left off when you start autopilot again. |
-| ⏭️ **Skip this card** | Sets the running card aside: what the AI did so far is kept on the card's branch, the card goes to the Backlog, and autopilot takes the next one. |
+| ⏭️ **Skip this card** | Sets the card aside: what the AI did so far is kept on the card's branch, the card goes to the Backlog, and autopilot takes the next one. While the Icebox ideas run before a card, it skips those instead and the card starts. |
+| ✅ **Take it as it is** | Commits what the AI has done so far and moves the card to Testing, without the checks and tests still to come. The card is then in *Review & push* like any other, marked as taken early. |
+| ⏩ **Skip the self-check** (or **the review**) | While the AI goes over its own work, or the other provider reviews it: leaves the check out and goes straight to the tests. |
 | ⏹️ **Stop now** | Kills the running task and moves its card to Blocked. |
-| 💬 **Tell it something** | A note typed under the live output interrupts the current step, and the same chat carries on with it. |
+| 💬 **Tell it something** | A note typed under the live output interrupts the current step, and the same chat carries on with it. While the tests run there is nothing to interrupt, so the note goes with the card's next step; until a run has taken it, the note is shown and can be taken back. |
+| 🎚️ **Change the model** | The button beside the note box runs the rest of the card on another model or effort of its provider: the step in progress stops and the same chat carries on with the new pick. |
 | ⏫ **Run next** | On a card in the Queue or on a board: it moves to the top of This week and autopilot takes its project first. Budgets and active hours still apply. |
 | 🌙 **Active hours** | Optional. Limits when autopilot runs, e.g. only at night (default window 23:00–07:00 when enabled). |
 
+- Every one of these is in the **Stop** menu, which offers what fits where the card is: a card that is being committed can no longer be skipped or taken early, and of two things asked of the same card (Pause now, then Stop now) the stronger one stands.
+- **A paused card** has the same choices without resuming it: skip it, take it as it is, stop it, change its model, or leave it a note that it takes when it continues.
+- **Cards that wait** (set aside for a provider's limit, waiting for your uncommitted changes to be put away, or left unfinished while autopilot is off) are listed under *Waiting to continue* with what each waits for. Each has a menu of its own: leave a note, skip its check, skip it, take it as it is, or stop it, without touching the others.
 - The **Queue** page lists, for the next cards of every project, what each will run on, what it is expected to use and what it is waiting for, so nothing autopilot decides is a surprise.
-- While a task waits (paused, outside active hours, or for a limit or an outage), its unfinished changes are **parked in a temporary commit** on its branch and your checkout goes back to the base branch, so your own work isn't mixed into the card's. Resuming restores them exactly as the AI left them; the temporary commit never reaches the final history. If you left uncommitted changes of your own in the meantime, the task waits for you to commit or stash them.
+- While a task waits (paused, outside active hours, or for a limit or an outage), its unfinished changes are **parked in a temporary commit** on its branch and your checkout goes back to the base branch, so your own work isn't mixed into the card's. Resuming restores them exactly as the AI left them; the temporary commit never reaches the final history. If you left uncommitted changes of your own in the meantime, the task waits for you to commit or stash them; cards in other projects go on meanwhile.
 - A task held by its provider's limits (a usage limit, the window budget, the weekly cap or an outage) **steps aside** instead of holding up the board. Autopilot moves on to cards another provider can run, such as cards on Auto or in projects set to the other provider, and the task continues first as soon as its own provider has room again.
 - If **three cards in a row** are blocked because their runs keep erroring (an expired login, a broken CLI), autopilot pauses with a notification instead of blocking the whole lane.
 
@@ -772,6 +778,7 @@ At this pace the budget runs out at 16:40
 | 🗂️ | **A board file inside the repo**, or in a subfolder of it, is never committed as the AI's work. |
 | 🧱 | **A board missing a lane** autopilot needs (This week, Doing, Blocked, Testing, and Done with *auto-Done*) puts the project on hold with the missing lanes named. |
 | 🔁 | **If the AI committed or switched branches anyway**, Clauto returns to the task branch and keeps its commits as the card's work. A branch with no changes never goes straight to Done. |
+| 🪝 | **A commit your repository's hooks refuse** (a linter, a formatter, a rule for commit messages) goes back to the AI with what the hook printed, like a failing test, and counts as one of the card's repair runs. With none left, the card is blocked with the hook's words and its work kept on the branch. Hooks are never bypassed for a card's commits. |
 
 ### Crash safety
 
@@ -790,20 +797,25 @@ flowchart LR
   P -- "Discard" --> X["Branch deleted · card to Backlog<br/>(or Redo it / Delete card)"]
   P -- "Merge" --> M["Replay ticked branches<br/>onto base, no merge commits"]
   M --> T{"🧪 Tests on<br/>the result"}
-  T -- fail --> RB["↩️ Base reset"]
+  T -- "fail or Cancel" --> RB["↩️ Base and branches<br/>back as they were"]
   T -- pass --> DN["✅ Cards to Done,<br/>branches deleted"]
   DN -- "Try it" --> TR["▶️ Run the<br/>merged result"]
+  DN -- "Undo merge" --> K
   DN -- "Push" --> PU["⬆️ Push base<br/>(never force)"]
 ```
 
 - The dialog lists each finished `clauto/*` branch with its card, lane, test result, commits and changed files. A branch that holds several related cards is listed once, with each of them (see [One chat for related cards](#one-chat-for-related-cards)). It also lists commits on the base branch that aren't pushed yet.
-- Cards in Testing or Done are ticked. Cards with partial work from a blocked round aren't ticked by default, and a branch is ready only while every card on it is still in Testing or Done.
+- Cards in Testing or Done are ticked, except one whose tests failed, which you tick yourself to merge it anyway. A branch is ready only while every card on it is still in Testing or Done. A branch with unfinished work (a card autopilot is still on, a blocked or skipped one, work in progress) or with a card you moved elsewhere can't be merged yet, and says what it waits for: merging would send its cards to Done.
+- Click a file under *files changed* to read what changed in it. The pencil on a commit changes its message (the card's reference is kept), and the bin drops a commit; neither touches a commit that is already pushed.
 - **Not yet** closes it. Everything stays on its branch, so you can keep working and come back later.
 - **Discard** deletes the task branch locally and any pushed copies, and moves the card **To Backlog** by default. Choose **Redo it** to send it back to This week or **Delete card** to remove it from the board. If the card runs again, it gets a new branch from the project's current base branch (main by default), with none of the discarded work.
 - **Merge** replays the ticked branches onto the base branch one by one, without merge commits, so every card's own commits stay in the history. Then it runs the test command on the result. Merged cards move to Done with a note, and their branches are deleted. Nothing is pushed yet.
   - A branch that conflicts with what's already on the base branch is skipped and kept, and its card stays where it is.
-  - If the tests fail, the base branch is reset to where it was.
-- The merged commits then show under *On the base branch, not pushed yet*. **Try it** there runs the merged result (see [Running a branch](#running-a-branch-or-trying-a-card)), and **Push** pushes the base branch (never with force). If the push fails (e.g. the remote moved on), the merge stays local and you can push again.
+  - A merge is all or nothing. If the tests fail, if anything else goes wrong before they pass, or if you press **Cancel** while it runs, the base branch goes back to where it was and every branch to how it was before it was replayed, so each card can still be merged on its own. What the tests printed is shown under the error.
+  - A board kept inside the repo and tracked there, with card moves that aren't committed, doesn't stand in the way of a merge, a revert or a dropped commit, and the board keeps its moves when the base branch is put back.
+- **Undo merge** takes the last merge back whole while nothing was pushed or committed on top of it: the base branch returns to where it was, the branches come back, and the cards return to Testing to be refined or merged again. After a push, **Revert** on a commit undoes it with a new commit instead.
+- The merged commits then show under *On the base branch, not pushed yet* (in a repo without a remote: *Merged into the base branch*, where they can be tried and reverted the same way). **Try it** there runs the merged result (see [Running a branch](#running-a-branch-or-trying-a-card)), and **Push** pushes the base branch (never with force). If the push fails (e.g. the remote moved on), the merge stays local and you can push again.
+- With *Allow pushing* on, a merged card's branch is deleted here at once, and its copy on the remote once the base branch itself is pushed.
 - Merging is refused while autopilot or a prompt is working in the project, or while the repo has uncommitted changes. Autopilot leaves the project alone while a merge runs.
 
 ### Refining a card

@@ -9,7 +9,7 @@ test('review overview covers related cards, missing summaries, orphan branches a
     cards: [{ cardId: 'a', title: 'First card', summary: 'Implemented the first part.', lane: 'Testing' },
       { cardId: 'b', title: 'Second card', summary: null, lane: 'Testing' }],
     summary: null, testsPassed: true, commits: [{ sha: 'abc', subject: 'Feature commit' }],
-    files: [], added: 0, removed: 0, wip: false, ready: true,
+    files: [], added: 0, removed: 0, wip: false, ready: true, hold: null,
   };
   assert.deepEqual(reviewSummary([branch, { ...branch, branch: 'clauto/orphan', title: 'Orphan branch', cards: [], commits: [{ sha: 'def', subject: 'Orphan work' }] }],
     [{ sha: 'abc', subject: 'Feature commit' }, { sha: 'ghi', subject: 'Unpushed work' }]), [

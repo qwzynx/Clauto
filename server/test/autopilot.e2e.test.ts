@@ -3062,3 +3062,474 @@ test('a resumed run that fails is not resumed again: the retry starts from the c
   assert.match(calls[2].prompt, /could not be resumed[\s\S]*already committed on this branch[\s\S]*ended with an error/);
   assert.equal(chainTasks(f)[1].run_errors, 2);
 });
+
+// ---- review: merging is all or nothing, can be cancelled and taken back ------------------------------------------
+
+/** Two finished cards waiting in Testing, autopilot paused. */
+async function twoInReview(opts: Parameters<typeof fixture>[1] = {}, extra: Partial<Project> = {}) {
+  const f = fixture(['[own-file] One', '[own-file] Two'], opts);
+  const p = addProject(f, extra);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 2, 25000, 'both cards in Testing');
+  f.inst.autopilot.pause();
+  await until(() => !f.inst.autopilot.working, 5000, 'autopilot at rest');
+  const view = await apiGet(f, `/projects/${p.id}/changes`);
+  return { f, p, branches: view.branches.map((b: any) => b.branch) as string[] };
+}
+const tipsOf = (f: ReturnType<typeof fixture>, branches: string[]) => branches.map((b) => sh(f.repo, 'rev-parse', b));
+const merging = (f: ReturnType<typeof fixture>, id: number) => until(() => f.inst.shipper.job(id)?.state !== 'running', 20000, 'merge finished');
+
+test('review: a board tracked in the repo, with card moves not committed, never stops a merge', async () => {
+  const { f, p, branches } = await twoInReview({ boardInRepo: true });
+  // The base branch moved on, so both branches have to be replayed onto it.
+  writeFileSync(join(f.repo, 'base.txt'), 'base\n');
+  sh(f.repo, 'add', '--', 'base.txt');
+  sh(f.repo, 'commit', '-qm', 'Base moves', '--', 'base.txt');
+  assert.equal(sh(f.repo, 'status', '--porcelain'), 'M Board.md', 'the card moves are uncommitted changes to a tracked file');
+  assert.equal((await apiPost(f, `/projects/${p.id}/ship`, { branches, push: false })).status, 200);
+  await merging(f, p.id);
+  const job = f.inst.shipper.job(p.id)!;
+  assert.deepEqual([job.state, job.error, job.merged.length], ['done', null, 2]);
+  assert.deepEqual(lanes(f.boardFile).Done.sort(), ['[own-file] One', '[own-file] Two']);
+  assert.equal(sh(f.repo, 'log', '--format=%s', '-3', 'main').split('\n').length, 3);
+  assert.equal(sh(f.repo, 'stash', 'list'), '', 'nothing of the board is left in a stash');
+});
+
+test('review: tests failing on the merged result put the base branch, the branches and the board back', async () => {
+  const { f, p, branches } = await twoInReview({ boardInRepo: true });
+  writeFileSync(join(f.repo, 'base.txt'), 'base\n');
+  sh(f.repo, 'add', '--', 'base.txt');
+  sh(f.repo, 'commit', '-qm', 'Base moves', '--', 'base.txt');
+  const before = sh(f.repo, 'rev-parse', 'main');
+  const tips = tipsOf(f, branches);
+  const board = readFileSync(f.boardFile, 'utf8');
+  f.db.updateProject(p.id, { ...f.db.getProject(p.id)!, testCommand: 'node -e "console.log(\'suite: 3 failed\');process.exit(1)"' });
+  assert.equal((await apiPost(f, `/projects/${p.id}/ship`, { branches, push: false })).status, 200);
+  await merging(f, p.id);
+  const job = f.inst.shipper.job(p.id)!;
+  assert.equal(job.state, 'error');
+  assert.match(job.error!, /Tests failed after merging, so main is back where it was/);
+  assert.match(job.output ?? '', /suite: 3 failed/);
+  assert.deepEqual(job.merged, []);
+  assert.equal(sh(f.repo, 'rev-parse', 'main'), before);
+  // Each card is on its own branch again, as it was: merging one of them alone merges only that one.
+  assert.deepEqual(tipsOf(f, branches), tips);
+  assert.equal(readFileSync(f.boardFile, 'utf8'), board, 'the card moves the board held are not reset away');
+  assert.deepEqual(lanes(f.boardFile).Testing.sort(), ['[own-file] One', '[own-file] Two']);
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+});
+
+test('review: a merge that fails half way takes back what it had already merged', async () => {
+  const { f, p, branches } = await twoInReview();
+  const before = sh(f.repo, 'rev-parse', 'main');
+  const tips = tipsOf(f, branches);
+  // The first branch fast-forwards; the second has to be replayed, which a hook refuses.
+  const hooks = join(f.base, 'hooks');
+  mkdirSync(hooks);
+  writeFileSync(join(hooks, 'pre-rebase'), '#!/bin/sh\necho "rebase blocked by test hook" >&2\nexit 1\n', { mode: 0o755 });
+  sh(f.repo, 'config', 'core.hooksPath', hooks);
+  assert.equal((await apiPost(f, `/projects/${p.id}/ship`, { branches, push: false })).status, 200);
+  await merging(f, p.id);
+  const job = f.inst.shipper.job(p.id)!;
+  assert.equal(job.state, 'error');
+  assert.match(job.error!, /rebase blocked by test hook[\s\S]*Nothing was merged: main is back where it was/);
+  assert.deepEqual(job.merged, []);
+  assert.equal(sh(f.repo, 'rev-parse', 'main'), before);
+  assert.deepEqual(tipsOf(f, branches), tips);
+  assert.deepEqual(lanes(f.boardFile).Testing.sort(), ['[own-file] One', '[own-file] Two']);
+  assert.deepEqual(chainTasks(f).map((t) => t.state), ['testing', 'testing']);
+  assert.equal((await apiGet(f, `/projects/${p.id}/changes`)).branches.length, 2, 'both cards are still in review');
+});
+
+test('review: a running merge can be cancelled, and nothing of it is kept', async () => {
+  const { f, p, branches } = await twoInReview();
+  const before = sh(f.repo, 'rev-parse', 'main');
+  f.db.updateProject(p.id, { ...f.db.getProject(p.id)!, testCommand: 'node -e "setTimeout(()=>{},30000)"' });
+  assert.equal((await apiPost(f, `/projects/${p.id}/ship/cancel`, {})).status, 409, 'nothing to cancel yet');
+  assert.equal((await apiPost(f, `/projects/${p.id}/ship`, { branches, push: false })).status, 200);
+  await until(() => f.inst.shipper.job(p.id)?.step === 'running tests on the merged result', 15000, 'tests running');
+  assert.equal((await apiPost(f, `/projects/${p.id}/ship/cancel`, {})).status, 200);
+  await merging(f, p.id);
+  const job = f.inst.shipper.job(p.id)!;
+  assert.equal(job.state, 'error');
+  assert.match(job.error!, /^Cancelled\. main is back where it was/);
+  assert.equal(sh(f.repo, 'rev-parse', 'main'), before);
+  assert.deepEqual(lanes(f.boardFile).Testing.sort(), ['[own-file] One', '[own-file] Two']);
+  assert.equal((await apiGet(f, `/projects/${p.id}/changes`)).branches.length, 2);
+  assert.equal(sh(f.repo, 'status', '--porcelain'), '');
+});
+
+test('review: the last merge can be undone until it is pushed', async () => {
+  const { f, p, branches } = await twoInReview({ remote: true });
+  const before = sh(f.repo, 'rev-parse', 'main');
+  assert.equal((await apiGet(f, `/projects/${p.id}/changes`)).undo, null);
+  assert.equal((await apiPost(f, `/projects/${p.id}/undo-merge`, {})).status, 409);
+  await apiPost(f, `/projects/${p.id}/ship`, { branches, push: false });
+  await merging(f, p.id);
+  const merged = await apiGet(f, `/projects/${p.id}/changes`);
+  assert.deepEqual(merged.undo.cards.sort(), ['[own-file] One', '[own-file] Two']);
+  assert.equal(merged.undo.commits, 2);
+
+  const res = await apiPost(f, `/projects/${p.id}/undo-merge`, {});
+  assert.equal(res.status, 200);
+  const view = (await res.json()) as any;
+  assert.equal(sh(f.repo, 'rev-parse', 'main'), before);
+  assert.deepEqual(view.branches.map((b: any) => [b.branch, b.ready]), branches.map((b) => [b, true]));
+  assert.deepEqual([view.undo, view.unpushed, view.job], [null, [], null]);
+  assert.deepEqual(lanes(f.boardFile).Testing.sort(), ['[own-file] One', '[own-file] Two']);
+  assert.deepEqual(lanes(f.boardFile).Done, []);
+  assert.match(readFileSync(f.boardFile, 'utf8'), /merge undone · back in review on clauto\//);
+  assert.deepEqual(chainTasks(f).map((t) => t.state), ['testing', 'testing']);
+  assert.equal(f.db.sql.prepare('SELECT COUNT(*) AS n FROM review_work').get()!.n, 0);
+
+  // Each card is on its own again: the second branch no longer carries the first card's commit.
+  for (const b of branches) assert.equal(sh(f.repo, 'rev-list', '--count', `main..${b}`), '1', b);
+  assert.equal((await apiPost(f, `/projects/${p.id}/discard`, { branch: branches[0] })).status, 200);
+  await apiPost(f, `/projects/${p.id}/ship`, { branches: [branches[1]], push: false });
+  await merging(f, p.id);
+  assert.equal(f.inst.shipper.job(p.id)?.state, 'done');
+  assert.equal(sh(f.repo, 'rev-list', '--count', `${before}..main`), '1', 'only the second card is on main');
+  assert.doesNotMatch(sh(f.repo, 'log', '--format=%s', `${before}..main`), /One/);
+  branches.splice(0, 2);
+  assert.equal((await apiGet(f, `/projects/${p.id}/changes`)).branches.length, 0);
+
+  // Pushed, a merge stands: what is on the remote is only ever reverted.
+  assert.notEqual((await apiGet(f, `/projects/${p.id}/changes`)).undo, null);
+  await apiPost(f, `/projects/${p.id}/ship`, { branches: [] });
+  await merging(f, p.id);
+  assert.equal(f.inst.shipper.job(p.id)?.pushed, true);
+  assert.equal((await apiGet(f, `/projects/${p.id}/changes`)).undo, null);
+  assert.equal((await apiPost(f, `/projects/${p.id}/undo-merge`, {})).status, 409);
+});
+
+test('review: unfinished work is never merged, and the review says what it waits for', async () => {
+  const f = fixture(['[needs-input] Stuck card']);
+  const p = addProject(f);
+  start(f);
+  await until(() => lanes(f.boardFile).Blocked.length === 1, 25000, 'card blocked');
+  f.inst.autopilot.pause();
+  const view = await apiGet(f, `/projects/${p.id}/changes`);
+  assert.equal(view.branches.length, 1);
+  assert.deepEqual([view.branches[0].ready, view.branches[0].wip], [false, true]);
+  assert.match(view.branches[0].hold, /"\[needs-input\] Stuck card" is blocked/);
+  const refused = await apiPost(f, `/projects/${p.id}/ship`, { branches: [view.branches[0].branch], push: false });
+  assert.equal(refused.status, 409);
+  assert.match(((await refused.json()) as any).error, /can't be merged yet: .*is blocked/);
+  assert.deepEqual(lanes(f.boardFile).Blocked, ['[needs-input] Stuck card']);
+});
+
+test('review: a commit can be reworded and a file\'s changes read', async () => {
+  const f = fixture(['[split] Split work']);
+  const p = addProject(f);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 20000, 'card in Testing');
+  f.inst.autopilot.pause();
+  const view = await apiGet(f, `/projects/${p.id}/changes`);
+  const b = view.branches[0];
+  assert.equal(b.hold, null);
+  const first = b.commits[0];
+  assert.deepEqual(await apiGet(f, `/projects/${p.id}/commit-message?sha=${first.sha}`), { message: 'Add a' });
+  const res = await apiPost(f, `/projects/${p.id}/reword-commit`, { branch: b.branch, sha: first.sha, message: 'Add the a file\n\nFor the first half of the card.' });
+  assert.equal(res.status, 200);
+  const after = (await res.json()) as any;
+  assert.deepEqual(after.branches[0].commits.map((c: any) => c.subject), ['Add the a file', b.commits[1].subject]);
+  assert.match(sh(f.repo, 'log', '-1', '--format=%B', `${b.branch}~1`), /^Add the a file\n\nFor the first half of the card\.\n\nCard: [0-9a-f]{6}$/);
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(after.branches[0].ready, true);
+  assert.equal((await apiPost(f, `/projects/${p.id}/reword-commit`, { branch: b.branch, sha: first.sha, message: 'gone' })).status, 409, 'the old sha is no longer on the branch');
+  assert.equal((await apiPost(f, `/projects/${p.id}/reword-commit`, { branch: 'main', sha: first.sha, message: 'x' })).status, 400);
+  const diff = await apiGet(f, `/projects/${p.id}/diff?branch=${encodeURIComponent(b.branch)}&file=a.txt`);
+  assert.match(diff.diff, /^\+a$/m);
+  assert.equal((await f.inst.app.request(`/api/projects/${p.id}/diff?branch=main&file=a.txt`, {}, local)).status, 400);
+});
+
+test('review: a card branch Clauto pushed is deleted here when merged, and on the remote once the base branch is pushed', async () => {
+  const f = fixture(['[own-file] Pushed card'], { remote: true });
+  const p = addProject(f, { allowPush: true });
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 20000, 'card in Testing');
+  f.inst.autopilot.pause();
+  const branch = chainTasks(f)[0].branch;
+  assert.match(sh(f.remote, 'branch', '--list', 'clauto/*'), new RegExp(branch.replace('clauto/', '')));
+  // The base branch moves, so the merge replays the branch: it no longer matches the copy that was pushed.
+  writeFileSync(join(f.repo, 'base.txt'), 'base\n');
+  sh(f.repo, 'add', '-A');
+  sh(f.repo, 'commit', '-qm', 'Base moves');
+  await apiPost(f, `/projects/${p.id}/ship`, { branches: [branch], push: false });
+  await merging(f, p.id);
+  assert.equal(f.inst.shipper.job(p.id)?.state, 'done');
+  assert.equal(sh(f.repo, 'branch', '--list', 'clauto/*'), '', 'the merged branch is gone here');
+  assert.notEqual(sh(f.remote, 'branch', '--list', 'clauto/*'), '', 'its copy stays on the remote until the merge is pushed');
+  await apiPost(f, `/projects/${p.id}/ship`, { branches: [] });
+  await merging(f, p.id);
+  assert.equal(f.inst.shipper.job(p.id)?.pushed, true);
+  assert.equal(sh(f.remote, 'branch', '--list', 'clauto/*'), '');
+  assert.equal(sh(f.repo, 'branch', '-r', '--list', 'origin/clauto/*'), '');
+});
+
+test('review: without a remote, what was merged is listed and can be reverted', async () => {
+  const { f, p, branches } = await twoInReview();
+  await apiPost(f, `/projects/${p.id}/ship`, { branches: [branches[0]], push: false });
+  await merging(f, p.id);
+  const view = await apiGet(f, `/projects/${p.id}/changes`);
+  assert.equal(view.remote, null);
+  assert.equal(view.unpushed.length, 1);
+  const res = await apiPost(f, `/projects/${p.id}/revert-commit`, { sha: view.unpushed[0].sha });
+  assert.equal(res.status, 200);
+  assert.match(sh(f.repo, 'log', '-1', '--format=%s', 'main'), /^Revert /);
+});
+
+// ---- the card can be stepped into at every phase -------------------------------------------------------------------
+
+test('a commit the repository\'s hooks refuse gets a repair run, like failing tests', async () => {
+  const f = fixture(['[fail-tests] Hooked card']);
+  addProject(f, { testCommand: '' });
+  const hooks = join(f.base, 'hooks');
+  mkdirSync(hooks);
+  writeFileSync(join(hooks, 'pre-commit'), '#!/bin/sh\nif [ -f FAIL ]; then echo "lint: FAIL must not be committed" >&2; exit 1; fi\n', { mode: 0o755 });
+  sh(f.repo, 'config', 'core.hooksPath', hooks);
+  start(f);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 25000, 'card in Testing');
+  stop(f);
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].resume, calls[0].session);
+  assert.match(calls[1].prompt, /the repository refused the commit[\s\S]*lint: FAIL must not be committed[\s\S]*never bypass, skip or disable the hook/);
+  const [t] = chainTasks(f);
+  assert.deepEqual([t.state, t.test_fails], ['testing', 1]);
+  assert.equal(sh(f.repo, 'rev-list', '--count', `main..${t.branch}`), '1');
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(sh(f.repo, 'status', '--porcelain'), '');
+});
+
+test('a commit refused with no repair run left blocks the card with what the hook said', async () => {
+  const f = fixture(['[fail-twice] Hooked card']);
+  addProject(f, { testCommand: '', testAttempts: 1 });
+  const hooks = join(f.base, 'hooks');
+  mkdirSync(hooks);
+  writeFileSync(join(hooks, 'pre-commit'), '#!/bin/sh\necho "lint: FAIL must not be committed" >&2\nexit 1\n', { mode: 0o755 });
+  sh(f.repo, 'config', 'core.hooksPath', hooks);
+  start(f);
+  await until(() => lanes(f.boardFile).Blocked.length === 1, 25000, 'card blocked');
+  stop(f);
+  assert.match(readFileSync(f.boardFile, 'utf8'), /The repository refused the commit \(a commit hook said no\): lint: FAIL must not be committed/);
+  assert.equal(sh(f.repo, 'status', '--porcelain'), '', 'the work is kept on the branch, not left in the checkout');
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+});
+
+test('Stop now after Pause now blocks the card instead of leaving it paused', async () => {
+  const f = fixture(['[slow] Stop me after all']);
+  start(f);
+  await running(f);
+  f.inst.autopilot.pause();
+  await f.inst.autopilot.stopNow();
+  await until(() => !f.inst.autopilot.working, 8000, 'run ended');
+  assert.deepEqual(lanes(f.boardFile).Blocked, ['[slow] Stop me after all']);
+  assert.equal(f.inst.autopilot.tasks.pending(), undefined);
+  assert.equal(f.inst.autopilot.status.mode, 'off');
+});
+
+test('skipping after Pause now sets the card aside; a card being committed is not skipped', async () => {
+  const f = fixture(['[slow] Skip me after all']);
+  start(f);
+  await running(f);
+  const id = f.inst.autopilot.status.current!.taskId;
+  f.db.sql.prepare("UPDATE tasks SET state = 'committing' WHERE id = ?").run(id);
+  assert.deepEqual(await f.inst.autopilot.skip(), { error: 'The card is being committed: it will be in Testing in a moment.' });
+  assert.equal(await f.inst.autopilot.accept(), 'The card is being committed: it will be in Testing in a moment.');
+  assert.equal(f.inst.autopilot.skipCurrent(), false);
+  f.db.sql.prepare("UPDATE tasks SET state = 'running' WHERE id = ?").run(id);
+  f.inst.autopilot.pause();
+  assert.deepEqual(await f.inst.autopilot.skip(), { skipped: 'card' });
+  await until(() => !f.inst.autopilot.working, 8000, 'run ended');
+  assert.deepEqual(lanes(f.boardFile).Backlog, ['[slow] Skip me after all']);
+  assert.equal(f.inst.autopilot.tasks.pending(), undefined);
+});
+
+test('a paused card can be taken as it is: its work is committed and it goes to Testing', async () => {
+  const f = fixture(['[edit-first] [slow] Half done', 'Next card']);
+  start(f);
+  await until(() => working(f) && existsSync(join(f.repo, 'early.txt')), 8000, 'AI edited the tree');
+  f.inst.autopilot.pause();
+  await until(() => !f.inst.autopilot.working, 8000, 'run stopped');
+  const res = await apiPost(f, '/autopilot/accept', {});
+  assert.equal(res.status, 200);
+  const [t] = chainTasks(f);
+  assert.equal(t.state, 'testing');
+  assert.deepEqual(lanes(f.boardFile).Testing, ['[edit-first] [slow] Half done']);
+  assert.match(readFileSync(f.boardFile, 'utf8'), /taken as it is at your request, before its checks and tests were done/);
+  assert.equal(sh(f.repo, 'show', `${t.branch}:early.txt`), 'edited before the pause');
+  assert.doesNotMatch(sh(f.repo, 'log', '--format=%s', `main..${t.branch}`), /clauto\(wip\)/);
+  assert.equal(sh(f.repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main');
+  assert.equal(sh(f.repo, 'status', '--porcelain'), '');
+  // It is in review like any finished card, and autopilot is still paused with nothing left to resume.
+  const view = await apiGet(f, `/projects/${t.project_id}/changes`);
+  assert.deepEqual([view.branches[0].ready, view.branches[0].testsPassed], [true, null]);
+  assert.equal(f.inst.autopilot.status.mode, 'paused');
+  assert.equal(f.inst.autopilot.status.current, null);
+  assert.equal((await apiPost(f, '/autopilot/accept', {})).status, 409);
+});
+
+test('the running card can be taken as it is, and autopilot goes on to the next one', async () => {
+  const f = fixture(['[edit-first] [slow] [own-file] Enough already', '[own-file] Next card']);
+  addProject(f);
+  start(f);
+  await running(f);
+  await until(() => existsSync(join(f.repo, 'early.txt')), 10000, 'early work');
+  assert.equal(await f.inst.autopilot.accept(), null);
+  await until(settled(f, 2), 25000, 'both cards in Testing');
+  f.inst.autopilot.pause();
+  const [a, b] = chainTasks(f);
+  assert.deepEqual([a.state, b.state], ['testing', 'testing']);
+  assert.equal(a.tests_passed, null);
+  assert.equal(sh(f.repo, 'show', `${a.branch}:early.txt`), 'edited before the pause');
+  assert.equal(fakeCalls(f.log).length, 2, 'the card taken early is not run again');
+});
+
+test('a paused card can be skipped, and one of several waiting cards stopped on its own', async () => {
+  const f = fixture(['[edit-first] [slow] Set aside', 'Other card']);
+  start(f);
+  await until(() => working(f) && existsSync(join(f.repo, 'early.txt')), 8000, 'AI edited the tree');
+  f.inst.autopilot.pause();
+  await until(() => !f.inst.autopilot.working, 8000, 'run stopped');
+  const id = f.inst.autopilot.status.current!.taskId;
+  assert.equal((await apiPost(f, '/autopilot/stop-task', {})).status, 400);
+  const res = await apiPost(f, '/autopilot/skip', {});
+  assert.equal(res.status, 200);
+  assert.equal(((await res.json()) as any).skipped, 'card');
+  const [t] = chainTasks(f);
+  assert.equal(t.state, 'abandoned');
+  assert.deepEqual(lanes(f.boardFile).Backlog, ['[edit-first] [slow] Set aside']);
+  assert.equal(sh(f.repo, 'show', `${t.branch}:early.txt`), 'edited before the pause', 'its work so far is kept on its branch');
+  assert.equal(f.inst.autopilot.status.current, null);
+  assert.equal((await apiPost(f, '/autopilot/stop-task', { taskId: id })).status, 409, 'it no longer waits');
+
+  // A second card, paused the same way, is stopped by its id: it goes to Blocked.
+  f.inst.autopilot.start();
+  await until(() => chainTasks(f).length === 2 && !!chainTasks(f)[1].session_id, 15000, 'second card running');
+  f.inst.autopilot.pause();
+  await until(() => !f.inst.autopilot.working, 8000, 'run stopped');
+  const second = chainTasks(f)[1];
+  assert.equal((await apiPost(f, '/autopilot/stop-task', { taskId: second.id })).status, 200);
+  assert.deepEqual(lanes(f.boardFile).Blocked, ['Other card']);
+  assert.equal(f.inst.autopilot.status.mode, 'paused');
+});
+
+test('a note left for a paused card is shown, can be taken back, and goes with the card when it continues', async () => {
+  const f = fixture(['[slow] [own-file] Paused card']);
+  await pauseMidTask(f);
+  let res = await apiPost(f, '/autopilot/steer', { note: 'Use the new helper' });
+  assert.deepEqual(await res.json(), { ok: true, queued: true });
+  assert.equal(f.inst.autopilot.status.current?.note, 'Use the new helper');
+  assert.equal((await apiPost(f, '/autopilot/steer/cancel', {})).status, 200);
+  assert.equal(f.inst.autopilot.status.current?.note, undefined);
+  assert.equal((await apiPost(f, '/autopilot/steer/cancel', {})).status, 409);
+  res = await apiPost(f, '/autopilot/steer', { note: 'Keep the list sorted' });
+  assert.equal(res.status, 200);
+  f.inst.autopilot.start();
+  await until(settled(f, 1), 25000, 'card finished');
+  f.inst.autopilot.pause();
+  const calls = fakeCalls(f.log);
+  assert.equal(calls[1].resume, calls[0].session);
+  assert.match(calls[1].prompt, /Keep the list sorted/);
+  assert.doesNotMatch(calls[1].prompt, /Use the new helper/);
+  assert.equal(chainTasks(f)[0].steer, null);
+});
+
+test('a note the card never got to before it was stopped goes with its next round', async () => {
+  const f = fixture(['[slow] [own-file] Stopped card']);
+  addProject(f);
+  start(f);
+  await running(f);
+  // It arrives as the card is stopped: no run takes it.
+  f.db.sql.prepare("UPDATE tasks SET steer = 'Mind the edge cases'").run();
+  await f.inst.autopilot.stopNow();
+  await until(() => lanes(f.boardFile).Blocked.length === 1, 8000, 'card blocked');
+  assert.equal(chainTasks(f)[0].steer, 'Mind the edge cases');
+  f.inst.store.move(f.boardFile, chainTasks(f)[0].card_id, 'This week');
+  f.inst.autopilot.start();
+  await until(settled(f, 1), 30000, 'second round finished');
+  f.inst.autopilot.pause();
+  const [first, second] = chainTasks(f);
+  assert.deepEqual([first.steer, second.steer], [null, null]);
+  assert.match(fakeCalls(f.log).at(-1)!.prompt, /the user sent this while you were working[\s\S]*Mind the edge cases/);
+});
+
+test('the check of a card\'s own work can be left out, and the card goes on to its tests', async () => {
+  const f = fixture(['[slow] [own-file] Checked card']);
+  selfChecking(f);
+  start(f);
+  assert.equal(f.inst.autopilot.skipCheck(), 'No card is running or waiting to continue.');
+  await until(() => f.inst.autopilot.status.current?.phase === 'working', 15000, 'the AI working');
+  assert.equal(f.inst.autopilot.skipCheck(), 'The card is not being checked right now.');
+  await until(() => f.inst.autopilot.status.current?.phase === 'checking' && fakeCalls(f.log).length === 2, 20000, 'the check running');
+  assert.equal((await apiPost(f, '/autopilot/skip-check', {})).status, 200);
+  await until(settled(f, 1), 25000, 'card finished');
+  f.inst.autopilot.pause();
+  const [t] = chainTasks(f);
+  assert.deepEqual([t.state, t.reviewed, t.attempts], ['testing', 1, 0]);
+  assert.match(t.summary, /self-check left out by you/);
+  assert.equal(fakeCalls(f.log).length, 2, 'no further check is run');
+  assert.match(readFileSync(f.boardFile, 'utf8'), /self-check left out by you/);
+});
+
+test('the rest of a running card can go on on another model and effort, in the same chat', async () => {
+  const f = fixture(['[slow] [own-file] Switched card']);
+  addProject(f);
+  start(f);
+  await running(f);
+  assert.equal((await apiPost(f, '/autopilot/pick', { model: 'opus', effort: 'nonsense' })).status, 409);
+  assert.equal((await apiPost(f, '/autopilot/pick', { model: 'opus' })).status, 400);
+  const res = await apiPost(f, '/autopilot/pick', { model: 'opus', effort: 'high' });
+  assert.equal(res.status, 200);
+  assert.equal(((await res.json()) as any).current.pick, 'opus/high');
+  await until(settled(f, 1), 25000, 'card finished');
+  f.inst.autopilot.pause();
+  const calls = fakeCalls(f.log);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].resume, calls[0].session);
+  assert.equal(calls[1].args[calls[1].args.indexOf('--model') + 1], 'opus');
+  assert.match(calls[1].prompt, /continue on a different model or effort setting/);
+  const [t] = chainTasks(f);
+  assert.deepEqual([t.model, t.effort, t.attempts, t.state], ['opus', 'high', 0, 'testing']);
+  assert.match(t.why, /→ opus\/high, picked by you/);
+  assert.match(sh(f.repo, 'show', `${t.branch}:${calls[0].session.slice(0, 8)}.txt`), /Switched card/);
+});
+
+test('the status lists the cards that wait besides the one shown, with what each waits for', async () => {
+  const f = fixture(['[slow] [own-file] Waiting card']);
+  await pauseMidTask(f);
+  const s = f.inst.autopilot.status;
+  assert.equal(s.current?.title, '[slow] [own-file] Waiting card');
+  assert.equal(s.current?.phase, 'working');
+  assert.deepEqual(s.waiting, []);
+  // Autopilot switched off instead of paused: no card is "current", and the one left unfinished is listed.
+  f.db.setMeta('autopilotPaused', false);
+  f.inst.close();
+  const inst = createApp({ db: f.db });
+  live.push({ inst });
+  inst.boot();
+  await until(() => inst.autopilot.status.waiting.length === 1, 5000, 'the unfinished card listed');
+  const [w] = inst.autopilot.status.waiting;
+  assert.deepEqual([w.title, w.why, w.checkOwed], ['[slow] [own-file] Waiting card', 'autopilot is off', false]);
+  assert.deepEqual(await inst.autopilot.skip(w.taskId), { skipped: 'card' });
+  assert.deepEqual(inst.autopilot.status.waiting, []);
+  assert.deepEqual(lanes(f.boardFile).Backlog, ['[slow] [own-file] Waiting card']);
+});
+
+test('while the Icebox ideas run before a card, skip leaves them out and the card starts', async () => {
+  const f = fixture(['[slow-ideas] [own-file] Card after the ideas']);
+  addProject(f);
+  start(f);
+  await until(() => f.inst.autopilot.status.current?.phase === 'ideas' && ideaCalls(f.log).length === 1, 15000, 'the ideas run');
+  assert.equal(f.inst.autopilot.skipCurrent(), false, 'there is no card to set aside yet');
+  const res = await apiPost(f, '/autopilot/skip', {});
+  assert.equal(res.status, 200);
+  assert.equal(((await res.json()) as any).skipped, 'ideas');
+  await until(settled(f, 1), 25000, 'card finished');
+  f.inst.autopilot.pause();
+  assert.equal(ideaCalls(f.log).length, 1, 'the ideas are not tried again for this card');
+  assert.deepEqual(lanes(f.boardFile).Icebox, []);
+  assert.deepEqual(lanes(f.boardFile).Backlog, []);
+  assert.equal(chainTasks(f)[0].state, 'testing');
+});

@@ -38,6 +38,14 @@
   let discardingAll = $state<CardFate | null>(null);
   let dropping = $state<{ branch: string; sha: string } | null>(null);
   let reverting = $state<{ sha: string; subject: string } | null>(null);
+  // Taking the last merge back whole asks first.
+  let undoing = $state(false);
+  let cancelling = $state(false);
+  // Rewording a commit on a card branch: which one, and its message as it is being edited.
+  let rewording = $state<{ branch: string; sha: string; message: string; loading: boolean } | null>(null);
+  // A file's changes, read when it is opened: "branch\npath" -> its diff.
+  let diffs = $state<Record<string, { text: string; truncated: boolean; error?: string } | 'loading'>>({});
+  let shown = $state<Set<string>>(new Set());
   let editing = $state(false);
   // Prompting more on a card before merging it: the branch whose follow-up box is open, and what is typed there.
   let refining = $state<string | null>(null);
@@ -77,12 +85,15 @@
       // person ticked or unticked: branches that are gone drop out, and new ones start unticked.
       if (!selectionSeeded) {
         selectionSeeded = true;
-        selected = new Set(view.branches.filter((b) => b.ready).map((b) => b.branch));
+        // Ready and not known to fail its tests: a card whose tests failed is merged only by choice.
+        selected = new Set(view.branches.filter((b) => b.ready && b.testsPassed !== false).map((b) => b.branch));
       } else {
         const here = new Set(view.branches.map((b) => b.branch));
         const unticked = [...knownBranches].some((b) => here.has(b) && !selected.has(b));
-        const next = new Set([...selected].filter((b) => here.has(b)));
-        if (!unticked) for (const b of view.branches) if (b.ready && !knownBranches.has(b.branch)) next.add(b.branch);
+        // What can't be merged yet (a card moved away, work in progress) is never left ticked.
+        const held = new Set(view.branches.filter((b) => b.hold).map((b) => b.branch));
+        const next = new Set([...selected].filter((b) => here.has(b) && !held.has(b)));
+        if (!unticked) for (const b of view.branches) if (b.ready && b.testsPassed !== false && !knownBranches.has(b.branch)) next.add(b.branch);
         selected = next;
       }
       knownBranches = new Set(view.branches.map((b) => b.branch));
@@ -166,11 +177,12 @@
   // Merging comes first and pushes nothing, so the merged result can be tried; pushing it is its own step.
   const actionLabel = $derived.by(() => {
     if (!view) return 'Merge';
-    if (!chosen.length) return `Push ${plural(view.unpushed.length, 'commit')}`;
+    if (!chosen.length) return view.remote ? `Push ${plural(view.unpushed.length, 'commit')}` : 'Merge';
     return `Merge ${plural(totals.cards, 'card')} into ${base}`;
   });
 
   function toggle(branch: string) {
+    if (view?.branches.find((b) => b.branch === branch)?.hold) return;
     discardingAll = null;
     const next = new Set(selected);
     if (next.has(branch)) next.delete(branch);
@@ -202,7 +214,92 @@
   /** A fresh view after an edit, keeping what the user had picked. */
   function refreshed(v: ChangesView) {
     view = v;
-    selected = new Set(v.branches.filter((b) => selected.has(b.branch)).map((b) => b.branch));
+    selected = new Set(v.branches.filter((b) => selected.has(b.branch) && !b.hold).map((b) => b.branch));
+    // A branch that changed shows its files' changes afresh.
+    diffs = {};
+    shown = new Set();
+  }
+
+  /** Stop the merge that is running: what it merged so far is taken back. */
+  async function cancelMerge() {
+    cancelling = true;
+    try {
+      await api.post(`/projects/${project.id}/ship/cancel`);
+    } catch (e) {
+      toast('error', 'Could not cancel the merge', (e as Error).message);
+    } finally {
+      cancelling = false;
+    }
+  }
+
+  /** Take the last merge back whole: the base branch returns to where it was and the cards to review. */
+  async function undoMerge() {
+    editing = true;
+    try {
+      const v = await api.post<ChangesView>(`/projects/${project.id}/undo-merge`);
+      delete app.ship[project.id];
+      refreshed(v);
+      // The cards are in review again, ticked as when they were merged.
+      selected = new Set(v.branches.filter((b) => b.ready && b.testsPassed !== false).map((b) => b.branch));
+      knownBranches = new Set(v.branches.map((b) => b.branch));
+      undoing = false;
+      toast('info', 'Merge undone', `${base} is back where it was, and the cards are in review again.`);
+    } catch (e) {
+      toast('error', 'Could not undo the merge', (e as Error).message);
+    } finally {
+      editing = false;
+    }
+  }
+
+  async function startReword(branch: string, c: { sha: string; subject: string }) {
+    dropping = null;
+    rewording = { branch, sha: c.sha, message: c.subject, loading: true };
+    try {
+      const { message } = await api.get<{ message: string }>(`/projects/${project.id}/commit-message?sha=${c.sha}`);
+      if (rewording?.sha === c.sha) rewording = { ...rewording, message, loading: false };
+    } catch {
+      // The subject alone is still a fair start.
+      if (rewording?.sha === c.sha) rewording = { ...rewording, loading: false };
+    }
+  }
+
+  async function reword() {
+    if (!rewording || !rewording.message.trim()) return;
+    editing = true;
+    try {
+      refreshed(await api.post<ChangesView>(`/projects/${project.id}/reword-commit`, { branch: rewording.branch, sha: rewording.sha, message: rewording.message }));
+      rewording = null;
+    } catch (e) {
+      toast('error', 'Could not change the message', (e as Error).message);
+    } finally {
+      editing = false;
+    }
+  }
+
+  const diffKey = (branch: string, path: string) => `${branch}\n${path}`;
+  /** Show or hide one file's changes; they are read the first time it is opened. */
+  async function toggleDiff(branch: string, path: string) {
+    const key = diffKey(branch, path);
+    const next = new Set(shown);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    shown = next;
+    if (!next.has(key) || diffs[key]) return;
+    diffs[key] = 'loading';
+    try {
+      const d = await api.get<{ diff: string; truncated: boolean }>(`/projects/${project.id}/diff?branch=${encodeURIComponent(branch)}&file=${encodeURIComponent(path)}`);
+      diffs[key] = { text: d.diff, truncated: d.truncated };
+    } catch (e) {
+      diffs[key] = { text: '', truncated: false, error: (e as Error).message };
+    }
+  }
+  /** A diff's lines with what each is, for colouring: the file header is left out. */
+  function diffLines(text: string): { kind: 'add' | 'del' | 'hunk' | 'ctx'; text: string }[] {
+    const lines = text.split('\n');
+    const from = lines.findIndex((l) => l.startsWith('@@'));
+    return (from < 0 ? lines : lines.slice(from))
+      .filter((l, i, all) => !(i === all.length - 1 && l === ''))
+      .map((l) => ({ kind: l.startsWith('@@') ? 'hunk' : l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : 'ctx', text: l }));
   }
 
   async function discard(b: BranchChange, fate: CardFate) {
@@ -290,7 +387,16 @@
           {#if editing}<Spinner size={12} />{/if}Drop
         </button>
       </span>
-    {:else if b && b.commits.length > 1}
+    {:else if b}
+      <button
+        type="button"
+        class="btn btn-ghost btn-icon btn-xs drop reword"
+        onclick={() => startReword(b.branch, c)}
+        disabled={!canEdit}
+        aria-label="Change the message of commit {c.sha}: {c.subject}"
+        title="Change this commit's message"><Icon name="pencil" size={13} /></button
+      >
+      {#if b.commits.length > 1}
       <button
         type="button"
         class="btn btn-ghost btn-icon btn-xs drop"
@@ -299,10 +405,33 @@
         aria-label="Drop commit {c.sha}: {c.subject}"
         title="Drop this commit"><Icon name="trash" size={13} /></button
       >
+      {/if}
     {:else if !b}
       <button type="button" class="btn btn-ghost btn-xs revert" onclick={() => (reverting = c)} disabled={!canEdit} aria-label="Revert commit {c.sha}: {c.subject}">Revert</button>
     {/if}
   </li>
+  {#if b && rewording?.branch === b.branch && rewording.sha === c.sha}
+    <li class="reword-box">
+      <textarea
+        class="input"
+        rows="3"
+        maxlength="5000"
+        bind:value={rewording.message}
+        aria-label="Message of commit {c.sha}"
+        disabled={editing || rewording.loading}
+        onkeydown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); reword(); } else if (e.key === 'Escape') { e.stopPropagation(); rewording = null; } }}
+      ></textarea>
+      <div class="drow">
+        <span class="rhint">The first line is the subject. The card's reference is kept.</span>
+        <span class="dbtns">
+          <button type="button" class="btn btn-ghost btn-sm" onclick={() => (rewording = null)} disabled={editing}>Cancel</button>
+          <button type="button" class="btn btn-primary btn-sm" onclick={reword} disabled={!canEdit || rewording.loading || !rewording.message.trim()} aria-busy={editing || undefined}>
+            {#if editing}<Spinner size={14} />{/if}Save message
+          </button>
+        </span>
+      </div>
+    </li>
+  {/if}
 {/snippet}
 
 <Dialog bind:open title="Review changes · {project.name}" size="lg" dismissible={!running && !editing} {onclose} id="ship">
@@ -338,13 +467,20 @@
     {/if}
 
     {#if conflicts.length}
-      <div class="callout warn" role="alert"><Icon name="alert" size={16} /><span><strong>Merge conflicts need attention.</strong> {plural(conflicts.length, 'branch')} could not be merged, even after Clauto tried to resolve the conflicts with AI. Choose <strong>Resolve conflicts</strong> on the affected cards below, then refresh and retry.</span></div>
+      <div class="callout warn" role="alert"><Icon name="alert" size={16} /><span><strong>Merge conflicts need attention.</strong> {plural(conflicts.length, 'branch')} could not be merged by Clauto, with or without the AI's help. Choose <strong>Resolve conflicts</strong> on the affected cards below, then refresh and retry.</span></div>
     {/if}
 
     {#if job}
       <div class="well job" class:ok={job.state === 'done'} class:bad={job.state === 'error'} aria-live="polite">
         {#if job.state === 'running'}
-          <div class="jl"><Spinner size={16} label="Working" />{#key job.step}<span in:fade={{ duration: fadeDur(140) }}>{job.step}…</span>{/key}</div>
+          <div class="jl">
+            <Spinner size={16} label="Working" />{#key job.step}<span class="jstep" in:fade={{ duration: fadeDur(140) }}>{job.cancelling ? 'cancelling' : job.step}…</span>{/key}
+            {#if !job.step.startsWith('pushing') && job.step !== 'finished'}
+              <button type="button" class="btn btn-ghost btn-xs jcancel" onclick={cancelMerge} disabled={cancelling || job.cancelling} title="Stop the merge and put everything back">
+                <Icon name="close" size={12} />{job.cancelling ? 'Cancelling' : 'Cancel'}
+              </button>
+            {/if}
+          </div>
         {:else}
           <div class="jl strong">
             {#if job.state === 'done'}<span class="ji good"><Icon name="circle-check" size={18} /></span>
@@ -358,8 +494,13 @@
             </span>
           </div>
           {#if job.error}<p class="jsub err">{job.error}</p>{/if}
-          <!-- With a remote, the merged result is tried from the unpushed commits below, next to Push. -->
-          {#if job.merged.length && !view.remote}<p class="jsub"><TryButton {project} branch={base} title="merged result on {base}" /></p>{/if}
+          {#if job.output}
+            <details class="jout">
+              <summary><Icon name="chevron" size={12} />What the tests printed</summary>
+              <pre>{job.output}</pre>
+            </details>
+          {/if}
+          <!-- The merged result is tried from the commits listed below, next to Push and Undo merge. -->
           {#if job.resolved?.length}<p class="jsub">Clauto resolved merge conflicts in {plural(job.resolved.length, 'branch')} with AI before merging; the tests ran on the result.</p>{/if}
           {#if job.conflicts.length}
             <p class="jsub">{plural(job.conflicts.length, 'branch')} could not be merged in this attempt. {#if job.merged.length}{plural(job.merged.length, 'card')} merged into <code>{base}</code>{job.pushed ? ' and pushed' : ''}.{:else}No cards were merged.{/if}</p>
@@ -369,16 +510,39 @@
     {/if}
 
     {#if view.unpushed.length}
-      <SectionHeading title="On {base}, not pushed yet" count={view.unpushed.length} level={3}>
+      <SectionHeading title={view.remote ? `On ${base}, not pushed yet` : `Merged into ${base}`} count={view.unpushed.length} level={3}>
         {#snippet right()}
           <span class="pushbar">
+            {#if view?.undo}
+              <button type="button" class="btn btn-ghost btn-sm" onclick={() => { undoing = !undoing; reverting = null; }} disabled={!canEdit} aria-expanded={undoing} title="Take the last merge back: the cards return to review">
+                <Icon name="undo" size={14} />Undo merge
+              </button>
+            {/if}
             <TryButton {project} branch={base} title="merged result on {base}" />
-            <button type="button" class="btn btn-primary btn-sm" onclick={() => ship([])} disabled={!canEdit || !view?.remote} aria-busy={running || undefined}>
-              <Icon name="arrow-up" size={14} />Push to {view?.remote}
-            </button>
+            {#if view?.remote}
+              <button type="button" class="btn btn-primary btn-sm" onclick={() => ship([])} disabled={!canEdit} aria-busy={running || undefined}>
+                <Icon name="arrow-up" size={14} />Push to {view.remote}
+              </button>
+            {/if}
           </span>
         {/snippet}
       </SectionHeading>
+      {#if undoing && view.undo}
+        <div class="revert-confirm" role="group" aria-label="Confirm undoing the merge">
+          <p>
+            Undo the last merge? <code>{base}</code> goes back to where it was before it: {plural(view.undo.commits, 'commit')} from {plural(view.undo.cards.length, 'card')} ({view.undo.cards.join(', ')}).
+            The work is not lost: its {view.undo.cards.length === 1 ? 'branch comes back and the card returns' : 'branches come back and the cards return'} to review, to refine or merge again. Nothing was pushed.
+          </p>
+          <div class="drow">
+            <span class="dbtns">
+              <button type="button" class="btn btn-ghost btn-sm" onclick={() => (undoing = false)} disabled={editing}>Keep the merge</button>
+              <button type="button" class="btn btn-danger-solid btn-sm" onclick={undoMerge} disabled={!canEdit} aria-busy={editing || undefined}>
+                {#if editing}<Spinner size={14} />{/if}Undo merge
+              </button>
+            </span>
+          </div>
+        </div>
+      {/if}
       <ul class="commits">{#each view.unpushed as c (c.sha)}{@render commitRow(c)}{/each}</ul>
       {#if reverting}
         <div class="revert-confirm" role="group" aria-label="Confirm revert">
@@ -433,7 +597,7 @@
           <li class="bcard" class:off={!on}>
             <div class="bhead">
               <label class="bpick">
-                <input type="checkbox" checked={on} onchange={() => toggle(b.branch)} disabled={running || editing} />
+                <input type="checkbox" checked={on} onchange={() => toggle(b.branch)} disabled={running || editing || !!b.hold} title={b.hold ? `Can't be merged yet: ${b.hold}` : undefined} />
                 <span class="bmain">
                   <span class="btitle">{b.title}</span>
                   <span class="bmeta">
@@ -552,17 +716,36 @@
                   {#each b.cards as c (c.cardId)}<li><span class="ctitle">{c.title}</span>{#if c.summary}<span class="csum">{c.summary}</span>{/if}</li>{/each}
                 </ul>
               {/if}
-              {#if b.wip}<p class="wip"><Icon name="alert" size={13} />Includes work in progress from a blocked round.</p>{/if}
+              {#if b.hold}<p class="wip"><Icon name="alert" size={13} />Can't be merged yet: {b.hold}. Refine it here, or let autopilot finish the card.</p>
+              {:else if b.testsPassed === false}<p class="wip"><Icon name="alert" size={13} />Its tests failed, so it isn't ticked. Refine it, or tick it to merge it anyway: the tests run again on the merged result.</p>{/if}
               {#if b.commits.length}<ul class="commits">{#each b.commits as c (c.sha)}{@render commitRow(c, b)}{/each}</ul>{/if}
               {#if b.files.length}
                 <details class="files">
                   <summary><Icon name="chevron" size={12} />{plural(b.files.length, 'file')} changed</summary>
                   <ul>
                     {#each b.files as f (f.path)}
-                      <li>
-                        <span class="fp" title={f.path}><bdi>{f.path}</bdi></span>
+                      {@const key = diffKey(b.branch, f.path)}
+                      {@const d = diffs[key]}
+                      <li class="frow">
+                        {#if f.added === null}
+                          <span class="fp" title={f.path}><bdi>{f.path}</bdi></span>
+                        {:else}
+                          <button type="button" class="fp fbtn" title="Show what changed in {f.path}" aria-expanded={shown.has(key)} onclick={() => toggleDiff(b.branch, f.path)}><bdi>{f.path}</bdi></button>
+                        {/if}
                         <span class="fs tabular">{f.added === null ? 'binary' : `+${f.added} −${f.removed}`}</span>
                       </li>
+                      {#if shown.has(key)}
+                        <li class="fdiff">
+                          {#if !d || d === 'loading'}<span class="dnote"><Spinner size={12} /> Reading the changes…</span>
+                          {:else if d.error}<span class="dnote">Couldn't read the changes: {d.error}</span>
+                          {:else if !d.text.trim()}<span class="dnote">No text changes to show.</span>
+                          {:else}
+                            <pre aria-label="Changes in {f.path}">{#each diffLines(d.text) as l, i (i)}<span class="dl {l.kind}">{l.text}
+</span>{/each}</pre>
+                            {#if d.truncated}<span class="dnote">The rest is left out: the change is too long to show here.</span>{/if}
+                          {/if}
+                        </li>
+                      {/if}
                     {/each}
                   </ul>
                 </details>
@@ -996,6 +1179,105 @@
   }
   .fs {
     flex-shrink: 0;
+    color: var(--ink-3);
+  }
+  .frow {
+    align-items: baseline;
+  }
+  .fbtn {
+    text-align: left;
+    border-radius: var(--r-xs);
+    cursor: pointer;
+  }
+  .fbtn:hover,
+  .fbtn[aria-expanded='true'] {
+    color: var(--ink-1);
+    text-decoration: underline;
+  }
+  .fdiff {
+    display: block !important;
+    min-width: 0;
+  }
+  .fdiff pre,
+  .jout pre {
+    max-height: 320px;
+    margin: 2px 0 6px;
+    padding: 8px 10px;
+    overflow: auto;
+    border-radius: var(--r-md);
+    background: var(--surface-3);
+    font-family: var(--font-mono);
+    font-size: calc(12px * var(--fs, 1));
+    line-height: calc(17px * var(--fs, 1));
+    color: var(--ink-2);
+    white-space: pre;
+  }
+  .dl.add {
+    color: var(--good-ink);
+  }
+  .dl.del {
+    color: var(--critical-ink);
+  }
+  .dl.hunk {
+    color: var(--ink-3);
+  }
+  .dnote {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 0 6px;
+    font-size: calc(12px * var(--fs, 1));
+    color: var(--ink-3);
+  }
+  .jstep {
+    flex: 1;
+    min-width: 0;
+  }
+  .jcancel {
+    flex-shrink: 0;
+    margin: -2px 0;
+  }
+  .jout {
+    margin-top: 6px;
+    padding-left: 28px;
+    font-size: calc(12.5px * var(--fs, 1));
+    color: var(--ink-2);
+  }
+  .jout summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    list-style: none;
+  }
+  .jout summary::-webkit-details-marker {
+    display: none;
+  }
+  .jout[open] summary :global(svg) {
+    transform: rotate(90deg);
+  }
+  .reword-box {
+    display: grid;
+    gap: 8px;
+    margin: 4px 0 8px;
+  }
+  .reword-box textarea {
+    width: 100%;
+    font-family: var(--font-mono);
+    font-size: calc(12.5px * var(--fs, 1));
+  }
+  .drop.reword {
+    margin-left: auto;
+  }
+  .drop.reword + .drop {
+    margin-left: 0;
+  }
+  .drop.reword:hover:not(:disabled) {
+    background: var(--hover);
+    color: var(--ink-1);
+  }
+  .rhint {
+    font-size: calc(12px * var(--fs, 1));
     color: var(--ink-3);
   }
   .none {

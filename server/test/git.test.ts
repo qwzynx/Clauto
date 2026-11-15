@@ -23,6 +23,17 @@ import {
   isProtected,
   restoreProtected,
   pushBranch,
+  CommitRefused,
+  deleteBranch,
+  deleteMergedBranch,
+  dropCommit,
+  rewordCommit,
+  revertCommit,
+  resetKeeping,
+  position,
+  goBack,
+  fileDiff,
+  commitMessage,
 } from '../src/autopilot/git.ts';
 import { parsePlan, headTail } from '../src/autopilot/task.ts';
 
@@ -167,7 +178,7 @@ test('a board inside the repo is not dirty work, with the project folder below t
   // A planned commit from the subfolder names files relative to the repo, too.
   writeFileSync(join(app, 'a.txt'), 'a');
   writeFileSync(join(app, 'b.txt'), 'b');
-  const shas = await commitPlan(app, [{ message: 'Add a', files: ['app/a.txt'] }, { message: 'Add b', files: ['app/b.txt'] }], 'rest', 'Card: x', own);
+  const { shas } = await commitPlan(app, [{ message: 'Add a', files: ['app/a.txt'] }, { message: 'Add b', files: ['app/b.txt'] }], 'rest', 'Card: x', own);
   assert.equal(shas.length, 2);
   assert.equal(git('log', '-2', '--reverse', '--format=%s'), 'Add a\nAdd b');
   assert.equal(git('status', '--porcelain'), 'M docs/Board.md');
@@ -222,10 +233,12 @@ test('README files are never part of card work: edits, deletions and new READMEs
   // A planned commit naming a README leaves it out too, and a deleted README comes back.
   unlinkSync(join(root, 'README.md'));
   writeFileSync(join(app, 'a.txt'), 'a');
-  const shas = await commitPlan(app, [{ message: 'Add a', files: ['app/a.txt', 'README.md'] }], 'rest', 'Card: x', own);
+  const { shas, undone } = await commitPlan(app, [{ message: 'Add a', files: ['app/a.txt', 'README.md'] }], 'rest', 'Card: x', own);
   assert.equal(shas.length, 1);
   assert.equal(git('show', '--format=', '--name-only', 'HEAD'), 'app/a.txt');
   assert.equal(readFileSync(join(root, 'README.md'), 'utf8').replace(/\r\n/g, '\n'), '# project\n');
+  // What was undone is reported, so the card can say so.
+  assert.deepEqual(undone, ['README.md']);
   assert.equal(isProtected('docs/ReadMe.rst'), true);
   assert.equal(isProtected('docs/readme-guide.md'), false);
 });
@@ -260,4 +273,147 @@ test('pushBranch pushes to the remote that is there, whatever it is called', asy
   sh(repo, 'remote', 'add', 'upstream', remote);
   await pushBranch(repo, 'clauto/x');
   assert.equal(sh(remote, 'rev-parse', 'refs/heads/clauto/x'), sh(repo, 'rev-parse', 'HEAD'));
+});
+
+/** A repo with one commit on main, a tracked board file, and a `git` helper. */
+function plainRepo() {
+  const dir = mkdtempSync(join(tmpdir(), 'clauto-git-'));
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 't@t');
+  git('config', 'user.name', 't');
+  writeFileSync(join(dir, 'Board.md'), 'board\n');
+  writeFileSync(join(dir, 'code.txt'), 'one\n');
+  git('add', '-A');
+  git('commit', '-qm', 'init');
+  return { dir, git };
+}
+
+test('a commit a hook refuses says what the hook printed, not the commit message', async () => {
+  const { dir, git } = plainRepo();
+  const hook = join(dir, '.git', 'hooks', 'pre-commit');
+  writeFileSync(hook, '#!/bin/sh\necho "lint: code.txt has a tab" >&2\nexit 1\n', { mode: 0o755 });
+  writeFileSync(join(dir, 'code.txt'), 'two\n');
+  const long = `Change the code\n\n${'A very long body line. '.repeat(40)}`;
+  await assert.rejects(commitAll(dir, long, ['Board.md']), (e: unknown) => {
+    assert.ok(e instanceof CommitRefused);
+    assert.match(e.output, /lint: code\.txt has a tab/);
+    assert.ok(e.message.length < 200, 'the message is not echoed back');
+    return true;
+  });
+  await assert.rejects(commitPlan(dir, [{ message: 'A', files: ['code.txt'] }, { message: 'B', files: ['other.txt'] }], 'rest', 'Card: x', ['Board.md']), CommitRefused);
+  // A commit that only keeps work for now is not the hooks' to judge.
+  assert.ok(await commitAll(dir, wipMessage('Change the code', 'hook'), ['Board.md'], true));
+  assert.equal(git('status', '--porcelain'), '');
+});
+
+test('git errors name the command briefly', async () => {
+  const { dir } = plainRepo();
+  await assert.rejects(deleteBranch(dir, 'clauto/none'), /^Error: git branch -q -d clauto\/none failed: /);
+});
+
+test('a planned group with nothing git can stage is passed over instead of failing the commit', async () => {
+  const { dir, git } = plainRepo();
+  // A submodule with an untracked file in it reads as changed for `git status`, but there is nothing to add.
+  const src = mkdtempSync(join(tmpdir(), 'clauto-sub-'));
+  const sub = (...args: string[]) => execFileSync('git', args, { cwd: src, encoding: 'utf8' });
+  sub('init', '-q', '-b', 'main');
+  sub('config', 'user.email', 't@t');
+  sub('config', 'user.name', 't');
+  writeFileSync(join(src, 's.txt'), 's\n');
+  sub('add', '-A');
+  sub('commit', '-qm', 'sub');
+  git('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', src, 'vendor');
+  git('commit', '-qm', 'Add submodule');
+  writeFileSync(join(dir, 'vendor', 'scratch.txt'), 'x\n');
+  writeFileSync(join(dir, 'a.txt'), 'a\n');
+  writeFileSync(join(dir, 'b.txt'), 'b\n');
+  const { shas } = await commitPlan(dir, [{ message: 'Vendor', files: ['vendor'] }, { message: 'Add a', files: ['a.txt'] }, { message: 'Add b', files: ['b.txt'] }], 'rest', 'Card: x', ['Board.md']);
+  assert.equal(shas.length, 2);
+  assert.equal(git('log', '--format=%s', '-2'), 'Add b\nAdd a');
+});
+
+test('a board tracked in the repo, with card moves not committed, never stops a rebase, a revert or a reset', async () => {
+  const { dir, git } = plainRepo();
+  git('checkout', '-qb', 'clauto/card');
+  for (const n of ['a', 'b', 'c']) {
+    writeFileSync(join(dir, `${n}.txt`), `${n}\n`);
+    git('add', '-A');
+    git('commit', '-qm', `Add ${n}\n\nCard: x1`);
+  }
+  git('checkout', '-q', 'main');
+  writeFileSync(join(dir, 'Board.md'), 'board\nmoved a card\n');
+  const board = () => readFileSync(join(dir, 'Board.md'), 'utf8');
+  const middle = git('rev-parse', '--short', 'clauto/card~1');
+  assert.equal(await dropCommit(dir, 'clauto/card', middle), true);
+  assert.equal(git('log', '--format=%s', 'main..clauto/card'), 'Add c\nAdd a');
+  assert.equal(board(), 'board\nmoved a card\n');
+
+  // Reword the first commit: the later one is replayed, the trailer and the author stay.
+  const first = git('rev-parse', '--short', 'clauto/card~1');
+  await rewordCommit(dir, 'clauto/card', first, 'Add the a file\n\nWith a body.');
+  assert.equal(git('log', '--format=%s', 'main..clauto/card'), 'Add c\nAdd the a file');
+  assert.equal(await commitMessage(dir, 'clauto/card~1'), 'Add the a file\n\nWith a body.\n\nCard: x1');
+  assert.equal(git('rev-parse', '--abbrev-ref', 'HEAD'), 'clauto/card');
+  assert.equal(board(), 'board\nmoved a card\n');
+  await assert.rejects(rewordCommit(dir, 'clauto/card', first, '   '), /needs a message/);
+  await assert.rejects(rewordCommit(dir, 'main', 'HEAD', 'x'), /non-clauto/);
+
+  const { diff, truncated } = await fileDiff(dir, 'main', 'clauto/card', 'a.txt');
+  assert.match(diff, /^\+a$/m);
+  assert.equal(truncated, false);
+
+  git('checkout', '-q', 'main');
+  git('merge', '-q', '--ff-only', 'clauto/card');
+  const head = git('rev-parse', 'HEAD');
+  await revertCommit(dir, head, ['Board.md']);
+  assert.equal(existsSync(join(dir, 'c.txt')), false);
+  assert.equal(board(), 'board\nmoved a card\n');
+  await assert.rejects(revertCommit(dir, head), /Commit or stash/);
+
+  writeFileSync(join(dir, 'code.txt'), 'left by the tests\n');
+  await resetKeeping(dir, 'HEAD~1', ['Board.md']);
+  assert.equal(git('rev-parse', 'HEAD'), head);
+  assert.equal(board(), 'board\nmoved a card\n');
+  assert.equal(readFileSync(join(dir, 'code.txt'), 'utf8'), 'one\n');
+});
+
+test('a merged branch is deleted even when its pushed copy is older, and an unmerged one never is', async () => {
+  const { dir, git } = plainRepo();
+  const remote = mkdtempSync(join(tmpdir(), 'clauto-remote-'));
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
+  git('remote', 'add', 'origin', remote);
+  git('push', '-q', '-u', 'origin', 'main');
+  git('checkout', '-qb', 'clauto/pushed');
+  writeFileSync(join(dir, 'a.txt'), 'a\n');
+  git('add', '-A');
+  git('commit', '-qm', 'Add a');
+  await pushBranch(dir, 'clauto/pushed');
+  git('checkout', '-q', 'main');
+  writeFileSync(join(dir, 'main.txt'), 'm\n');
+  git('add', '-A');
+  git('commit', '-qm', 'Main moves');
+  // Replayed onto main, as a merge does: the branch no longer matches what was pushed.
+  git('rebase', '-q', 'main', 'clauto/pushed');
+  git('checkout', '-q', 'main');
+  await assert.rejects(deleteMergedBranch(dir, 'clauto/pushed', 'main'), /not on main/);
+  git('merge', '-q', '--ff-only', 'clauto/pushed');
+  await assert.rejects(deleteBranch(dir, 'clauto/pushed'), /not yet merged|not fully merged/);
+  await deleteMergedBranch(dir, 'clauto/pushed', 'main');
+  assert.equal(git('branch', '--list', 'clauto/*'), '');
+});
+
+test('the checkout is found again after work elsewhere, also when HEAD was detached', async () => {
+  const { dir, git } = plainRepo();
+  git('checkout', '-qb', 'side');
+  git('checkout', '-q', '--detach', 'main');
+  const at = await position(dir);
+  assert.match(at, /^[0-9a-f]{40}$/);
+  git('checkout', '-q', 'side');
+  await goBack(dir, at);
+  assert.equal(git('rev-parse', '--abbrev-ref', 'HEAD'), 'HEAD');
+  git('checkout', '-q', 'main');
+  assert.equal(await position(dir), 'main');
+  await goBack(dir, 'gone-branch');
+  assert.equal(git('rev-parse', '--abbrev-ref', 'HEAD'), 'main');
 });

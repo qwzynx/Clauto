@@ -18,6 +18,8 @@ export const queue = $state({
 export const cardPending = $state({
   skip: false,
   steer: false,
+  /** Take as it is, leave out the check, switch model, take a note back, stop a waiting card: one at a time. */
+  act: false,
   /** "projectId:lane:index" -> a Run next request is in flight */
   runNext: {} as Record<string, boolean>,
 });

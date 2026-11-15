@@ -18,7 +18,7 @@ import type { PathGuard } from '../paths.ts';
 import { resolveBoardFile } from '../paths.ts';
 import { linkedNotes, notesSection } from '../kanban/links.ts';
 import { isWin, killTree, trackChild } from '../platform.ts';
-import { AUTOPILOT_EFFORTS, EFFORTS, PROVIDER_SHORT, type AutopilotEffort, type BoardEvent, type CardView, type Choice, type Estimate, type ModelShare, type Project, type Provider, type ProviderMode, type Rung, type Settings } from '../../../shared/types.ts';
+import { AUTOPILOT_EFFORTS, EFFORTS, PROVIDER_SHORT, providerEfforts, type AutopilotEffort, type BoardEvent, type CardView, type Choice, type Estimate, type ModelShare, type Project, type Provider, type ProviderMode, type Rung, type Settings } from '../../../shared/types.ts';
 import { CODEX_EFFORTS, otherProvider, providerSettings } from '../providers.ts';
 import { weekCapToday } from '../../../shared/limits.ts';
 import * as g from './git.ts';
@@ -132,6 +132,13 @@ export const SELF_CHECK = [
  * 'skipped': the user skipped the card; its work so far is kept on its branch and the card went to the Backlog.
  */
 export type Outcome = 'finished' | 'blocked' | 'rate-limited' | 'unavailable' | 'paused' | 'budget-wait' | 'skipped';
+
+/**
+ * What the user asked of the card that is running, which ends its run: 'pause' leaves it to continue later,
+ * 'accept' takes its work as it is, 'skip' sets the card aside, 'stop' blocks it. Asked twice, the stronger
+ * of the two stands (see Autopilot.interrupt): a run only ever ends for one reason.
+ */
+export type Interrupt = 'pause' | 'accept' | 'skip' | 'stop';
 
 export const DEFAULT_CLAUDE_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'TodoWrite', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(ls:*)'];
 
@@ -365,12 +372,27 @@ function steerPrompt(note: string): string {
   return `Clauto note: the user sent this while you were working on the card:\n\n${note}\n\nTake it into account and carry on with the card.`;
 }
 
+/** What the AI is told when its run was stopped only to continue on another model or effort. */
+const SWITCHED = 'Clauto note: you were interrupted so the card can continue on a different model or effort setting. Nothing is wrong with your work so far: check where you left off (git status, git diff) and carry on with the card.';
+/** How long a note shown in the status may be. */
+const MAX_NOTE_SHOWN = 300;
+
 /** Runs one card through Doing → Testing (or Blocked), recording each step before acting on it. */
 export class TaskRunner {
   private c: Ctx;
   onStep: (task: TaskRow, step: string) => void = () => {};
   /** The error from the last run that found a provider unavailable. */
   unavailableError: string | null = null;
+  /** What the user asked of the running card (see Interrupt). Set by Autopilot, which clears it when the run is over. */
+  interrupt: Interrupt | null = null;
+  /** The task whose own work is being checked right now (the self-check or the other provider's review), or null. */
+  checking: number | null = null;
+  /** Tasks whose check the user asked to leave out: the run in progress is stopped and the card goes on to its tests. */
+  private uncheck = new Set<number>();
+  /** Tasks whose run was stopped only to go on with the model and effort the user picked for them. */
+  private repicked = new Set<number>();
+  /** What the repository's hooks said when they last refused a card's commit (see finish). */
+  private refusal = '';
 
   constructor(ctx: Ctx) {
     this.c = ctx;
@@ -396,6 +418,11 @@ export class TaskRunner {
 
   /** Every unfinished task, oldest first. More than one when a task set aside for its provider's limit let another start. */
   waiting(): TaskRow[] {
+    return this.unfinished();
+  }
+
+  /** The same list, for showing: reading it for the status is never what a pass stumbles over. */
+  unfinished(): TaskRow[] {
     return this.c.db.sql
       .prepare(`SELECT * FROM tasks WHERE state IN (${ACTIVE_STATES.map(() => '?').join(',')}) ORDER BY id`)
       .all(...ACTIVE_STATES) as unknown as TaskRow[];
@@ -504,6 +531,12 @@ export class TaskRunner {
         launch.size, launch.src, launch.why.slice(0, MAX_WHY), launch.stop, launch.cap,
       );
     let task = this.get(Number(res.lastInsertRowid));
+    // A note the last round never got to (it was blocked first) is still the user's word on the card: this round takes it.
+    if (prev?.steer) {
+      this.update(prev.id, { steer: null });
+      this.update(task.id, { steer: prev.steer });
+      task = this.get(task.id);
+    }
     this.onStep(task, 'preparing git branch');
     const parts = taskPrompt(card, this.ladderOf(provider), file);
     /** The chat this round continues, and the note to start over with when the CLI no longer has it. */
@@ -676,6 +709,9 @@ export class TaskRunner {
 
   /** Continue a task left unfinished by a crash, restart or rate limit. Never re-runs completed work. */
   async resume(task: TaskRow, signal: AbortSignal): Promise<Outcome> {
+    // As it is now: the user may have skipped or stopped it since the pass that found it waiting.
+    task = this.get(task.id);
+    if (!task || !ACTIVE_STATES.includes(task.state)) return 'finished';
     const p = this.c.db.getProject(task.project_id);
     const file = p ? this.boardFile(p) : null;
     if (!p || !file) {
@@ -718,7 +754,7 @@ export class TaskRunner {
         return this.block(p, file, task, `Could not return to branch ${task.branch}: ${(e as Error).message}`);
       }
     }
-    if (task.state === 'committing') return this.finish(p, file, this.get(task.id), task.tests_passed === 1);
+    if (task.state === 'committing') return this.finish(p, file, this.get(task.id), task.tests_passed === 1) as Promise<Outcome>;
     if (task.state === 'verifying' || task.state === 'reviewing') return this.work(task, p, file, choice, signal, { verifyOnly: true });
     return this.work(task, p, file, choice, signal, {
       prompt: task.pending_prompt ?? `Clauto was interrupted while you were working on this task. Check the current state of the repository and finish the task.\n\nCard:\n${this.cardPrompt(file, task)}`,
@@ -897,8 +933,10 @@ export class TaskRunner {
     /** What to tell the AI when the chat a first run was to continue can't be found. */
     let lostChat = opts.lostChat;
 
+    const maxTests = p.testAttempts || DEFAULT_TEST_ATTEMPTS;
     for (;;) {
       if (signal.aborted) return this.halt(p, file, task, signal);
+      choice = this.picked(task.id, choice);
       if (!skipRun) {
         // A note the user sent while nothing was running (the tests, or between runs) goes with this run.
         const waiting = this.takeSteer(task.id);
@@ -934,6 +972,8 @@ export class TaskRunner {
         resumeFrom = undefined;
         const r = exec.result;
         if (r.ctxTokens != null) this.update(task.id, { ctx_tokens: r.ctxTokens });
+        // A switch asked for as the run was ending anyway took effect by itself: the next run is on the new pick.
+        if (!r.killed) this.repicked.delete(task.id);
         const t = this.get(task.id);
         // Only Claude's runs are counted in % here: Codex and Antigravity quotas belong to their own accounts.
         if ((choice.provider ?? 'claude') === 'claude') this.update(task.id, { usage_pct: t.usage_pct + (exec.actual.window || 0) });
@@ -941,11 +981,14 @@ export class TaskRunner {
         if (r.killed) {
           // Stopped to take the user's note, not by the user: the same chat goes on with it, and no attempt is used.
           const note = signal.aborted ? null : this.takeSteer(task.id);
-          if (!note) return this.halt(p, file, task, signal);
+          // Or to go on with the model and effort the user just picked for it.
+          const switched = this.repicked.delete(task.id) && !signal.aborted;
+          if (!note && !switched) return this.halt(p, file, task, signal);
           const session = this.get(task.id).session_id;
-          nextPrompt = session ? steerPrompt(note) : `${original}\n\n${fix ? `${fix}\n\n` : ''}${steerPrompt(note)}`;
+          const say = note ? steerPrompt(note) : SWITCHED;
+          nextPrompt = session ? say : `${original}\n\n${fix ? `${fix}\n\n` : ''}${say}`;
           first = !session;
-          this.step(this.get(task.id), null, 'taking your note', { pending_prompt: nextPrompt });
+          this.step(this.get(task.id), null, note ? 'taking your note' : 'continuing on what you picked', { pending_prompt: nextPrompt });
           continue;
         }
         if (!r.ok && resumedRun && !startedOver && !r.rateLimited && !r.unavailable && SESSION_GONE.test(r.error ?? '')) {
@@ -1038,13 +1081,28 @@ export class TaskRunner {
           continue;
         }
         this.update(task.id, { tests_passed: test.skipped ? null : 1 });
-        break;
+        const ready = this.get(task.id);
+        // A commit the repository's hooks refuse is repaired like a failing test, while a repair run is left.
+        const done = await this.finish(p, file, ready, ready.tests_passed === 1, { repair: ready.test_fails + 1 < maxTests });
+        if (done !== 'commit-refused') return done;
+        const fails = ready.test_fails + 1;
+        this.update(task.id, { attempts: ready.attempts + 1, test_fails: fails, reviewed: 0 });
+        fix = [
+          `Clauto tried to commit your work and the repository refused the commit: one of its hooks (a linter, a formatter, tests or a rule for commit messages) said no. This is attempt ${fails + 1} of ${maxTests}${fails + 1 >= maxTests ? ', the last one: if the commit is refused again, the card goes to Blocked' : ''}.`,
+          `Card: ${original}`,
+          headTail(this.refusal),
+          'Fix the problem the hook reports, in the code or in the commit messages you propose, so the commit goes through; never bypass, skip or disable the hook. Then return the result again with commits covering all of the card\'s changes.',
+        ].join('\n\n');
+        nextPrompt = fix;
+        const up = this.escalate(this.get(task.id), choice, 'a refused commit');
+        choice = up.choice;
+        this.step(task, 'running', up.label ?? 'fixing what the repository\'s hook refused', { pending_prompt: nextPrompt, tests_passed: null });
+        continue;
       }
       const t = this.get(task.id);
       const fails = t.test_fails + 1;
       this.update(task.id, { attempts: t.attempts + 1, test_fails: fails, tests_passed: 0, reviewed: 0 });
       const lastLines = test.output.trim().split('\n').slice(-3).join(' | ');
-      const maxTests = p.testAttempts || DEFAULT_TEST_ATTEMPTS;
       if (fails >= maxTests) return this.block(p, file, this.get(task.id), `Tests failed after ${maxTests} attempt${maxTests === 1 ? '' : 's'}: ${lastLines}`);
       const last = fails + 1 >= maxTests;
       fix = [
@@ -1058,8 +1116,13 @@ export class TaskRunner {
       choice = up.choice;
       this.step(task, 'running', up.label ?? 'fixing failing tests', { pending_prompt: nextPrompt });
     }
-    const t = this.get(task.id);
-    return this.finish(p, file, t, t.tests_passed === 1);
+  }
+
+  /** The task's choice with the model and effort on its row, which an escalation or the user's own pick may have changed. */
+  private picked(taskId: number, choice: Choice): Choice {
+    const row = this.get(taskId);
+    if (!row?.model || !row.effort || (row.model === choice.model && row.effort === choice.effort)) return choice;
+    return { ...choice, model: row.model, effort: row.effort as Choice['effort'] };
   }
 
   /** The ladder of the provider a task runs on, so a tag naming one of its models is read as a tag and kept out of the prompt. */
@@ -1093,6 +1156,7 @@ export class TaskRunner {
     const on = p.selfCheck === 'on' ? true : p.selfCheck === 'off' ? false : this.c.settings().selfCheck;
     if (!on || task.workflow === 'both' || task.reviewed) return null;
     // 'verifying' with reviewed unset: a crash or a wait during the check comes back here, not to a new implementer run.
+    this.checking = task.id;
     this.step(task, 'verifying', 'checking its own work');
     return this.checkWork(task, p, file, { ...choice, appendNote: '' }, signal, `${SELF_CHECK}\n\nCard:\n${this.cardPrompt(file, task)}`, false);
   }
@@ -1134,8 +1198,14 @@ export class TaskRunner {
     const sessionKey = paired ? 'review_session_id' : 'session_id';
     const label = paired ? `Review by ${provider}` : 'Self-check';
     let startedOver = false;
+    this.checking = task.id;
+    try {
     for (;;) {
       if (signal.aborted) return this.halt(p, file, task, signal);
+      // Left out at the user's request, before a run or between two.
+      if (this.uncheck.delete(task.id)) return this.unchecked(task.id, label);
+      // The card's own check runs on what the card runs on, which the user may have changed.
+      if (!paired) choice = { ...this.picked(task.id, choice), appendNote: '' };
       if (!this.budgetAvailable(provider)) return 'budget-wait';
       const current = this.get(task.id);
       const waiting = this.takeSteer(task.id);
@@ -1151,12 +1221,16 @@ export class TaskRunner {
       // The other provider's review is a chat of its own, not the task's.
       if (!paired && r.ctxTokens != null) this.update(task.id, { ctx_tokens: r.ctxTokens });
       if (r.killed) {
+        if (!signal.aborted && this.uncheck.delete(task.id)) return this.unchecked(task.id, label);
         // Stopped to take the user's note: the check goes on with it, in the same chat.
         const note = signal.aborted ? null : this.takeSteer(task.id);
-        if (!note) return this.halt(p, file, task, signal);
+        const switched = this.repicked.delete(task.id) && !signal.aborted && !paired;
+        if (!note && !switched) return this.halt(p, file, task, signal);
         const session = this.get(task.id)[sessionKey];
-        this.update(task.id, { pending_prompt: session ? steerPrompt(note) : `${prompt}\n\n${steerPrompt(note)}` });
-        this.onStep(this.get(task.id), 'taking your note');
+        // A note never replaces the check: once it is taken, the check itself is still owed.
+        const say = note ? `${steerPrompt(note)}\n\nThen finish the check you were doing and return its result.` : SWITCHED;
+        this.update(task.id, { pending_prompt: session ? say : `${prompt}\n\n${say}` });
+        this.onStep(this.get(task.id), note ? 'taking your note' : 'continuing on what you picked');
         continue;
       }
       if (r.rateLimited) return 'rate-limited';
@@ -1179,6 +1253,7 @@ export class TaskRunner {
         continue;
       }
       const plan = parsePlan(result!.commits);
+      this.checking = null;
       this.step(this.get(task.id), 'verifying', p.testCommand ? 'review complete · running tests' : 'review complete', {
         reviewed: 1, pending_prompt: null,
         summary: `${result!.summary}${paired ? ` · reviewed by ${provider}` : ''}`,
@@ -1186,6 +1261,77 @@ export class TaskRunner {
       });
       return null;
     }
+    } finally {
+      if (this.checking === task.id) this.checking = null;
+      // Asked for as the check was ending anyway: it must not leave out a later check of the same card.
+      this.uncheck.delete(task.id);
+      this.repicked.delete(task.id);
+    }
+  }
+
+  /**
+   * The check was left out at the user's request: the card goes on to its tests with what the implementer reported.
+   * `quiet`: the task isn't running, so nothing is announced as a step.
+   */
+  private unchecked(taskId: number, label: string, quiet = false): null {
+    const t = this.get(taskId);
+    const fields: Partial<TaskRow> = { state: 'verifying', reviewed: 1, pending_prompt: null, summary: `${t.summary ?? ''} · ${label.toLowerCase()} left out by you`.replace(/^ · /, '') };
+    if (this.checking === taskId) this.checking = null;
+    if (quiet) this.update(taskId, fields);
+    else this.step(t, 'verifying', `${label.toLowerCase()} left out at your request · running tests`, fields);
+    return null;
+  }
+
+  /**
+   * Leave out the check of the card's work (its own, or the other provider's review) and go on to the tests. The
+   * check in progress is stopped; what it already changed stays. Returns why it couldn't, or null.
+   */
+  skipCheck(taskId: number): string | null {
+    const task = this.get(taskId);
+    if (!task || !['verifying', 'reviewing'].includes(task.state) || task.reviewed) return 'The card is not being checked right now.';
+    const run = this.c.db.sql.prepare("SELECT id FROM runs WHERE task_id = ? AND status = 'running' ORDER BY id DESC LIMIT 1").get(taskId) as { id: number } | undefined;
+    if (this.checking === taskId) {
+      this.uncheck.add(taskId);
+      if (run) this.c.runner.stop(run.id);
+    } else {
+      // Waiting (paused, or for a limit) with the check still owed: it is simply not owed any more.
+      this.unchecked(taskId, task.state === 'reviewing' ? 'Review' : 'Self-check', true);
+    }
+    return null;
+  }
+
+  /**
+   * Run the rest of the card on another model or effort of its provider: the run in progress is stopped and the
+   * same chat goes on with the new pick, which is saved on the task. Returns why it couldn't, or null.
+   */
+  repick(taskId: number, model: string, effort: string): string | null {
+    const task = this.get(taskId);
+    if (!task || !ACTIVE_STATES.includes(task.state)) return 'That card is not running any more.';
+    if (task.state === 'committing') return 'The card is being committed; it is too late to change what it runs on.';
+    if (task.state === 'reviewing') return `${PROVIDER_SHORT[this.reviewerOf(task)]} is reviewing the card on its own model. Change it once the review is done.`;
+    const name = model.trim();
+    if (!name || name.length > 100 || /\s/.test(name)) return 'Name a model.';
+    if (!(providerEfforts(task.provider) as string[]).includes(effort)) return `${PROVIDER_SHORT[task.provider]} has no "${effort}" effort.`;
+    if (task.model === name && task.effort === effort) return null;
+    const picked = ` · → ${name}/${effort}, picked by you`;
+    this.update(taskId, { model: name, effort, why: `${(task.why ?? '').slice(0, MAX_WHY - picked.length)}${picked}` });
+    const run = this.c.db.sql.prepare("SELECT id FROM runs WHERE task_id = ? AND status = 'running' ORDER BY id DESC LIMIT 1").get(taskId) as { id: number } | undefined;
+    if (run) {
+      this.repicked.add(taskId);
+      this.c.runner.stop(run.id);
+    }
+    return null;
+  }
+
+  /** The note waiting on a task for its next run, shortened for the status; null when there is none. */
+  noteOf(t: TaskRow): string | null {
+    if (!t.steer) return null;
+    return t.steer.length > MAX_NOTE_SHOWN ? `${t.steer.slice(0, MAX_NOTE_SHOWN - 1)}…` : t.steer;
+  }
+
+  /** Take back a note no run has taken yet. False when there was none (a run already has it). */
+  unsteer(taskId: number): boolean {
+    return this.takeSteer(taskId) !== null;
   }
 
   /**
@@ -1193,9 +1339,43 @@ export class TaskRunner {
    * edits on the branch), a skip sets the card aside (see skip), and a stop blocks it.
    */
   private async halt(p: Project, file: string, task: TaskRow, signal: AbortSignal): Promise<Outcome> {
-    if (signal.reason === 'pause') return 'paused';
-    if (signal.reason === 'skip') return this.skip(p, file, this.get(task.id));
+    // What the user asked last may be more than what first stopped the run (Stop now after Pause): see Interrupt.
+    const why = this.interrupt ?? signal.reason;
+    if (why === 'pause') return 'paused';
+    if (why === 'skip') return this.skip(p, file, this.get(task.id));
+    if (why === 'accept') return this.accept(p, file, this.get(task.id));
     return this.block(p, file, this.get(task.id), 'Stopped by user.');
+  }
+
+  /**
+   * The user takes the card as it is: whatever the AI changed so far is committed on the card's branch and the
+   * card goes to Testing for review, without the checks and tests that were still to come. A card with nothing
+   * to commit yet is set aside instead.
+   */
+  async accept(p: Project, file: string, task: TaskRow): Promise<Outcome> {
+    if (!task.branch || !task.base) return this.skip(p, file, task);
+    return this.finish(p, file, task, false, { accepted: true }) as Promise<Outcome>;
+  }
+
+  /**
+   * accept() for a task that is not running (paused, or set aside for a limit): its branch is checked out and its
+   * parked edits unpacked first, as resume() does. Returns why it couldn't, or null.
+   */
+  async acceptWaiting(task: TaskRow): Promise<string | null> {
+    const p = this.c.db.getProject(task.project_id);
+    const file = p && this.boardFile(p);
+    if (!p || !file) return 'The project or its board is no longer configured.';
+    if (!task.branch || !task.base || task.state === 'picked') return 'The card has no work yet to take. Skip it instead.';
+    const clash = await this.resumeBlocker(task);
+    if (clash) return `There are ${clash}.`;
+    try {
+      await g.checkout(p.dir, task.branch);
+      await g.unpark(p.dir, task.base);
+    } catch (e) {
+      return `Could not return to branch ${task.branch}: ${oneLine((e as Error).message)}`;
+    }
+    await this.accept(p, file, this.get(task.id));
+    return null;
   }
 
   /**
@@ -1235,6 +1415,12 @@ export class TaskRunner {
     return 'skipped';
   }
 
+  /** The run a task has in progress right now, if any. */
+  runningRun(taskId: number): number | null {
+    const run = this.c.db.sql.prepare("SELECT id FROM runs WHERE task_id = ? AND status = 'running' ORDER BY id DESC LIMIT 1").get(taskId) as { id: number } | undefined;
+    return run?.id ?? null;
+  }
+
   /** A note the user sent that no run has taken yet, now taken. */
   private takeSteer(taskId: number): string | null {
     const note = this.get(taskId)?.steer;
@@ -1260,7 +1446,12 @@ export class TaskRunner {
     return null;
   }
 
-  private async finish(p: Project, file: string, task: TaskRow, testsPassed: boolean): Promise<Outcome> {
+  /**
+   * Commit the card's work on its branch and move the card on. `repair`: a commit the repository's hooks refuse
+   * comes back as 'commit-refused' (with what they said in `refusal`) for a repair run, instead of blocking the card.
+   * `accepted`: the user took the work as it is (see accept), so it goes to Testing whatever was or wasn't checked.
+   */
+  private async finish(p: Project, file: string, task: TaskRow, testsPassed: boolean, opts: { repair?: boolean; accepted?: boolean } = {}): Promise<Outcome | 'commit-refused'> {
     this.step(task, 'committing', 'committing');
     // What the card changed on its branch, counting commits the AI made itself despite being told not to
     // (and the ones an earlier pass of this step made before a crash), not only those made here.
@@ -1279,7 +1470,9 @@ export class TaskRunner {
       // Earlier blocked rounds left WIP commits; fold them into this round's commits.
       if (task.branch && task.base) await g.unwindWip(p.dir, task.base);
       const fallback = `${g.subjectFrom(task.title)}\n\n${task.summary ?? ''}`;
-      await g.commitPlan(p.dir, parsePlan(task.commit_plan) ?? [], fallback, `Card: ${task.card_id}`, own);
+      const { undone } = await g.commitPlan(p.dir, parsePlan(task.commit_plan) ?? [], fallback, `Card: ${task.card_id}`, own);
+      // Card work never changes README files: say so on the card instead of dropping the change silently.
+      if (undone.length) note += ` · left out: changes to ${undone.slice(0, 3).join(', ')}${undone.length > 3 ? ` +${undone.length - 3} more` : ''} (card work never edits README files)`;
       if (task.branch && task.base) {
         ahead = await g.aheadCount(p.dir, task.base, task.branch);
         mine = this.sharesBranch(p.id, task) ? await g.cardCommitCount(p.dir, task.base, task.branch, task.card_id) : ahead;
@@ -1300,17 +1493,29 @@ export class TaskRunner {
         if (deleted) this.update(task.id, { branch: null });
       } else await this.leaveIfIdle(p, task);
     } catch (e) {
+      if (e instanceof g.CommitRefused) {
+        if (opts.repair) {
+          this.refusal = e.output;
+          return 'commit-refused';
+        }
+        return this.block(p, file, task, `The repository refused the commit (a commit hook said no): ${oneLine(e.output)}`);
+      }
       return this.block(p, file, task, `Git error while committing: ${oneLine((e as Error).message)}`);
+    }
+    if (opts.accepted) {
+      note += ' · taken as it is at your request, before its checks and tests were done';
+      this.update(task.id, { summary: task.summary ?? 'Taken as it is, before the AI reported what it did', steer: null });
     }
     const fresh = this.get(task.id);
     // Nothing changed on the branch: tests passing says nothing, so it is for the user to look at, not done.
-    const to = p.autoDone && testsPassed && mine > 0 ? 'Done' : 'Testing';
+    const to = p.autoDone && testsPassed && mine > 0 && !opts.accepted ? 'Done' : 'Testing';
     const change = mine > 0 ? `${task.branch}@${tip}${mine > 1 ? ` (${mine} commits)` : ''}` : 'no file changes';
     const tests = !p.testCommand ? '' : testsPassed ? ' · tests pass' : '';
     // The work is committed and recorded either way: a board without the lane, or a card the user removed, only costs the move.
     const moved = this.tryMove(p, file, fresh, to, `${fresh.summary ?? 'done'} · ${this.usageLabel(fresh)} · ${change}${tests}${note}`, fresh.provider !== 'claude' || fresh.workflow === 'both' ? null : fresh.usage_pct);
     this.step(fresh, to === 'Done' ? 'done' : 'testing', to, { pending_prompt: null });
-    this.learn(() => this.c.calibrator.settle(fresh.id));
+    // Taken early is the user's call, not how the card went: nothing is learned from it.
+    if (!opts.accepted) this.learn(() => this.c.calibrator.settle(fresh.id));
     this.c.db.setMeta('runErrorStreak', 0);
     if (moved) {
       this.c.notifier.send('errors', `Finished but couldn't move the card: ${task.title}`, `${p.name} · ${moved}. ${mine > 0 ? `The work is on ${task.branch}.` : 'There were no file changes.'}`, {

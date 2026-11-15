@@ -142,7 +142,7 @@
               <button bind:this={cancelBtn} class="btn btn-ghost" type="button" onclick={() => disarm()}>Cancel</button>
             </div>
           {:else}
-            <StopMenu working={s?.autopilot.mode === 'working'} disabled={offline || busy} onstopnow={arm} />
+            <StopMenu disabled={offline || busy} onstopnow={arm} />
           {/if}
         {/if}
       </div>

@@ -1,5 +1,5 @@
-import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, PROVIDER_NAMES, PROVIDER_SHORT, type AutopilotEffort, type AutopilotProvider, type AutopilotStatus, type CardView, type Choice, type QueueItem, type QueueProject, type QueueView, type Effort, type Estimate, type Project, type Provider, type ProviderMode } from '../../../shared/types.ts';
-import type { Ctx, Launch, Outcome, TaskRow } from './task.ts';
+import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, PROVIDER_NAMES, PROVIDER_SHORT, type AutopilotEffort, type AutopilotProvider, type AutopilotStatus, type CardView, type Choice, type QueueItem, type QueueProject, type QueueView, type Effort, type Estimate, type Project, type Provider, type ProviderMode, type TaskPhase, type WaitingTask } from '../../../shared/types.ts';
+import type { Ctx, Interrupt, Launch, Outcome, TaskRow } from './task.ts';
 import { ACTIVE_STATES, TaskRunner, taskPrompt, taskProvider, fmtPct } from './task.ts';
 import { added, isProvider, metaKey, modelProvider, notAdded, providerSettings, otherProvider, tagProvider } from '../providers.ts';
 import { IdeaKeeper, IDEA_LANE } from './ideas.ts';
@@ -42,6 +42,12 @@ const MAX_QUEUE_ITEMS = 30;
 const QUEUE_MEMO_MS = 2000;
 /** Without Claude's usage report, limits older than this are checked with a prompt before work starts. */
 const USAGE_FRESH_MS = 5 * 60_000;
+/** How long something asked of a waiting card waits for a pass that is looking around to end, before saying to try again. */
+const SETTLE_MS = 8000;
+const COMMITTING = 'The card is being committed: it will be in Testing in a moment.';
+const NOTHING = 'No card is running or waiting to continue.';
+/** Asked twice of a running card, the stronger ask stands. */
+const RANK: Record<Interrupt, number> = { pause: 1, accept: 2, skip: 3, stop: 4 };
 
 /**
  * Why autopilot may not start something now, and until when. 'fit': the card needs more than is left of the
@@ -139,6 +145,11 @@ export class Autopilot {
   private problems = new Map<number, string>();
   /** A stop was asked while only the usage check ran: it takes effect when that check ends. */
   private stopping = false;
+  /** Something the user asked of a waiting card is being done: no pass starts beside it. `actingOn` is that card's task. */
+  private acting = false;
+  private actingOn = 0;
+  /** What each waiting task waits for, as the last pass found it. */
+  private asideWhy = new Map<number, string>();
   private queueMemo: { at: number; key: string; view: QueueView } | null = null;
   onChange: (s: AutopilotStatus) => void = () => {};
 
@@ -154,8 +165,10 @@ export class Autopilot {
     const chosen = ctx.db.getMeta<AutopilotProvider>('autopilotProvider', 'project');
     // A provider since taken away (or never added) runs nothing: each project's own choice applies instead.
     const provider = AUTOPILOT_PROVIDERS.includes(chosen) && !(isProvider(chosen) && !added(ctx.settings(), chosen)) ? chosen : 'project';
-    this.status = { enabled, mode, reason: enabled ? 'starting' : this.paused ? 'paused' : 'stopped', nextWakeAt: null, current: null, effort, provider };
+    this.status = { enabled, mode, reason: enabled ? 'starting' : this.paused ? 'paused' : 'stopped', nextWakeAt: null, current: null, waiting: [], effort, provider };
     this.tasks.onStep = (t, step) => {
+      // A step of a waiting card the user skipped or stopped is not what autopilot is on: the status is refreshed after it.
+      if (this.acting && t.id === this.actingOn) return;
       this.set({
         mode: this.status.enabled ? 'working' : this.paused ? 'paused' : 'pausing',
         reason: step,
@@ -198,8 +211,19 @@ export class Autopilot {
     this.c.db.setMeta('autopilotEnabled', false);
     this.clearTimer();
     this.set({ enabled: false, mode: 'paused', reason: 'paused', nextWakeAt: null });
-    if (this.busy) this.abort?.abort('pause');
+    if (this.busy) this.interrupt('pause');
     else this.rest();
+  }
+
+  /**
+   * End the run in progress for `why`. A run ends once, for one reason, so of two things asked of the same card
+   * (Pause now, then Stop now) the stronger stands instead of the first: see TaskRunner.halt.
+   */
+  private interrupt(why: Interrupt) {
+    if (!this.abort) return;
+    const now = this.tasks.interrupt;
+    if (!now || RANK[why] > RANK[now]) this.tasks.interrupt = why;
+    this.abort.abort(why);
   }
 
   /** Stop after the current task finishes. */
@@ -224,7 +248,7 @@ export class Autopilot {
     if (this.busy) {
       this.set({ enabled: false, mode: 'pausing', reason: 'stopping the current task', nextWakeAt: null });
       // Only a usage check runs (nothing to abort): the stop is finished when it ends.
-      if (this.abort) this.abort.abort('stop');
+      if (this.abort) this.interrupt('stop');
       else this.stopping = true;
       return;
     }
@@ -244,12 +268,125 @@ export class Autopilot {
 
   /**
    * Set the card autopilot is working on aside (see TaskRunner.skip) and carry on with the next one.
-   * False when no card is running: there is nothing to skip while it only reads usage or fills an Icebox.
+   * False when no card is running: see skip() for a card that waits, and for the Icebox ideas.
    */
   skipCurrent(): boolean {
     if (!this.busy || !this.abort || !this.status.current?.taskId) return false;
-    this.abort.abort('skip');
+    if (this.tasks.get(this.status.current.taskId)?.state === 'committing') return false;
+    this.interrupt('skip');
     return true;
+  }
+
+  /** The card that is running, if one is. */
+  private runningId(): number {
+    return (this.busy && this.abort && this.status.current?.taskId) || 0;
+  }
+
+  /** The unfinished card that isn't running which `taskId` names; without one, the card shown as paused. */
+  private waitingTask(taskId?: number): TaskRow | undefined {
+    const running = this.runningId();
+    const list = this.tasks.waiting().filter((t) => t.id !== running);
+    return taskId ? list.find((t) => t.id === taskId) : this.busy ? undefined : list[0];
+  }
+
+  /** A pass that is only looking around (reading usage, checking a repo) is let finish first: it may be about to start the very card. */
+  private async settled(): Promise<boolean> {
+    const until = Date.now() + SETTLE_MS;
+    while ((this.ticking || this.busy) && !this.abort && Date.now() < until) await new Promise((r) => setTimeout(r, 25));
+    return !((this.ticking || this.busy) && !this.abort);
+  }
+
+  /**
+   * Do something to a card that waits, outside a pass: no pass starts beside it, its steps don't pose as what
+   * autopilot is working on, and afterwards autopilot looks at the board again (or says what is left).
+   */
+  private async meddle<T>(taskId: number, fn: () => Promise<T>): Promise<T> {
+    this.acting = true;
+    this.actingOn = taskId;
+    try {
+      return await fn();
+    } finally {
+      this.acting = false;
+      this.actingOn = 0;
+      this.queueMemo = null;
+      if (this.busy) this.set({});
+      else if (this.status.enabled) this.wake(200);
+      else this.rest();
+    }
+  }
+
+  private where(task: TaskRow): { p: Project; file: string } | null {
+    const p = this.c.db.getProject(task.project_id);
+    const file = p && this.boardFile(p);
+    return p && file ? { p, file } : null;
+  }
+
+  /**
+   * Set a card aside (see TaskRunner.skip): the one that is running, or the one `taskId` names that waits to
+   * continue (paused, or set aside for a limit). While the Icebox ideas run, it is them that are skipped and the
+   * card goes ahead. Returns what was skipped, or why nothing was.
+   */
+  async skip(taskId?: number): Promise<{ skipped: 'card' | 'ideas' } | { error: string }> {
+    if (!(await this.settled())) return { error: 'Autopilot is reading the usage limits. Try again in a moment.' };
+    const cur = this.busy && this.abort ? this.status.current : null;
+    if (cur && (!taskId || taskId === cur.taskId)) {
+      if (!cur.taskId) {
+        if (cur.phase !== 'ideas') return { error: 'The card is only just starting. Try again in a moment.' };
+        this.interrupt('skip');
+        return { skipped: 'ideas' };
+      }
+      if (this.tasks.get(cur.taskId)?.state === 'committing') return { error: COMMITTING };
+      this.interrupt('skip');
+      return { skipped: 'card' };
+    }
+    const task = this.waitingTask(taskId);
+    const at = task && this.where(task);
+    if (!task || !at) return { error: NOTHING };
+    return this.meddle(task.id, async () => {
+      await this.tasks.skip(at.p, at.file, this.tasks.get(task.id));
+      return { skipped: 'card' as const };
+    });
+  }
+
+  /** Stop one card that waits to continue: it goes to Blocked, and nothing else is touched. Returns why it couldn't, or null. */
+  async stopWaiting(taskId: number): Promise<string | null> {
+    if (!(await this.settled())) return 'Autopilot is reading the usage limits. Try again in a moment.';
+    if (taskId === this.runningId()) return 'That card is running. Use Stop now to stop it.';
+    const task = this.waitingTask(taskId);
+    const at = task && this.where(task);
+    if (!task || !at) return 'That card is no longer waiting.';
+    return this.meddle(task.id, async () => {
+      await this.tasks.block(at.p, at.file, this.tasks.get(task.id), 'Stopped by user.');
+      return null;
+    });
+  }
+
+  /**
+   * Take a card as it is (see TaskRunner.accept): what the AI changed so far is committed and the card goes to
+   * Testing, without the checks and tests still to come. The running card, or one that waits. Returns why it couldn't, or null.
+   */
+  async accept(taskId?: number): Promise<string | null> {
+    if (!(await this.settled())) return 'Autopilot is reading the usage limits. Try again in a moment.';
+    const running = this.runningId();
+    if (running && (!taskId || taskId === running)) {
+      const t = this.tasks.get(running);
+      if (t.state === 'committing') return COMMITTING;
+      if (t.state === 'picked' || !t.branch) return 'The card has not started working yet. Skip it instead.';
+      this.interrupt('accept');
+      return null;
+    }
+    const task = this.waitingTask(taskId);
+    if (!task) return this.busy && !taskId ? 'The card is only just starting. Try again in a moment.' : NOTHING;
+    // Its branch has to be checked out for that, which nothing else may be using.
+    if (this.busy && this.status.current?.projectId === task.project_id) return 'Autopilot is working on another card in this project. Take this one once that is done.';
+    if (this.held.has(task.project_id)) return 'A merge or a follow-up is running in this project. Take the card once that is done.';
+    if (this.promptRunning(task.project_id)) return 'A prompt is running in this project. Take the card once that is done.';
+    return this.meddle(task.id, () => this.tasks.acceptWaiting(this.tasks.get(task.id)));
+  }
+
+  /** The card something is asked of: the one `taskId` names, else the running one, else the one shown as paused. */
+  private target(taskId?: number): number {
+    return taskId ?? (this.runningId() || this.waitingTask()?.id || 0);
   }
 
   /** A note for the card that is running (see TaskRunner.steer). Returns why it couldn't be taken, or null. */
@@ -257,6 +394,53 @@ export class Autopilot {
     const id = this.busy ? this.status.current?.taskId : 0;
     if (!id) return 'No card is running right now.';
     return this.tasks.steer(id, note);
+  }
+
+  /**
+   * A note for a card: the running one (its run is interrupted and the same chat goes on with it), or one that
+   * waits, which takes it when it continues. `queued`: no run was interrupted, the note waits for the next one.
+   */
+  note(text: string, taskId?: number): { queued: boolean } | { error: string } {
+    const id = this.target(taskId);
+    if (!id) return { error: NOTHING };
+    const queued = this.tasks.runningRun(id) === null;
+    const refused = this.tasks.steer(id, text);
+    if (refused) return { error: refused };
+    this.refresh();
+    return { queued };
+  }
+
+  /** Take back a note no run has taken yet. */
+  unnote(taskId?: number): string | null {
+    const id = this.target(taskId);
+    if (!id || !this.tasks.unsteer(id)) return 'There is no note waiting: the card already has it.';
+    this.refresh();
+    return null;
+  }
+
+  /** Leave out the check of a card's work (see TaskRunner.skipCheck). */
+  skipCheck(taskId?: number): string | null {
+    const id = this.target(taskId);
+    if (!id) return NOTHING;
+    const refused = this.tasks.skipCheck(id);
+    if (!refused) this.refresh();
+    return refused;
+  }
+
+  /** Run the rest of a card on another model or effort (see TaskRunner.repick). */
+  repick(model: string, effort: string, taskId?: number): string | null {
+    const id = this.target(taskId);
+    if (!id) return NOTHING;
+    const refused = this.tasks.repick(id, model, effort);
+    if (!refused) this.refresh();
+    return refused;
+  }
+
+  /** The status again, after something on a task changed that it shows (a note, a pick). */
+  private refresh() {
+    const cur = this.status.current;
+    const t = cur?.taskId ? this.tasks.get(cur.taskId) : undefined;
+    this.set(cur && t ? { current: { ...cur, ...this.pickOf(t) } } : {});
   }
 
   private setPaused(paused: boolean) {
@@ -354,7 +538,8 @@ export class Autopilot {
 
   /** A pass may still be checking a project before it starts a run. Wait for it before restarting. */
   get idle(): boolean {
-    return !this.busy && !this.ticking;
+    // Nor while something asked of a waiting card (taking it as it is commits and may push) is being done.
+    return !this.busy && !this.ticking && !this.acting;
   }
 
   /** Look at the board again in `delay` ms. During a pass it is remembered and applied when the pass ends, never run beside it. */
@@ -380,8 +565,31 @@ export class Autopilot {
   }
 
   private set(patch: Partial<AutopilotStatus>) {
-    this.status = { ...this.status, ...patch };
+    const next = { ...this.status, ...patch };
+    this.status = { ...next, waiting: this.waitingList(next.current?.taskId ?? 0, next.enabled) };
     this.onChange(this.status);
+  }
+
+  /** The unfinished cards besides the one the status shows as current, with what each waits for. */
+  private waitingList(shown: number, enabled: boolean): WaitingTask[] {
+    try {
+      const fallback = this.paused ? 'paused' : enabled ? 'waiting to continue' : 'autopilot is off';
+      return this.tasks.unfinished().filter((t) => t.id !== shown).map((t) => {
+        const note = this.tasks.noteOf(t);
+        return {
+          taskId: t.id,
+          projectId: t.project_id,
+          title: t.title,
+          why: (enabled && this.asideWhy.get(t.id)) || fallback,
+          ...(t.model && t.effort && { pick: `${t.model}/${t.effort}` }),
+          provider: taskProvider(t, this.c.settings().providers),
+          checkOwed: ['verifying', 'reviewing'].includes(t.state) && !t.reviewed,
+          ...(note && { note }),
+        };
+      });
+    } catch {
+      return [];
+    }
   }
 
   private sleepUntil(t: number, reason: string) {
@@ -401,7 +609,8 @@ export class Autopilot {
       this.rewake = 0;
       return;
     }
-    if (this.busy || this.draining) return;
+    // What the user asked of a waiting card is being done: it ends by looking at the board again.
+    if (this.busy || this.draining || this.acting) return;
     this.ticking = true;
     this.clearTimer();
     try {
@@ -448,9 +657,14 @@ export class Autopilot {
     // release() wakes autopilot when the review is done.
     const heldBack = (task: TaskRow) => {
       reasons.push(`"${task.title}" waits for review work in its project to finish`);
+      this.asideWhy.set(task.id, 'review work in its project');
       earliest = Math.min(earliest, Date.now() + 5000);
     };
-    for (const pending of this.tasks.waiting()) {
+    /** Projects where a task waits for the user's own changes to be put away: nothing else starts there meanwhile. */
+    const clashed = new Set<number>();
+    const unfinished = this.tasks.waiting();
+    for (const id of [...this.asideWhy.keys()]) if (!unfinished.some((t) => t.id === id)) this.asideWhy.delete(id);
+    for (const pending of unfinished) {
       if (this.held.has(pending.project_id)) {
         heldBack(pending);
         continue;
@@ -458,6 +672,7 @@ export class Autopilot {
       // A prompt the user is running in the project has its checkout: the task continues when it is done.
       if (this.promptRunning(pending.project_id)) {
         reasons.push(`"${pending.title}" waits for a prompt running in its project`);
+        this.asideWhy.set(pending.id, 'a prompt running in its project');
         earliest = Math.min(earliest, Date.now() + PROMPT_RECHECK_MS);
         continue;
       }
@@ -479,6 +694,7 @@ export class Autopilot {
           this.c.notifier.send('limits', `Task set aside: ${pending.title}`, `${gate.reason}. It continues once ${PROVIDER_NAMES[provider]} has room again; meanwhile autopilot works on cards another provider can run.`, { path: `/projects/${pending.project_id}` });
         }
         reasons.push(`"${pending.title}" set aside: ${gate.reason}`);
+        this.asideWhy.set(pending.id, gate.reason);
         earliest = Math.min(earliest, gate.until);
         continue;
       }
@@ -496,9 +712,15 @@ export class Autopilot {
           this.warned.add(key);
           this.c.notifier.send('errors', `Task waiting: ${pending.title}`, clash, { path: `/projects/${pending.project_id}` });
         }
-        return this.sleepUntil(Date.now() + 30_000, clash);
+        // Only this task waits for that: cards in other projects go on meanwhile.
+        reasons.push(clash);
+        this.asideWhy.set(pending.id, clash);
+        clashed.add(pending.project_id);
+        earliest = Math.min(earliest, Date.now() + 30_000);
+        continue;
       }
       this.warned.delete(key);
+      this.asideWhy.delete(pending.id);
       return this.runExclusive(() => this.tasks.resume(pending, this.abort!.signal), pending);
     }
 
@@ -509,7 +731,7 @@ export class Autopilot {
     // A card the user asked to run next puts its project first; the project order is otherwise as set.
     if (next) projects.sort((a, b) => Number(b.id === next.projectId) - Number(a.id === next.projectId));
     for (const p of projects) {
-      if (!p.enabled || this.held.has(p.id)) continue;
+      if (!p.enabled || this.held.has(p.id) || clashed.has(p.id)) continue;
       const file = this.boardFile(p);
       if (!file) {
         reasons.push(`${p.name}: ${p.kanbanPath ? 'board not found' : 'no board'}`);
@@ -607,7 +829,7 @@ export class Autopilot {
         const step = `adding ideas to the ${IDEA_LANE}`;
         // The ideas run on the account the card is about to use.
         const { provider } = chosen;
-        this.set({ mode: 'working', reason: step, current: { taskId: 0, projectId: p.id, title: `${p.name} ${IDEA_LANE}`, step, startedAt: Date.now(), provider } });
+        this.set({ mode: 'working', reason: step, current: { taskId: 0, projectId: p.id, title: `${p.name} ${IDEA_LANE}`, step, startedAt: Date.now(), provider, phase: 'ideas' } });
         return this.runExclusive(async () => {
           const outcome = await this.ideas.fill(p, file, this.abort!.signal, provider);
           if (outcome === 'finished' || outcome === 'blocked') this.ideasTried.add(p.id);
@@ -618,7 +840,7 @@ export class Autopilot {
       this.cleared.delete(p.id);
       const { plan, provider } = chosen;
       if (next?.projectId === p.id && next.cardId === chosen.card.id) this.c.db.setMeta('autopilotNext', null);
-      this.set({ current: { taskId: 0, projectId: p.id, title: chosen.card.title, step: 'starting', startedAt: Date.now(), pick: `${plan.choice.model}/${plan.choice.effort}`, why: plan.route.why, provider } });
+      this.set({ current: { taskId: 0, projectId: p.id, title: chosen.card.title, step: 'starting', startedAt: Date.now(), pick: `${plan.choice.model}/${plan.choice.effort}`, why: plan.route.why, provider, phase: 'starting' } });
       const launch: Launch = {
         choice: plan.choice, est: plan.est, size: plan.size.cx, src: plan.route.src, stop: this.status.effort, cap: plan.route.cap, why: plan.route.why, note: chosen.note,
         workflow: mode === 'both' ? 'both' : provider,
@@ -1162,6 +1384,7 @@ export class Autopilot {
     if (this.busy) throw new Error('autopilot is already running something');
     this.busy = true;
     this.abort = new AbortController();
+    this.tasks.interrupt = null;
     if (resumed) this.c.notifier.send('info', 'Resuming task', resumed.title);
     let retryIn = 2000;
     const before = new Set(this.tasks.waiting().map((t) => t.id));
@@ -1170,7 +1393,15 @@ export class Autopilot {
     try {
       const outcome = await fn();
       // The task that just ran, if it is still unfinished: the one resumed, or the one this run started.
-      const waiting = resumed ? this.tasks.waiting().find((t) => t.id === resumed.id) : started();
+      let waiting = resumed ? this.tasks.waiting().find((t) => t.id === resumed.id) : started();
+      // Stop or Skip asked while the task was already stepping back (for a pause, a limit) still means what it says.
+      const late = this.tasks.interrupt;
+      const at = waiting && this.where(waiting);
+      if (waiting && at && WAITING[outcome] && (late === 'stop' || late === 'skip')) {
+        if (late === 'stop') await this.tasks.block(at.p, at.file, this.tasks.get(waiting.id), 'Stopped by user.');
+        else await this.tasks.skip(at.p, at.file, this.tasks.get(waiting.id));
+        waiting = undefined;
+      }
       provider = waiting ? taskProvider(waiting, this.c.settings().providers) : provider;
       if (outcome === 'unavailable') this.markDown(waiting ? this.tasks.unavailableError : this.ideas.unavailableError, provider);
       if (outcome === 'rate-limited') {
@@ -1189,6 +1420,7 @@ export class Autopilot {
     } finally {
       this.busy = false;
       this.abort = null;
+      this.tasks.interrupt = null;
       this.set({ current: null });
     }
     // An expired login or a flag the CLI no longer knows fails every card the same way: stop after a few
@@ -1201,7 +1433,8 @@ export class Autopilot {
     if (!this.status.enabled) {
       const finished = this.pauseAfter;
       this.rest();
-      if (finished) this.set({ reason: 'paused after finishing the task' });
+      // A task that stepped aside for a limit instead of finishing is said to be waiting, as it is.
+      if (finished && !this.tasks.pending()) this.set({ reason: 'paused after finishing the task' });
       return;
     }
     this.schedule(retryIn);
@@ -1246,14 +1479,25 @@ export class Autopilot {
   }
 
   /** What a task runs on and why, for the status, and the card whose chat it continues. */
-  private pickOf(t: TaskRow): { pick?: string; why?: string; provider: Provider; chatOf?: string } {
+  private pickOf(t: TaskRow): { pick?: string; why?: string; provider: Provider; chatOf?: string; phase: TaskPhase; note?: string } {
     const parent = t.chat_parent ? this.tasks.get(t.chat_parent) : undefined;
+    const note = this.tasks.noteOf(t);
     return {
       ...(t.model && t.effort && { pick: `${t.model}/${t.effort}` }),
       ...(t.why && { why: t.why }),
       provider: taskProvider(t, this.c.settings().providers),
       ...(parent?.title && { chatOf: parent.title }),
+      phase: this.phaseOf(t),
+      ...(note ? { note } : { note: undefined }),
     };
+  }
+
+  /** Where a task is in its run (see TaskPhase). */
+  private phaseOf(t: TaskRow): TaskPhase {
+    if (t.state === 'picked') return 'starting';
+    if (t.state === 'reviewing') return 'reviewing';
+    if (t.state === 'verifying') return this.tasks.checking === t.id ? 'checking' : 'testing';
+    return t.state === 'committing' ? 'committing' : 'working';
   }
 
   private boardFile(p: Project): string | null {

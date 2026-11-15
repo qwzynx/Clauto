@@ -6,7 +6,7 @@ import { tick } from 'svelte';
 import { PROVIDER_SHORT, type AutopilotProvider, type Project, type Provider } from '../../../shared/types.ts';
 import { app, ui } from './store.svelte.ts';
 import { go } from './router.svelte.ts';
-import { autopilot, refreshUsage, setAutopilotProvider, skipCard, stopRun } from './actions.ts';
+import { acceptCard, autopilot, refreshUsage, setAutopilotProvider, skipCard, skipCheck, stopRun } from './actions.ts';
 import { PREF, setTheme, theme, writePref } from './prefs.svelte.ts';
 import { checkUpdates, installUpdate } from './updates.svelte.ts';
 
@@ -119,7 +119,13 @@ export function buildCommands(query: string): Command[] {
     if (!a.enabled) add({ id: 'ap:start', title: a.mode === 'paused' ? 'Resume autopilot' : 'Start autopilot', group: 'Autopilot', icon: 'play', run: () => void autopilot('start') });
     else add({ id: 'ap:pause', title: working ? 'Pause now' : 'Pause autopilot', group: 'Autopilot', icon: 'pause', keywords: 'stop hold', run: () => void autopilot('pause') });
     if (a.mode === 'working') add({ id: 'ap:pause-after', title: 'Pause after this card', group: 'Autopilot', icon: 'pause', run: () => void autopilot('pause-after') });
-    if (working) add({ id: 'ap:skip', title: 'Skip this card', group: 'Autopilot', icon: 'arrow', keywords: 'next backlog', run: () => void skipCard() });
+    // What can be done to the card in hand follows where it is (see StopMenu).
+    const cur = a.current;
+    const card = !!cur?.taskId && (working || a.mode === 'paused');
+    if (working && cur?.phase === 'ideas') add({ id: 'ap:skip', title: 'Skip the Icebox ideas', group: 'Autopilot', icon: 'arrow', keywords: 'next card', run: () => void skipCard() });
+    else if (card && cur?.phase !== 'committing') add({ id: 'ap:skip', title: 'Skip this card', group: 'Autopilot', icon: 'arrow', keywords: 'next backlog', run: () => void skipCard() });
+    if (card && cur?.phase !== 'committing' && cur?.phase !== 'starting') add({ id: 'ap:accept', title: 'Take the card as it is', group: 'Autopilot', icon: 'check', keywords: 'finish now accept commit testing', run: () => void acceptCard() });
+    if (working && (cur?.phase === 'checking' || cur?.phase === 'reviewing')) add({ id: 'ap:uncheck', title: cur.phase === 'reviewing' ? 'Skip the review' : 'Skip the self-check', group: 'Autopilot', icon: 'arrow', keywords: 'check tests', run: () => void skipCheck() });
     if (working || (a.mode === 'paused' && a.current)) add({ id: 'ap:stop', title: 'Stop now…', group: 'Autopilot', icon: 'stop', danger: true, keywords: 'kill cancel', run: () => openStatus(true) });
     const added = s.settings.providers;
     const choices: [AutopilotProvider, string][] = [['project', 'each project’s own provider'], ...(added.length > 1 ? [['auto', 'Auto, whichever account has more room'] as [AutopilotProvider, string]] : []), ...added.map((p) => [p, `${PROVIDER_SHORT[p]} only`] as [AutopilotProvider, string])];

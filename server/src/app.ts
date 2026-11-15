@@ -1228,6 +1228,60 @@ export function createApp(
       return c.json({ error: (e as Error).message }, 409);
     }
   });
+  // Stops a merge that is running: what it merged so far is taken back.
+  app.post('/api/projects/:id/ship/cancel', (c) => {
+    if (!shipper.cancel(Number(c.req.param('id')))) return c.json({ error: 'No merge is running that can still be cancelled.' }, 409);
+    return c.json({ ok: true });
+  });
+  // Takes the last merge back, while nothing was pushed or committed on top of it.
+  app.post('/api/projects/:id/undo-merge', async (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    try {
+      const view = await shipper.undoMerge(p);
+      pushState();
+      return c.json(view);
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, 409);
+    }
+  });
+  // One file's changes on a card branch, as a unified diff.
+  app.get('/api/projects/:id/diff', async (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    const branch = c.req.query('branch') ?? '';
+    const file = c.req.query('file') ?? '';
+    if (!branch.startsWith('clauto/') || !file) return c.json({ error: 'branch must be a card branch, and file a path in it' }, 400);
+    try {
+      return c.json(await shipper.diff(p, branch, file));
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, 409);
+    }
+  });
+  app.get('/api/projects/:id/commit-message', async (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    const sha = c.req.query('sha') ?? '';
+    if (!/^[0-9a-f]{4,40}$/i.test(sha)) return c.json({ error: 'sha must be a commit hash' }, 400);
+    try {
+      return c.json({ message: await shipper.commitText(p, sha) });
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, 409);
+    }
+  });
+  app.post('/api/projects/:id/reword-commit', async (c) => {
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    const { branch, sha, message } = await c.req.json<{ branch: string; sha: string; message: string }>();
+    if (typeof branch !== 'string' || !branch.startsWith('clauto/')) return c.json({ error: 'branch must be a card branch' }, 400);
+    if (typeof sha !== 'string' || !/^[0-9a-f]{4,40}$/i.test(sha)) return c.json({ error: 'sha must be a commit hash' }, 400);
+    if (typeof message !== 'string' || !message.trim() || message.length > 5000) return c.json({ error: 'A commit message is 1 to 5000 characters' }, 400);
+    try {
+      return c.json(await shipper.reword(p, branch, sha, message));
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, 409);
+    }
+  });
   // Calls off a queued follow-up, or stops a running one.
   app.post('/api/projects/:id/refine/stop', (c) => c.json({ ok: shipper.stopRefine(Number(c.req.param('id'))) }));
   app.post('/api/projects/:id/drop-commit', async (c) => {

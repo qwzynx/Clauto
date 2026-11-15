@@ -172,8 +172,11 @@ test('skip and steer with nothing running are refused; a steer note must be 1 to
   const inst = fixture();
   let res = await call(inst, '/api/autopilot/skip', {});
   assert.equal(res.status, 409);
-  assert.deepEqual(await res.json(), { error: 'No card is running right now.' });
+  assert.deepEqual(await res.json(), { error: 'No card is running or waiting to continue.' });
   assert.equal((await call(inst, '/api/autopilot/steer', { note: 'use tabs' })).status, 409);
+  for (const path of ['accept', 'skip-check', 'steer/cancel']) assert.equal((await call(inst, `/api/autopilot/${path}`, {})).status, 409, path);
+  assert.equal((await call(inst, '/api/autopilot/pick', { model: 'opus', effort: 'high' })).status, 409);
+  assert.equal((await call(inst, '/api/autopilot/stop-task', { taskId: 12 })).status, 409);
   assert.equal((await call(inst, '/api/autopilot/steer', { note: '   ' })).status, 400);
   assert.equal((await call(inst, '/api/autopilot/steer', { note: 'x'.repeat(4001) })).status, 400);
   assert.equal((await call(inst, '/api/autopilot/steer', {})).status, 400);

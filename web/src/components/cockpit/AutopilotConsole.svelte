@@ -7,10 +7,12 @@
   import StatusDot from '../../ui/StatusDot.svelte';
   import EffortBars from './EffortBars.svelte';
   import RunsOnMenu from './RunsOnMenu.svelte';
+  import ModelSwitch from './ModelSwitch.svelte';
+  import WaitingCards from './WaitingCards.svelte';
   import { api } from '../../lib/api.ts';
   import { app } from '../../lib/store.svelte.ts';
   import { media } from '../../lib/media.svelte.ts';
-  import { autopilot, cardPending, pending, steer } from '../../lib/actions.ts';
+  import { autopilot, cancelNote, cardPending, pending, steer } from '../../lib/actions.ts';
   import { queue, useQueue } from '../../lib/queue.svelte.ts';
   import { clock, clockTight, countdownShort, modelName } from '../../lib/format.ts';
   import { monogram } from '../../lib/monogram.ts';
@@ -34,7 +36,7 @@
   const projectId = $derived(cur?.projectId ?? next?.projectId ?? null);
   const project = $derived(projectId !== null ? (s.projects.find((p) => p.id === projectId) ?? null) : null);
   const mark = $derived(project ? monogram(project.name) : null);
-  const stage = $derived(cur ? stageOf(cur.step) : -1);
+  const stage = $derived(cur ? stageOf(cur.step, cur.phase) : -1);
   const enabled = $derived(s.projects.filter((p) => p.enabled));
 
   // ---- the card -----------------------------------------------------------------------------------------------
@@ -183,6 +185,16 @@
     }
   }
   const startLabel = $derived(ap?.mode === 'paused' ? 'Resume' : 'Start autopilot');
+  // What a note does depends on where the card is: only a run in progress can be interrupted.
+  const noteHelp = $derived.by(() => {
+    if (!cur) return '';
+    if (!working) return 'The card takes the note when it continues.';
+    if (cur.phase === 'committing') return 'The card is being committed: it is too late for a note.';
+    if (cur.phase === 'testing' || cur.phase === 'starting') return 'Nothing is running to interrupt right now: the note goes with the card’s next step.';
+    return 'The note interrupts the current step and the same chat continues with it.';
+  });
+  // The model can be changed while the card's own provider is at work or waiting, not during the other provider's review or the commit.
+  const canSwitch = $derived(!!cur?.provider && cur.phase !== 'reviewing' && cur.phase !== 'committing');
 </script>
 
 <section class="ap panel panel-flush" aria-labelledby="ap-h">
@@ -203,7 +215,7 @@
       </button>
     {/if}
     {#if ap?.stoppable}
-      <StopMenu small working={ap.mode === 'working'} tip={ap.mode === 'working' ? '' : 'Give up on the paused card'} onstopnow={() => openStatus(true)} />
+      <StopMenu small tip={ap.working ? '' : 'Skip, take or stop the paused card'} onstopnow={() => openStatus(true)} />
     {:else}
       <button type="button" class="btn btn-ghost btn-icon btn-sm" disabled aria-label="Stop: nothing is running" use:tooltip={'Nothing to stop: no card is running'}><Icon name="stop" size={13} /></button>
     {/if}
@@ -256,8 +268,14 @@
     </div>
   </div>
 
-  {#if working && cur}
+  {#if cur}
     <form class="steer" onsubmit={(e) => { e.preventDefault(); void send(); }}>
+      {#if cur.note}
+        <p class="noted">
+          <Icon name="pencil" size={13} /><span class="nt" title={cur.note}>Waiting for its next step: {cur.note}</span>
+          <button type="button" class="btn btn-ghost btn-xs" onclick={() => cancelNote()} disabled={cardPending.act}>Take back</button>
+        </p>
+      {/if}
       <div class="steer-row">
         <textarea
           bind:this={noteEl}
@@ -265,20 +283,24 @@
           class="input"
           rows="1"
           maxlength="4000"
-          placeholder="Tell it something..."
-          aria-label="Note for the running card"
+          placeholder={working ? 'Tell it something...' : 'Leave a note for when it continues...'}
+          aria-label={working ? 'Note for the running card' : 'Note for the paused card'}
           aria-describedby="steer-help"
           readonly={cardPending.steer}
+          disabled={cur.phase === 'committing'}
           oninput={grow}
           onkeydown={noteKey}
         ></textarea>
-        <button type="submit" class="btn btn-secondary btn-icon" aria-label="Send note" aria-busy={cardPending.steer || undefined} disabled={!note.trim() || cardPending.steer} use:tooltip={'Send note · Enter'}>
+        <button type="submit" class="btn btn-secondary btn-icon" aria-label="Send note" aria-busy={cardPending.steer || undefined} disabled={!note.trim() || cardPending.steer || cur.phase === 'committing'} use:tooltip={'Send note · Enter'}>
           {#if cardPending.steer}<Spinner size={15} />{:else}<Icon name="send" size={15} />{/if}
         </button>
+        {#if canSwitch && cur.provider}<ModelSwitch provider={cur.provider} pick={cur.pick} title={cur.title} />{/if}
       </div>
-      <p id="steer-help" class="hint">The note interrupts the current step and the same chat continues with it.</p>
+      <p id="steer-help" class="hint">{noteHelp}</p>
     </form>
   {/if}
+
+  <WaitingCards {s} />
 
   <div class="detail">
     <div class="tabs" role="tablist" aria-label="Autopilot detail">
@@ -611,6 +633,29 @@
   .steer .hint {
     margin-top: 6px;
     font-size: calc(12px * var(--fs, 1));
+  }
+  .noted {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin-bottom: 8px;
+    padding: 5px 6px 5px 10px;
+    border-radius: var(--r-md);
+    background: var(--surface-3);
+    font-size: calc(12.5px * var(--fs, 1));
+    color: var(--ink-2);
+  }
+  .noted :global(svg) {
+    flex: none;
+    color: var(--ink-3);
+  }
+  .nt {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .why {
     flex: 1 1 120px;

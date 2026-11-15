@@ -34,7 +34,7 @@
   const cur = $derived(s.autopilot.current && s.autopilot.current.taskId ? s.autopilot.current : null);
   const working = $derived(!!ap?.working && !!cur);
   const curProject = $derived(cur ? s.projects.find((p) => p.id === cur.projectId) : null);
-  const stage = $derived(cur ? stageOf(cur.step) : -1);
+  const stage = $derived(cur ? stageOf(cur.step, cur.phase) : -1);
   const multi = $derived(s.settings.providers.length > 1);
 
   // A card is told apart by its Clauto id; one autopilot hasn't touched yet has none, and goes by its place.
@@ -115,7 +115,7 @@
   </div>
   <div class="qctl">
     {#if ap}<span class="pill tone-{ap.tone}"><StatusDot tone={ap.tone} size="sm" /><span class="tabular">{statusText}</span></span>{/if}
-    {#if ap?.stoppable}<StopMenu working={ap.mode === 'working'} tip={ap.mode === 'working' ? '' : 'Give up on the paused card'} onstopnow={() => openStatus(true)} />{/if}
+    {#if ap?.stoppable}<StopMenu tip={ap.working ? '' : 'Skip, take or stop the paused card'} onstopnow={() => openStatus(true)} />{/if}
     {#if s.autopilot.enabled}
       {@const pausing = pending.autopilot === 'pause' || pending.autopilot === 'pause-after'}
       <button type="button" class="btn btn-secondary" aria-busy={pausing || undefined} disabled={!!pending.autopilot} onclick={() => autopilot(working ? 'pause-after' : 'pause')}>

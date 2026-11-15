@@ -451,9 +451,39 @@ export interface AutopilotStatus {
     provider?: Provider;
     /** The card whose chat (and branch) this one continues. */
     chatOf?: string;
+    /** Where the card is in its run, which decides what can be done to it right now. */
+    phase?: TaskPhase;
+    /** A note of yours that waits for the card's next run (shortened). */
+    note?: string;
   } | null;
+  /**
+   * Unfinished cards that are not running and not the one in `current`: set aside until their provider has room
+   * again, waiting for the checkout, or paused along with autopilot. Each can be skipped, stopped, taken as it is or left a note.
+   */
+  waiting: WaitingTask[];
   effort: AutopilotEffort;
   provider: AutopilotProvider;
+}
+
+/**
+ * Where a running card is: 'starting' (its branch, and whether it continues another card's chat), 'ideas' (the
+ * Icebox is being topped up before it), 'working' (the AI implements or repairs), 'checking' (the AI goes over
+ * its own work), 'reviewing' (the other provider does), 'testing' (the project's tests), 'committing'.
+ */
+export type TaskPhase = 'starting' | 'ideas' | 'working' | 'checking' | 'reviewing' | 'testing' | 'committing';
+
+export interface WaitingTask {
+  taskId: number;
+  projectId: number;
+  title: string;
+  /** What it waits for. */
+  why: string;
+  /** What it runs on, e.g. "opus/high". */
+  pick?: string;
+  provider?: Provider;
+  /** The check of its work is still to come when it continues. */
+  checkOwed: boolean;
+  note?: string;
 }
 
 /**
@@ -703,6 +733,8 @@ export interface BranchChange {
   wip: boolean;
   /** Finished and tested: selected by default. */
   ready: boolean;
+  /** Why the branch can't be merged yet (unfinished work on it, or a card that isn't in Testing or Done), if it can't. */
+  hold: string | null;
 }
 
 export interface ChangesView {
@@ -712,8 +744,10 @@ export interface ChangesView {
   startsFrom: string | null;
   /** Remote to push to, null when the repo has none. */
   remote: string | null;
-  /** Commits on the base branch that the remote doesn't have yet. */
+  /** Commits on the base branch that the remote doesn't have yet; without a remote, the ones Clauto merged there. */
   unpushed: CommitInfo[];
+  /** The last merge, while it can still be taken back: nothing was pushed or committed on top of it. */
+  undo: { cards: string[]; commits: number; at: number } | null;
   branches: BranchChange[];
   /** Why merging and pushing isn't possible right now, if it isn't. */
   blocker: string | null;
@@ -750,6 +784,10 @@ export interface ShipJob {
   conflicts: MergeConflict[];
   pushed: boolean;
   error: string | null;
+  /** The end of what the tests printed, when they failed on the merged result. */
+  output?: string | null;
+  /** The user asked to cancel; the merge stops at its next step. */
+  cancelling?: boolean;
 }
 
 /**

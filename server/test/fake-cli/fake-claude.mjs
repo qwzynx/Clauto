@@ -21,7 +21,8 @@
 //   [split]        -> writes a.txt and b.txt and proposes two commits (one with a co-author line to strip)
 //   [own-file]     -> writes its work to <session>.txt instead of work.txt, so branches don't conflict
 //   [needs-input] also leaves partial work in partial.txt
-//   --json-schema asking for "ideas" -> that many Icebox ideas; none when a card on the board has [bad-ideas]
+//   --json-schema asking for "ideas" -> that many Icebox ideas; none when a card on the board has [bad-ideas],
+//     and only after FAKE_SLOW_MS when one has [slow-ideas]
 //   --json-schema asking for "related" -> whether the new card continues the earlier one: yes when the new card has [related]
 //     (the earlier card's text is not looked at); [chain-error] in the new card makes that run fail
 //   [big-chat]     -> reports a chat of 90000 tokens (else 1150) on its assistant messages
@@ -101,6 +102,8 @@ if (val('--json-schema')?.includes('"resolved"')) {
 // Icebox ideas: as many as the schema asks for. The prompt lists the board's cards, so task markers don't apply.
 const schema = val('--json-schema') ? JSON.parse(val('--json-schema')) : null;
 if (schema?.properties?.ideas) {
+  // A card on the board with [slow-ideas] makes this run take a while, so it can be skipped.
+  if (prompt.includes('[slow-ideas]')) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_SLOW_MS ?? 4000)));
   const n = schema.properties.ideas.minItems;
   const ideas = prompt.includes('[bad-ideas]') ? [] : Array.from({ length: n }, (_, i) => ({ title: `Idea ${session.slice(0, 4)}-${i + 1}`, details: `Why idea ${i + 1} helps.` }));
   const reset = Math.floor(Date.now() / 1000) + 3 * 3600;

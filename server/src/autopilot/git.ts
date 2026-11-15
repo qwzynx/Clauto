@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import path, { resolve } from 'node:path';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { canonical } from '../paths.ts';
 import { isWin } from '../platform.ts';
 import { chatTag } from './branches.ts';
@@ -22,10 +22,38 @@ export function git(cwd: string, args: string[], opts: { raw?: boolean } = {}): 
   });
 }
 
+/** A command as an error names it: each argument short and on one line, so a long commit message doesn't crowd out what git said. */
+function brief(args: string[]): string {
+  return args
+    .map((a) => {
+      const line = a.split('\n')[0];
+      return line.length > 60 ? `${line.slice(0, 59)}…` : line;
+    })
+    .join(' ');
+}
+
 async function ok(cwd: string, args: string[], opts: { raw?: boolean } = {}): Promise<string> {
   const r = await git(cwd, args, opts);
-  if (r.code !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.err || r.out}`);
+  if (r.code !== 0) throw new Error(`git ${brief(args)} failed: ${r.err || r.out}`);
   return r.out;
+}
+
+/**
+ * `git commit` said no: one of the repository's hooks (a linter, tests, a rule for commit messages) refused it,
+ * or signing failed. `output` is what it printed, which is what has to be fixed.
+ */
+export class CommitRefused extends Error {
+  output: string;
+  constructor(output: string) {
+    super(`The repository refused the commit: ${output}`);
+    this.output = output;
+  }
+}
+
+async function commit(dir: string, message: string, temporary = false): Promise<void> {
+  // A commit that is only a place to keep work for now (WIP, parked) isn't one for the repo's hooks to judge.
+  const r = await git(dir, ['commit', '-q', ...(temporary ? ['--no-verify'] : []), '-m', message]);
+  if (r.code !== 0) throw new CommitRefused(r.err || r.out || 'git commit failed without saying why');
 }
 
 export async function isRepo(dir: string): Promise<boolean> {
@@ -203,8 +231,7 @@ export async function commitAll(dir: string, message: string, exclude: string[],
   for (const f of exclude) await git(dir, ['--literal-pathspecs', 'reset', '-q', '--', f]);
   const staged = await git(dir, ['diff', '--cached', '--quiet']);
   if (staged.code === 0) return null;
-  // A commit that is only a place to keep work for now (WIP, parked) isn't one for the repo's hooks to judge.
-  await ok(dir, ['commit', '-q', ...(temporary ? ['--no-verify'] : []), '-m', cleanMessage(message)]);
+  await commit(dir, cleanMessage(message), temporary);
   return ok(dir, ['rev-parse', '--short', 'HEAD']);
 }
 
@@ -219,13 +246,13 @@ export const MAX_PLANNED_COMMITS = 4;
  * Commit the working tree as the AI proposed: one commit per group of files, in order.
  * Whatever no group claimed goes into the last commit, so a plan never adds a stray
  * extra commit. Without a plan everything becomes one commit with `fallback`.
- * Returns the short shas, oldest first.
+ * Returns the short shas, oldest first, and the README files whose changes were undone instead of committed.
  */
-export async function commitPlan(dir: string, plan: PlannedCommit[], fallback: string, trailer: string, exclude: string[]): Promise<string[]> {
+export async function commitPlan(dir: string, plan: PlannedCommit[], fallback: string, trailer: string, exclude: string[]): Promise<{ shas: string[]; undone: string[] }> {
   // Start from an empty index; only what each commit claims is staged. Paths are relative to the repo's top folder.
   dir = await topLevel(dir);
   await ok(dir, ['reset', '-q']);
-  await restoreProtected(dir, exclude);
+  const undone = await restoreProtected(dir, exclude);
   const groups = plan.slice(0, MAX_PLANNED_COMMITS);
   const shas: string[] = [];
   const withTrailer = (m: string) => `${cleanMessage(m)}\n\n${trailer}`;
@@ -241,12 +268,14 @@ export async function commitPlan(dir: string, plan: PlannedCommit[], fallback: s
     const files = dirty.filter((d) => wanted.some((w) => d === w || d.startsWith(w.endsWith('/') ? w : `${w}/`)));
     if (!files.length) continue;
     for (let j = 0; j < files.length; j += 100) await ok(dir, ['--literal-pathspecs', 'add', '-A', '--', ...files.slice(j, j + 100)]);
-    await ok(dir, ['commit', '-q', '-m', withTrailer(groups[i].message)]);
+    // Reported as changed but with nothing git can stage (a submodule with untracked files in it, say): no commit to make.
+    if ((await git(dir, ['diff', '--cached', '--quiet'])).code === 0) continue;
+    await commit(dir, withTrailer(groups[i].message));
     shas.push(await ok(dir, ['rev-parse', '--short', 'HEAD']));
   }
   const rest = await commitAll(dir, withTrailer(fallback), exclude);
   if (rest) shas.push(rest);
-  return shas;
+  return { shas, undone };
 }
 
 function normPath(p: string): string {
@@ -354,25 +383,43 @@ export async function deleteBranch(dir: string, branch: string): Promise<void> {
   await ok(dir, ['branch', '-q', '-d', branch]);
 }
 
+/**
+ * Delete a card branch whose commits are all on `into`. Unlike `git branch -d`, this doesn't ask the branch's
+ * upstream: a branch Clauto pushed and then replayed onto the base branch is merged, whatever its old remote copy holds.
+ */
+export async function deleteMergedBranch(dir: string, branch: string, into: string): Promise<void> {
+  if (!branch.startsWith('clauto/')) throw new Error(`refusing to delete non-clauto branch ${branch}`);
+  if (!(await isAncestor(dir, branch, into))) throw new Error(`${branch} has work that is not on ${into}`);
+  await ok(dir, ['branch', '-q', '-D', branch]);
+}
+
+/** The remotes that hold a copy of `branch`, by what was last fetched or pushed. */
+export async function remoteCopies(dir: string, branch: string): Promise<string[]> {
+  const refs = new Set((await ok(dir, ['for-each-ref', '--format=%(refname)', 'refs/remotes/'])).split('\n'));
+  return (await ok(dir, ['remote'])).split('\n').filter((remote) => remote && refs.has(`refs/remotes/${remote}/${branch}`));
+}
+
 /** Delete a discarded card branch, including copies Clauto pushed to a remote. */
 export async function discardBranch(dir: string, branch: string): Promise<void> {
   if (!branch.startsWith('clauto/')) throw new Error(`refusing to delete non-clauto branch ${branch}`);
-  const refs = new Set((await ok(dir, ['for-each-ref', '--format=%(refname)', 'refs/remotes/'])).split('\n'));
-  const remotes = (await ok(dir, ['remote'])).split('\n').filter((remote) => remote && refs.has(`refs/remotes/${remote}/${branch}`));
   // Remote failure must leave the local branch and card available for another discard attempt.
-  for (const remote of remotes) {
-    const ref = `refs/heads/${branch}`;
-    const found = await git(dir, ['ls-remote', '--exit-code', '--heads', remote, ref]);
-    if (found.code === 2) {
-      // Already deleted elsewhere: remove the stale tracking ref as well.
-      await ok(dir, ['update-ref', '-d', `refs/remotes/${remote}/${branch}`]);
-    } else if (found.code !== 0) {
-      throw new Error(`Could not check ${remote}/${branch}: ${found.err || found.out}`);
-    } else {
-      await ok(dir, ['push', remote, '--delete', ref]);
-    }
-  }
+  for (const remote of await remoteCopies(dir, branch)) await deleteRemoteCopy(dir, remote, branch);
   await ok(dir, ['branch', '-q', '-D', branch]);
+}
+
+/** Delete a card branch's copy on `remote`; one that is already gone there only loses its stale tracking ref. */
+export async function deleteRemoteCopy(dir: string, remote: string, branch: string): Promise<void> {
+  if (!branch.startsWith('clauto/')) throw new Error(`refusing to delete non-clauto branch ${branch}`);
+  const ref = `refs/heads/${branch}`;
+  const found = await git(dir, ['ls-remote', '--exit-code', '--heads', remote, ref]);
+  if (found.code === 2) {
+    // Already deleted elsewhere: remove the stale tracking ref as well.
+    await ok(dir, ['update-ref', '-d', `refs/remotes/${remote}/${branch}`]);
+  } else if (found.code !== 0) {
+    throw new Error(`Could not check ${remote}/${branch}: ${found.err || found.out}`);
+  } else {
+    await ok(dir, ['push', remote, '--delete', ref]);
+  }
 }
 
 /** A remote branch already holds `sha`. */
@@ -381,22 +428,58 @@ export async function onRemote(dir: string, sha: string): Promise<boolean> {
 }
 
 /**
+ * Before `git rebase`: Clauto's own uncommitted edits to a tracked file (a board kept inside the repo, which it
+ * rewrites on every card move) are set aside for the rebase and put back after it, or when it is aborted.
+ * Without this git refuses to rebase at all.
+ */
+export const AUTOSTASH = ['-c', 'rebase.autoStash=true'];
+
+/**
  * Take one commit out of a card branch by replaying the commits after it onto its parent.
  * Leaves the branch checked out. False, with the branch as it was, when they no longer apply without it.
  */
 export async function dropCommit(dir: string, branch: string, sha: string): Promise<boolean> {
   if (!branch.startsWith('clauto/')) throw new Error(`refusing to rewrite non-clauto branch ${branch}`);
-  const r = await git(dir, ['rebase', '-q', '--onto', `${sha}^`, sha, branch]);
+  const r = await git(dir, [...AUTOSTASH, 'rebase', '-q', '--onto', `${sha}^`, sha, branch]);
   if (r.code === 0) return true;
   await git(dir, ['rebase', '--abort']);
   return false;
 }
 
+/**
+ * Change the message of one commit on a card branch. The commit is rewritten and the ones after it are replayed
+ * on it unchanged; its `Card:` trailer is kept. Leaves the branch checked out. Throws, with the branch as it
+ * was, when git refuses (a hook that judges commit messages, say).
+ */
+export async function rewordCommit(dir: string, branch: string, sha: string, message: string): Promise<void> {
+  if (!branch.startsWith('clauto/')) throw new Error(`refusing to rewrite non-clauto branch ${branch}`);
+  const text = message.replace(/\r\n?/g, '\n').trim();
+  if (!text) throw new Error('A commit needs a message.');
+  const full = await ok(dir, ['rev-parse', '--verify', `${sha}^{commit}`]);
+  const old = await ok(dir, ['log', '-1', '--format=%B', full]);
+  const trailer = old.split('\n').find((l) => /^Card: \S+$/.test(l.trim()));
+  const next = trailer && !text.split('\n').some((l) => l.trim() === trailer.trim()) ? `${text}\n\n${trailer.trim()}` : text;
+  await ok(dir, ['checkout', '-q', '--detach', full]);
+  try {
+    const r = await git(dir, ['commit', '-q', '--amend', '--allow-empty', '-m', next]);
+    if (r.code !== 0) throw new CommitRefused(r.err || r.out || 'git commit failed without saying why');
+    const amended = await ok(dir, ['rev-parse', 'HEAD']);
+    const replay = await git(dir, [...AUTOSTASH, 'rebase', '-q', '--onto', amended, full, branch]);
+    if (replay.code !== 0) {
+      await git(dir, ['rebase', '--abort']);
+      throw new Error(`git could not replay the commits after it: ${replay.err || replay.out}`);
+    }
+  } finally {
+    if ((await currentBranch(dir).catch(() => '')) !== branch) await git(dir, ['checkout', '-q', branch]);
+  }
+}
+
 /** Undo a commit without rewriting history. Abort our own revert if it conflicts. */
-export async function revertCommit(dir: string, sha: string): Promise<void> {
+export async function revertCommit(dir: string, sha: string, ignore: string[] = []): Promise<void> {
   // Never abort an operation the user had already started.
   if (await gitOperation(dir)) throw new Error('A Git operation is already in progress. Finish or abort it first.');
-  if ((await dirtyFiles(dir)).length) throw new Error('Commit or stash uncommitted changes before reverting.');
+  // `ignore`: Clauto's own files (a board inside the repo), whose uncommitted card moves are not the user's work in progress.
+  if ((await dirtyFiles(dir, ignore)).length) throw new Error('Commit or stash uncommitted changes before reverting.');
   const parents = (await ok(dir, ['rev-list', '--parents', '-n', '1', sha])).split(/\s+/);
   // A merge is undone relative to the branch it was merged into.
   const result = await git(dir, ['revert', '--no-edit', ...(parents.length > 2 ? ['-m', '1'] : []), sha]);
@@ -449,6 +532,68 @@ export async function isAncestor(dir: string, a: string, b: string): Promise<boo
 
 export async function revParse(dir: string, ref: string): Promise<string> {
   return ok(dir, ['rev-parse', ref]);
+}
+
+/** Where the checkout is, to come back to later: its branch, or the commit itself when HEAD is detached. */
+export async function position(dir: string): Promise<string> {
+  const branch = await currentBranch(dir);
+  return branch === 'HEAD' ? revParse(dir, 'HEAD') : branch;
+}
+
+/** Go back to where position() said the checkout was, if that is still there. Never throws: where the repo is left is told by its state. */
+export async function goBack(dir: string, to: string | null): Promise<void> {
+  if (!to) return;
+  try {
+    if ((await position(dir)) === to) return;
+    const there = /^[0-9a-f]{40}$/.test(to) ? await refExists(dir, `${to}^{commit}`) : await branchExists(dir, to);
+    if (there) await git(dir, ['checkout', '-q', to]);
+  } catch {
+    // the repo stays where it is
+  }
+}
+
+/**
+ * Move the checked-out branch back to `ref` and drop whatever changed in the working tree since, except `keep`:
+ * Clauto's own files (a board inside the repo) stay as they are on disk, tracked or not.
+ */
+export async function resetKeeping(dir: string, ref: string, keep: string[]): Promise<void> {
+  const root = await topLevel(dir);
+  const saved: [string, Buffer][] = [];
+  for (const f of keep) {
+    try {
+      saved.push([resolve(root, f), readFileSync(resolve(root, f))]);
+    } catch {
+      // not there: nothing to keep
+    }
+  }
+  await ok(root, ['reset', '-q', '--hard', ref]);
+  for (const [file, data] of saved) {
+    let now: Buffer | null = null;
+    try {
+      now = readFileSync(file);
+    } catch {
+      // the reset removed it
+    }
+    if (!now || !now.equals(data)) writeFileSync(file, data);
+  }
+}
+
+/** Files git doesn't track and isn't told to ignore, relative to the repo's top folder. */
+export async function untrackedFiles(dir: string): Promise<string[]> {
+  const root = await topLevel(dir);
+  return (await ok(root, ['ls-files', '--others', '--exclude-standard', '-z'], { raw: true })).split('\0').filter(Boolean);
+}
+
+/** One file's changes on `ref` since it left `base`, as a unified diff; cut off after `max` characters. */
+export async function fileDiff(dir: string, base: string, ref: string, file: string, max = 200_000): Promise<{ diff: string; truncated: boolean }> {
+  const root = await topLevel(dir);
+  const out = await ok(root, ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '-M', `${base}...${ref}`, '--', file], { raw: true });
+  return out.length > max ? { diff: out.slice(0, max), truncated: true } : { diff: out, truncated: false };
+}
+
+/** A commit's full message. */
+export async function commitMessage(dir: string, sha: string): Promise<string> {
+  return ok(dir, ['log', '-1', '--format=%B', `${sha}^{commit}`]);
 }
 
 export { ok as gitOk };
