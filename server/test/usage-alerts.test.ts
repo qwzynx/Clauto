@@ -89,7 +89,7 @@ test('the reminder before a reset comes once, despite a reset time that wobbles'
 });
 
 test('the reminder can be only for a window with room left', () => {
-  const { r, sent, alerts } = rig({ windowSoonMin: 30, windowSoonUnderPct: 50, windowAt: [] });
+  const { r, sent, alerts } = rig({ windowSoonMin: 30, windowMaxPct: 50, windowAt: [] });
   alerts.check();
   r.now = T0 + 2 * H - 20 * MIN;
   r.window = { usedPct: 70, resetsAt: T0 + 2 * H };
@@ -190,4 +190,68 @@ test('levels are told again in the next window', () => {
   alerts.check();
   assert.equal(sent.length, 2);
   assert.ok(sent.every((s) => s.event === 'level'));
+});
+
+test('a minimum keeps quiet windows quiet: no reset or reminder below it', () => {
+  const { r, sent, alerts } = rig({ windowMinPct: 20, windowSoonMin: 15, windowAt: [] });
+  r.window = { usedPct: 5, resetsAt: T0 + 2 * H };
+  alerts.check();
+  r.now = T0 + 2 * H - 10 * MIN;
+  alerts.check();
+  r.now = T0 + 2 * H + MIN;
+  r.window = { usedPct: 0, resetsAt: null };
+  alerts.check();
+  assert.equal(sent.length, 0);
+});
+
+test('the 5-hour window and the week each have their own range', () => {
+  const { r, sent, alerts } = rig({ windowAt: [50, 90], windowMinPct: 60, windowMaxPct: 100, weekAt: [50, 90], weekMinPct: 0, weekMaxPct: 60, windowSoonMin: 0 });
+  alerts.check();
+  r.window = { usedPct: 55, resetsAt: T0 + 2 * H };
+  r.week = { usedPct: 55, resetsAt: T0 + 3 * 24 * H };
+  alerts.check();
+  assert.deepEqual(sent.map((s) => s.title), ["Claude is at 55% of its week"], 'the window passed 50, below its minimum');
+  r.window = { usedPct: 92, resetsAt: T0 + 2 * H };
+  r.week = { usedPct: 92, resetsAt: T0 + 3 * 24 * H };
+  alerts.check();
+  assert.deepEqual(sent.slice(1).map((s) => s.title), ['Claude is at 92% of its 5-hour window'], 'the week passed 90, above its maximum');
+  // Back within the range, the levels passed above it don't arrive late.
+  r.week = { usedPct: 58, resetsAt: T0 + 3 * 24 * H };
+  alerts.check();
+  assert.equal(sent.length, 2);
+});
+
+test('a jump past the maximum tells nothing, though it passed a level inside the range', () => {
+  const { r, sent, alerts } = rig({ weekAt: [50, 80], weekMaxPct: 60, windowAt: [] });
+  alerts.check();
+  r.week = { usedPct: 85, resetsAt: T0 + 3 * 24 * H };
+  alerts.check();
+  assert.equal(sent.length, 0);
+});
+
+test('above the maximum a reset stays quiet, but a lifted limit is still told', () => {
+  const { r, sent, alerts } = rig({ windowAt: [], windowMaxPct: 70, windowSoonMin: 0 });
+  r.window = { usedPct: 85, resetsAt: T0 + H };
+  alerts.check();
+  r.now = T0 + H + MIN;
+  r.window = { usedPct: 0, resetsAt: null };
+  alerts.check();
+  assert.equal(sent.length, 0);
+  r.window = { usedPct: 100, resetsAt: T0 + 6 * H };
+  r.limitedUntil = T0 + 6 * H;
+  alerts.check();
+  r.now = T0 + 6 * H + MIN;
+  r.window = { usedPct: 0, resetsAt: null };
+  r.limitedUntil = null;
+  alerts.check();
+  assert.deepEqual(sent.map((s) => s.title), ['Claude is back: its 5-hour window reset']);
+});
+
+test("a reminder's old \"at most\" setting becomes the range's maximum", () => {
+  const db = new Db(join(root, `m${++n}.db`));
+  db.setMeta('settings', { usageAlerts: { windowSoonMin: 20, windowSoonUnderPct: 70, weekSoonUnderPct: 100 } });
+  const a = db.getSettings().usageAlerts;
+  assert.equal(a.windowSoonMin, 20);
+  assert.deepEqual([a.windowMinPct, a.windowMaxPct, a.weekMinPct, a.weekMaxPct], [0, 70, 0, 100]);
+  assert.equal('windowSoonUnderPct' in a, false);
 });

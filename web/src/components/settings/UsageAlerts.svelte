@@ -8,8 +8,8 @@
 
   let { on = $bindable(false), alerts = $bindable() }: { on: boolean; alerts: Settings['usageAlerts'] } = $props();
 
-  type NumKey = 'windowSoonMin' | 'weekSoonHours' | 'windowSoonUnderPct' | 'weekSoonUnderPct';
-  const RANGE: Record<NumKey, [number, number]> = { windowSoonMin: [0, 240], weekSoonHours: [0, 72], windowSoonUnderPct: [1, 100], weekSoonUnderPct: [1, 100] };
+  type NumKey = 'windowSoonMin' | 'weekSoonHours' | 'windowMinPct' | 'windowMaxPct' | 'weekMinPct' | 'weekMaxPct';
+  const RANGE: Record<NumKey, [number, number]> = { windowSoonMin: [0, 240], weekSoonHours: [0, 72], windowMinPct: [0, 100], windowMaxPct: [0, 100], weekMinPct: [0, 100], weekMaxPct: [0, 100] };
 
   // A half-typed number leaves the saved one in place; leaving the field shows what will be saved.
   function setNum(k: NumKey, e: Event) {
@@ -28,11 +28,11 @@
   }
   const showLevels = (k: 'windowAt' | 'weekAt') => (e: Event) => ((e.currentTarget as HTMLInputElement).value = levelText(alerts[k]));
 
-  const soonWindow = $derived(
-    alerts.windowSoonMin > 0
-      ? `${alerts.windowSoonMin} min before${alerts.windowSoonUnderPct < 100 ? `, when at most ${alerts.windowSoonUnderPct}% is used` : ''}`
-      : 'Off',
-  );
+  // The ranges in words, under the fields: what is sent and what stays quiet.
+  const rangeText = (min: number, max: number) =>
+    min <= 0 && max >= 100 ? 'every alert' : min > max ? '' : max >= 100 ? `from ${min}% used` : min <= 0 ? `up to ${max}% used` : `between ${min}% and ${max}% used`;
+  const windowBad = $derived(alerts.windowMinPct > alerts.windowMaxPct);
+  const weekBad = $derived(alerts.weekMinPct > alerts.weekMaxPct);
 </script>
 
 <div class="ua">
@@ -54,21 +54,17 @@
           <label class="lbl" for="ua-win-soon">5-hour window</label>
           <div class="ctl">
             <div class="input-group n"><input id="ua-win-soon" class="input tabular" type="number" inputmode="numeric" min="0" max="240" value={alerts.windowSoonMin} oninput={(e) => setNum('windowSoonMin', e)} onblur={showNum('windowSoonMin')} /><span class="input-adorn" aria-hidden="true">min</span></div>
-            <span class="joint">before, if at most</span>
-            <div class="input-group n"><input id="ua-win-under" aria-label="Only if at most this much of the 5-hour window is used" class="input tabular" type="number" inputmode="numeric" min="1" max="100" value={alerts.windowSoonUnderPct} disabled={alerts.windowSoonMin === 0} oninput={(e) => setNum('windowSoonUnderPct', e)} onblur={showNum('windowSoonUnderPct')} /><span class="input-adorn" aria-hidden="true">%</span></div>
-            <span class="joint">is used</span>
+            <span class="joint">before it resets</span>
           </div>
           <label class="lbl" for="ua-week-soon">Week</label>
           <div class="ctl">
             <div class="input-group n"><input id="ua-week-soon" class="input tabular" type="number" inputmode="numeric" min="0" max="72" value={alerts.weekSoonHours} oninput={(e) => setNum('weekSoonHours', e)} onblur={showNum('weekSoonHours')} /><span class="input-adorn" aria-hidden="true">h</span></div>
-            <span class="joint">before, if at most</span>
-            <div class="input-group n"><input id="ua-week-under" aria-label="Only if at most this much of the week is used" class="input tabular" type="number" inputmode="numeric" min="1" max="100" value={alerts.weekSoonUnderPct} disabled={alerts.weekSoonHours === 0} oninput={(e) => setNum('weekSoonUnderPct', e)} onblur={showNum('weekSoonUnderPct')} /><span class="input-adorn" aria-hidden="true">%</span></div>
-            <span class="joint">is used</span>
+            <span class="joint">before it resets</span>
           </div>
         </div>
-        <p class="sample" aria-live="polite">
-          {#if alerts.windowSoonMin > 0}For example: <q>Claude's 5-hour window resets in {alerts.windowSoonMin} min · 30% used, 70% left to use before 14:00.</q>{:else}5-hour window: {soonWindow}.{/if}
-        </p>
+        {#if alerts.windowSoonMin > 0}
+          <p class="sample">For example: <q>Claude's 5-hour window resets in {alerts.windowSoonMin} min · 30% used, 70% left to use before 14:00.</q></p>
+        {/if}
       </div>
 
       <div class="group">
@@ -83,6 +79,24 @@
           <div class="ctl">
             <div class="input-group w"><input id="ua-week-at" class="input tabular" inputmode="numeric" placeholder="Off" value={levelText(alerts.weekAt)} oninput={(e) => setLevels('weekAt', e)} onblur={showLevels('weekAt')} /><span class="input-adorn" aria-hidden="true">%</span></div>
           </div>
+        </div>
+      </div>
+
+      <div class="group">
+        <p class="g-title">Only between</p>
+        <p class="note">
+          A window's alerts go out only while its usage is in this range: a reset by what it ended at, a reminder or a level by what is used then. Set a minimum to skip windows you barely used. A lifted limit is told above the maximum too.
+        </p>
+        <div class="grid">
+          {#each [['window', '5-hour window', 'windowMinPct', 'windowMaxPct', windowBad], ['week', 'Week', 'weekMinPct', 'weekMaxPct', weekBad]] as const as [id, label, lo, hi, bad] (id)}
+            <label class="lbl" for="ua-{id}-min">{label}</label>
+            <div class="ctl">
+              <div class="input-group n"><input id="ua-{id}-min" aria-label="{label}: minimum usage" aria-invalid={bad || undefined} class="input tabular" type="number" inputmode="numeric" min="0" max="100" value={alerts[lo]} oninput={(e) => setNum(lo, e)} onblur={showNum(lo)} /><span class="input-adorn" aria-hidden="true">%</span></div>
+              <span class="joint">to</span>
+              <div class="input-group n"><input id="ua-{id}-max" aria-label="{label}: maximum usage" aria-invalid={bad || undefined} class="input tabular" type="number" inputmode="numeric" min="0" max="100" value={alerts[hi]} oninput={(e) => setNum(hi, e)} onblur={showNum(hi)} /><span class="input-adorn" aria-hidden="true">%</span></div>
+              <span class="joint" class:err={bad} aria-live="polite">{bad ? 'The minimum is above the maximum.' : rangeText(alerts[lo], alerts[hi])}</span>
+            </div>
+          {/each}
         </div>
       </div>
     </div>
@@ -147,6 +161,9 @@
   .joint {
     font-size: calc(13px * var(--fs, 1));
     color: var(--ink-2);
+  }
+  .joint.err {
+    color: var(--critical-ink);
   }
   .input-group.n {
     width: 96px;

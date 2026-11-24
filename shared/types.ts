@@ -268,11 +268,17 @@ export interface UsageAlerts {
   weekReset: boolean;
   /** Minutes before a 5-hour window resets to remind you; 0 = off. */
   windowSoonMin: number;
-  /** Remind only when at most this much of the window is used, so there is some left to use; 100 = always. */
-  windowSoonUnderPct: number;
   /** Hours before the week resets to remind you; 0 = off. */
   weekSoonHours: number;
-  weekSoonUnderPct: number;
+  /**
+   * The usage range a 5-hour window's alerts are sent in (0 … 100, min ≤ max): a reset by what the window ended at,
+   * a reminder or a level by what is used then. A limit lifting is told above the maximum too.
+   */
+  windowMinPct: number;
+  windowMaxPct: number;
+  /** The same for the week. */
+  weekMinPct: number;
+  weekMaxPct: number;
   /** Tell when a 5-hour window's usage passes each of these percentages (once each per window). */
   windowAt: number[];
   /** The same for the week. */

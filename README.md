@@ -474,8 +474,9 @@ The events themselves are chosen once under **What they're about** and go to eve
 **Usage alerts.** Switched on under *What they're about*, they tell you about each provider's limits, whether or not autopilot is running:
 
 - **Resets.** A 5-hour window or the week reset, with what it ended at; when the provider had cut you off, that the limit is lifted.
-- **Before a reset.** A reminder some minutes before a 5-hour window resets (15 by default) or some hours before the week does (off by default), with how much is left to use. It can be kept for a window with room left, such as at most 70% used.
+- **Before a reset.** A reminder some minutes before a 5-hour window resets (15 by default) or some hours before the week does (off by default), with how much is left to use.
 - **Usage levels.** When a 5-hour window or the week passes a percentage you choose (90% and 80% by default, up to five each), once per window.
+- **Only between.** A minimum and a maximum usage for the 5-hour window, and another pair for the week (0% to 100% by default). Alerts go out only inside the range: a reset by what the window ended at, a reminder or a level by what is used then. A minimum of 20% skips resets and reminders for windows you barely touched; a maximum of 70% keeps the reminders for windows with room left. A lifted limit is told above the maximum too.
 
 Clauto checks every half minute. It remembers what it told across restarts, so an alert doesn't come twice, and a reset that happened while Clauto was stopped isn't sent late. With resets switched on, autopilot's own *Usage limit reset* notice is left out, so it isn't said twice.
 

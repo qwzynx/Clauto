@@ -244,6 +244,8 @@
 
   const problems = $derived.by(() => {
     const out: { id: string; label: string; msg: string }[] = [];
+    if (s.notifications.usage && s.usageAlerts.windowMinPct > s.usageAlerts.windowMaxPct) out.push({ id: 'ua-window-min', label: 'Usage alerts, 5-hour window', msg: 'The minimum is above the maximum.' });
+    if (s.notifications.usage && s.usageAlerts.weekMinPct > s.usageAlerts.weekMaxPct) out.push({ id: 'ua-week-min', label: 'Usage alerts, week', msg: 'The minimum is above the maximum.' });
     if (s.billing === 'api') {
       if (!(Number(s.apiWindowUsd) >= 0.1)) out.push({ id: 'usd-window', label: 'Per 5-hour window', msg: 'Enter at least $0.10.' });
       if (!(Number(s.apiWeekUsd) >= 0.1)) out.push({ id: 'usd-week', label: 'Per week', msg: 'Enter at least $0.10.' });

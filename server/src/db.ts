@@ -118,6 +118,20 @@ const MIGRATIONS: string[] = [
    CREATE INDEX tasks_project_state ON tasks(project_id, state);`,
 ];
 
+/**
+ * Usage alert settings with their defaults. Before the min/max ranges, a reminder had only its own "at most this much
+ * used" (windowSoonUnderPct, weekSoonUnderPct): it becomes the range's maximum.
+ */
+function usageAlertsOf(stored: Partial<Settings['usageAlerts']> & { windowSoonUnderPct?: number; weekSoonUnderPct?: number } = {}): Settings['usageAlerts'] {
+  const { windowSoonUnderPct, weekSoonUnderPct, ...rest } = stored;
+  return {
+    ...DEFAULT_SETTINGS.usageAlerts,
+    ...(typeof windowSoonUnderPct === 'number' ? { windowMaxPct: windowSoonUnderPct } : {}),
+    ...(typeof weekSoonUnderPct === 'number' ? { weekMaxPct: weekSoonUnderPct } : {}),
+    ...rest,
+  };
+}
+
 export const DEFAULT_SETTINGS: Settings = {
   providers: ['claude'],
   defaultProvider: 'claude',
@@ -141,7 +155,7 @@ export const DEFAULT_SETTINGS: Settings = {
   startNextWindow: true,
   activeHours: { enabled: false, start: '23:00', end: '07:00' },
   notifications: { desktop: true, blocked: true, testing: true, done: false, limits: true, errors: true, info: false, usage: false },
-  usageAlerts: { windowReset: true, weekReset: true, windowSoonMin: 15, windowSoonUnderPct: 100, weekSoonHours: 0, weekSoonUnderPct: 100, windowAt: [90], weekAt: [80] },
+  usageAlerts: { windowReset: true, weekReset: true, windowSoonMin: 15, weekSoonHours: 0, windowMinPct: 0, windowMaxPct: 100, weekMinPct: 0, weekMaxPct: 100, windowAt: [90], weekAt: [80] },
   ladder: [
     { model: 'haiku', effort: 'low' },
     { model: 'haiku', effort: 'medium' },
@@ -294,7 +308,7 @@ export class Db {
       ...stored,
       activeHours: { ...DEFAULT_SETTINGS.activeHours, ...stored.activeHours },
       notifications: { ...DEFAULT_SETTINGS.notifications, ...stored.notifications },
-      usageAlerts: { ...DEFAULT_SETTINGS.usageAlerts, ...stored.usageAlerts },
+      usageAlerts: usageAlertsOf(stored.usageAlerts),
       ladder: stored.ladder?.length ? stored.ladder : DEFAULT_SETTINGS.ladder,
       codexLadder: stored.codexLadder?.length ? stored.codexLadder : codexLadderOf(codexModel),
       antigravityLadder: stored.antigravityLadder?.length ? stored.antigravityLadder : antigravityLadderOf(),

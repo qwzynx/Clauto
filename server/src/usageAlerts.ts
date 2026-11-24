@@ -126,7 +126,8 @@ export class UsageAlerts {
     const used = w.usedPct;
     const levels = span === 'window' ? a.windowAt : a.weekAt;
     const lead = span === 'window' ? a.windowSoonMin * 60_000 : a.weekSoonHours * 3600_000;
-    const under = span === 'window' ? a.windowSoonUnderPct : a.weekSoonUnderPct;
+    const [min, max] = span === 'window' ? [a.windowMinPct, a.windowMaxPct] : [a.weekMinPct, a.weekMaxPct];
+    const inRange = (v: number) => v >= min && v <= max;
     const sent: { title: string; body: string; more: UsageMore }[] = [];
     // Seen for the first time, or a different window than the one remembered: what's past is not news.
     const seed = (): Track => ({
@@ -142,7 +143,10 @@ export class UsageAlerts {
     let t: Track;
     if (!prev) t = seed();
     else if (prev.resetsAt !== null && now >= prev.resetsAt && !same) {
-      if ((span === 'window' ? a.windowReset : a.weekReset) && now - prev.resetsAt < STALE_MS) sent.push(this.reset(r, span, prev, c));
+      // A reset is told by what the window ended at; a limit lifting is news however much was used.
+      const ended = prev.pct ?? 0;
+      const told = prev.limited ? ended >= min : inRange(ended);
+      if ((span === 'window' ? a.windowReset : a.weekReset) && now - prev.resetsAt < STALE_MS && told) sent.push(this.reset(r, span, prev, c));
       // With no new window in the reading yet, its percentage is the old window's: not a level passed again.
       t = { resetsAt: reading, pct: used, told: reading === null && used !== null ? levels.filter((l) => used >= l) : [], soon: false, limited: !!r.limitedUntil };
     } else if (reading !== null && prev.resetsAt !== null && !same) t = seed();
@@ -152,14 +156,13 @@ export class UsageAlerts {
       // Usage that fell well back (a window with no reset time to go by) has the levels again.
       t.told = t.told.filter((l) => used >= l / 2 && levels.includes(l));
       const passed = levels.filter((l) => used >= l && !t.told.includes(l));
-      if (passed.length) {
-        sent.push(this.level(r, span, Math.max(...passed), used, reading, c, now));
-        t.told.push(...passed);
-      }
+      // Told only with the usage inside the range; either way they are marked, so they don't come later.
+      if (passed.length && inRange(used)) sent.push(this.level(r, span, Math.max(...passed), used, reading, c, now));
+      t.told.push(...passed);
     }
     if (reading !== null && lead > 0 && reading - now <= lead && !t.soon) {
       t.soon = true;
-      if ((used ?? 0) <= under) sent.push(this.soon(r, span, used, reading, c, now));
+      if (inRange(used ?? 0)) sent.push(this.soon(r, span, used, reading, c, now));
     }
     t.pct = used ?? t.pct;
     t.limited = !!r.limitedUntil;

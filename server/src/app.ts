@@ -1819,7 +1819,9 @@ function parseSettings(body: unknown, prev: Settings): Settings {
     for (const k of ['windowReset', 'weekReset'] as const) if (has(u, k)) a[k] = boolField(u[k], a[k]);
     if (has(u, 'windowSoonMin')) a.windowSoonMin = clamp(Math.round(number(u.windowSoonMin, 'usageAlerts.windowSoonMin')), 0, 240);
     if (has(u, 'weekSoonHours')) a.weekSoonHours = clamp(Math.round(number(u.weekSoonHours, 'usageAlerts.weekSoonHours')), 0, 72);
-    for (const k of ['windowSoonUnderPct', 'weekSoonUnderPct'] as const) if (has(u, k)) a[k] = clamp(Math.round(number(u[k], `usageAlerts.${k}`)), 1, 100);
+    for (const k of ['windowMinPct', 'windowMaxPct', 'weekMinPct', 'weekMaxPct'] as const) if (has(u, k)) a[k] = clamp(Math.round(number(u[k], `usageAlerts.${k}`)), 0, 100);
+    if (a.windowMinPct > a.windowMaxPct) throw new BadRequest('usageAlerts: the 5-hour window\'s minimum must not be above its maximum');
+    if (a.weekMinPct > a.weekMaxPct) throw new BadRequest('usageAlerts: the week\'s minimum must not be above its maximum');
     for (const k of ['windowAt', 'weekAt'] as const) {
       if (!has(u, k)) continue;
       const list = u[k];
