@@ -219,8 +219,10 @@ function create() {
     // Never takes the focus, so clicking it doesn't pull you out of a game or what you are typing in. On Linux
     // (X11) a window made unfocusable from the start loses its always-on-top: it is made so once it shows.
     focusable: linux,
-    // Kept out of Alt+Tab on Windows.
-    ...(process.platform === 'win32' ? { type: 'toolbar' } : {}),
+    // Kept out of Alt+Tab and the taskbar. On Linux skipTaskbar alone doesn't reach the window manager (it is asked
+    // before the window is mapped), so GNOME listed the widget as a window of its own in Alt+Tab, the dash and the
+    // overview; a toolbar window is left out of those from the start.
+    ...(process.platform === 'win32' || linux ? { type: 'toolbar' } : {}),
     resizable: false,
     minimizable: false,
     maximizable: false,
