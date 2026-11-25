@@ -85,7 +85,7 @@ function usageLines(p, now) {
   const lines = [
     limited(p, now)
       ? `${p.name} limit hit, back ${at(p.limitedUntil, now)}`
-      : `${p.name} ${pct(p.window.usedPct)} · ${p.window.resetsAt && p.window.resetsAt > now ? `resets ${at(p.window.resetsAt, now)}` : 'no active window'}`,
+      : `${p.name} ${pct(p.window.usedPct)} · ${p.window.resetsAt && p.window.resetsAt > now ? `resets ${at(p.window.resetsAt, now)}` : p.nextWindow ? `next window ${at(p.nextWindow.at, now)}` : 'no active window'}`,
     `   week ${pct(p.week.usedPct)}${p.week.resetsAt && p.week.resetsAt > now ? ` · ${at(p.week.resetsAt, now)}` : ''}`,
   ];
   if (p.error) lines.push(`   ${p.error}`);

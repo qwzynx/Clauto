@@ -602,3 +602,30 @@ test('autopilot effort: Auto follows the project, the other settings lean each c
   assert.deepEqual(choiceFor(project(), `${small} #haiku low`), { ...auto, model: 'haiku', effort: 'low' });
   assert.equal(new Autopilot(ctx()).status.effort, 'max');
 });
+
+test('on a window schedule, autopilot waits rather than start a window that would run past a goal', () => {
+  const now = Date.now();
+  const time = (ms: number) => {
+    const d = new Date(now + ms);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
+  const every = [0, 1, 2, 3, 4, 5, 6];
+  const on = (at: string, hold = true): Settings => ({
+    ...DEFAULT_SETTINGS,
+    windowStartHold: hold,
+    windowStart: { mode: 'schedule', goals: [{ id: 'home', at, leftMin: 300, days: every, label: 'Home' }], days: [] },
+  });
+  // A new window in 2 hours: a window started now would run 3 hours past it.
+  const risky = autopilotCtx(tmpDb(), () => on(time(2 * 3_600_000)));
+  const gate = new Autopilot(risky).gate(0, 'claude');
+  assert.equal(gate?.kind, 'plan');
+  assert.match(gate!.reason, /keeping your .* window \(New window at .*, Home\)/);
+  assert.ok(gate!.until <= now + 5 * 60_000 + 1000);
+  // In 7 hours: a whole window fits before it, so starting one now only runs it early.
+  assert.equal(new Autopilot(autopilotCtx(tmpDb(), () => on(time(7 * 3_600_000)))).gate(0, 'claude'), null);
+  // Switched off, or with a window already running (work inside it never moves the clock): no wait.
+  assert.equal(new Autopilot(autopilotCtx(tmpDb(), () => on(time(2 * 3_600_000), false))).gate(0, 'claude'), null);
+  const running = autopilotCtx(tmpDb(), () => on(time(2 * 3_600_000)));
+  (running.runner.usageFor('claude') as UsageTracker).applyRate(rate(20, 10, Math.floor((now + 3_600_000) / 1000) * 1000));
+  assert.equal(new Autopilot(running).gate(0, 'claude'), null);
+});

@@ -18,7 +18,7 @@ export interface UsageReading {
   limitedUntil: number | null;
 }
 
-export type UsageEvent = 'reset' | 'soon' | 'level';
+export type UsageEvent = 'reset' | 'soon' | 'level' | 'start' | 'slip';
 
 /** What a usage alert adds to a notice: its own emoji, priority and event name (see urlNotify.ts). */
 export interface UsageMore extends NoticeMore {

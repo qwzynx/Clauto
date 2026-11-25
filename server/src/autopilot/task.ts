@@ -36,6 +36,8 @@ export interface Ctx {
   notifier: Notifier;
   guard: PathGuard;
   settings: () => Settings;
+  /** When the window running on a provider ends, null with none (see WindowKicker.endsAt); without it, the reading alone decides. */
+  windowEndsAt?: (p: Provider) => number | null;
 }
 
 export interface TaskRow {

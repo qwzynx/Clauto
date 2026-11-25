@@ -11,6 +11,7 @@
   import { newPromptOn } from '../../lib/commands.svelte.ts';
   import { composerState } from '../composer/state.svelte.ts';
   import { instruments } from './pace.ts';
+  import { goalText, nextStart, scheduleFor, windowEndsAt } from '../../../../shared/windowPlan.ts';
 
   // One account in the instrument cluster: its window and week as dials, and beside them the three readings a
   // person typing prompts by hand keeps checking: how fast it is going, where that lands, and how fresh the numbers are.
@@ -90,8 +91,20 @@
         source,
       ];
     }
+    // On a window schedule with no window running, when the next one starts says more than a pace of nothing.
+    const sched = scheduleFor(s.settings, provider);
+    const next = sched.mode === 'schedule' && windowEndsAt(usage, app.minute) === null ? nextStart(sched, app.minute, null) : null;
     const rate = fc?.window.ratePerHour ?? null;
-    const pace: Readout = fc?.window.budgetAt
+    const goal = next?.anchor?.goal;
+    const pace: Readout = next
+      ? {
+          k: 'Next window',
+          v: aheadTime(Math.max(next.start, app.now), app.now),
+          sub: goal ? (goal.label || goalText(goal)) : 'lined up',
+          tip: goal ? `Clauto starts it for your goal: ${goalText(goal)}${goal.label ? ` (${goal.label})` : ''}` : "Clauto starts it so your next goal's window starts on time",
+          href: '#/settings/windows',
+        }
+      : fc?.window.budgetAt
       ? { k: 'Pace', v: `${pct(rate)}/h`, sub: `budget out ${clockTime(fc.window.budgetAt)}`, subWarn: true, tip: `Over the last 90 minutes; at this pace autopilot's budget runs out at ${clockTime(fc.window.budgetAt)}` }
       : fc?.window.limitAt
         ? { k: 'Pace', v: `${pct(rate)}/h`, sub: `full at ${clockTime(fc.window.limitAt)}`, subWarn: true, tip: `Over the last 90 minutes; at this pace the window is full at ${clockTime(fc.window.limitAt)}` }

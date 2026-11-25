@@ -213,6 +213,9 @@ test('the status reads like the phone one, with clock times instead of countdown
   assert.equal(off.title, 'Clauto is offline');
   assert.match(off.message, /^Stopped at 12:00\. The last status:/);
   assert.deepEqual(off.actions, []);
+  // On a window schedule with no window running, the next start instead of "no active window".
+  const sched = status({}, { providers: [{ provider: 'claude', name: 'Claude', window: { usedPct: 0, resetsAt: null } as never, week: { usedPct: 10, resetsAt: null } as never, limitedUntil: null, error: null, nextWindow: { at: T0 + 3 * H, goal: 'New window at 15:00' } }] });
+  assert.match(statusText(sched, clock).message, /^Claude 0% · next window 15:00\n/);
 });
 
 test('the live status replaces itself on ntfy, quietly, with buttons that reach Clauto', async () => {

@@ -71,9 +71,12 @@ import type {
   Rung,
   Settings,
   UrlNotifyPatch,
+  WindowGoal,
+  WindowSchedule,
 } from '../../shared/types.ts';
-import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, CHAT_MODES, CODEX_EFFORTS, EFFORTS, PROVIDERS, PROVIDER_SHORT } from '../../shared/types.ts';
+import { AUTOPILOT_EFFORTS, AUTOPILOT_PROVIDERS, CHAT_MODES, CODEX_EFFORTS, EFFORTS, PROVIDERS, PROVIDER_SHORT, WINDOW_START_MODES } from '../../shared/types.ts';
 import { planDays } from '../../shared/limits.ts';
+import { MAX_DAYS, MAX_GOALS, WINDOW_MIN, dateKey, goalText, nextStart, scheduleFor } from '../../shared/windowPlan.ts';
 
 const ROOT = repoRoot();
 /** How often usage is read: every minute. */
@@ -153,7 +156,8 @@ export function createApp(
     pushState();
   });
 
-  const ctx = { db, store, watcher, usage, estimator, calibrator, runner, hub, notifier, guard, settings };
+  // Whether a window is running is the kicker's to say: it also knows what ran on a provider just now.
+  const ctx = { db, store, watcher, usage, estimator, calibrator, runner, hub, notifier, guard, settings, windowEndsAt: (p: Provider) => kicker.endsAt(p) };
   const autopilot = new Autopilot(ctx);
   const shipper = new Shipper(ctx, autopilot);
   const previews = new Previewer(db, hub, join(dataDir(), 'previews'));
@@ -260,7 +264,8 @@ export function createApp(
     // Each provider's reading is taken once a minute: right after it, see whether its window has started (see WindowKicker).
     kicker.checkAll(due);
   }
-  const kicker = new WindowKicker(db, runner, settings);
+  // Starts windows (right after a reset, or on your schedule) and tells when the schedule starts one or slips.
+  const kicker = new WindowKicker(db, runner, settings, undefined, undefined, (title, body, more) => notifier.send('usage', title, body, more));
 
   /** A board just connected to a project: a plain list's tasks that are already ticked off go into its Done section. */
   function connectBoard(p: Project) {
@@ -337,12 +342,22 @@ export function createApp(
   }
 
   /** What the phone's live status notification shows (see live.ts). Read from memory and the board files, no Git. */
+  /** On a window schedule with no window running: when the next one starts, and the goal it is for ("New window at 18:00 · Home"). */
+  function nextWindowOf(p: Provider): { at: number; goal: string | null } | null {
+    const sched = scheduleFor(settings(), p);
+    if (sched.mode !== 'schedule' || kicker.endsAt(p) !== null) return null;
+    const w = nextStart(sched, Date.now(), null);
+    if (!w) return null;
+    const g = w.anchor?.goal;
+    return { at: w.start, goal: g ? `${goalText(g)}${g.label ? ` · ${g.label}` : ''}` : null };
+  }
+
   function liveStatus(): LiveBase {
     const s = settings();
     const projects = db.listProjects();
     const providers = s.providers.map((p) => {
       const u = p === 'claude' ? usage.state() : runner.usageFor(p).state();
-      return { provider: p, name: PROVIDER_SHORT[p], window: u.window, week: u.week, limitedUntil: u.rateLimitedUntil, error: runner.providerErrors[p] };
+      return { provider: p, name: PROVIDER_SHORT[p], window: u.window, week: u.week, limitedUntil: u.rateLimitedUntil, error: runner.providerErrors[p], nextWindow: nextWindowOf(p) };
     });
     const known = providers.map((p) => p.window.usedPct).filter((v): v is number => v !== null);
     const ap = autopilot.status;
@@ -1779,7 +1794,62 @@ function parseSettings(body: unknown, prev: Settings): Settings {
     next.retentionDays = days;
   }
   if (has(b, 'lookahead')) next.lookahead = clamp(Math.round(number(b.lookahead, 'lookahead')), 0, 3);
-  for (const k of ['perProviderLimits', 'resumeOnWeeklyReset', 'startNextWindow', 'startOnBoot', 'pacing', 'calibrate', 'escalate', 'selfCheck'] as const) if (has(b, k)) next[k] = boolField(b[k], prev[k]);
+  for (const k of ['perProviderLimits', 'resumeOnWeeklyReset', 'perProviderWindowStart', 'windowStartHold', 'startOnBoot', 'pacing', 'calibrate', 'escalate', 'selfCheck'] as const) if (has(b, k)) next[k] = boolField(b[k], prev[k]);
+
+  // A window schedule's goals: "at 08:00 have 180 minutes left", on the days listed (a date of its own lists none).
+  const goal = (v: unknown, key: string, ofDate: boolean): WindowGoal => {
+    const g = v as Record<string, unknown> | null;
+    if (!g || typeof g !== 'object' || Array.isArray(g)) throw new BadRequest(`${key} must be an object`);
+    if (typeof g.at !== 'string' || !HH_MM.test(g.at)) throw new BadRequest(`${key}.at must be a time like 08:00`);
+    const left = number(g.leftMin, `${key}.leftMin`);
+    if (!Number.isInteger(left) || left < 15 || left > WINDOW_MIN) throw new BadRequest(`${key}.leftMin must be a whole number of minutes from 15 to ${WINDOW_MIN}`);
+    const days = g.days ?? [];
+    if (!Array.isArray(days) || !days.every((d) => Number.isInteger(d) && d >= 0 && d <= 6)) throw new BadRequest(`${key}.days must list days from 0 (Monday) to 6 (Sunday)`);
+    if (!ofDate && !days.length) throw new BadRequest(`${key} needs at least one day`);
+    return {
+      id: typeof g.id === 'string' && /^[\w-]{1,40}$/.test(g.id) ? g.id : Math.random().toString(36).slice(2, 10),
+      at: g.at,
+      leftMin: left,
+      days: [...new Set(days as number[])].sort((x, y) => x - y),
+      label: typeof g.label === 'string' ? g.label.trim().slice(0, 40) : '',
+    };
+  };
+  const goals = (v: unknown, key: string, ofDate: boolean): WindowGoal[] => {
+    if (!Array.isArray(v) || v.length > MAX_GOALS) throw new BadRequest(`${key} must list up to ${MAX_GOALS} goals`);
+    const out = v.map((g, i) => goal(g, `${key}[${i}]`, ofDate));
+    const ids = new Set<string>();
+    for (const g of out) {
+      while (ids.has(g.id)) g.id = Math.random().toString(36).slice(2, 10);
+      ids.add(g.id);
+    }
+    return out;
+  };
+  const schedule = (v: unknown, key: string, into: WindowSchedule): WindowSchedule => {
+    const o = v as Record<string, unknown> | null;
+    if (!o || typeof o !== 'object' || Array.isArray(o)) throw new BadRequest(`${key} must be an object`);
+    const out = structuredClone(into);
+    if (has(o, 'mode')) out.mode = oneOf(o.mode, `${key}.mode`, WINDOW_START_MODES);
+    if (has(o, 'goals')) out.goals = goals(o.goals, `${key}.goals`, false);
+    if (has(o, 'days')) {
+      if (!Array.isArray(o.days) || o.days.length > MAX_DAYS) throw new BadRequest(`${key}.days must list up to ${MAX_DAYS} dates`);
+      const today = dateKey(Date.now());
+      const seen = new Set<string>();
+      out.days = [];
+      for (const [i, raw] of o.days.entries()) {
+        const d = raw as Record<string, unknown> | null;
+        const date = typeof d?.date === 'string' ? d.date : '';
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(new Date(`${date}T12:00:00`).getTime())) throw new BadRequest(`${key}.days[${i}].date must be a date like 2026-12-24`);
+        if (seen.has(date) || date < today) continue;
+        seen.add(date);
+        out.days.push({ date, goals: d!.goals === null ? null : goals(d!.goals, `${key}.days[${i}].goals`, true) });
+      }
+      out.days.sort((x, y) => (x.date < y.date ? -1 : 1));
+    }
+    return out;
+  };
+  for (const k of ['windowStart', 'codexWindowStart', 'antigravityWindowStart'] as const) if (has(b, k)) next[k] = schedule(b[k], k, prev[k]);
+  // An older page's one switch: on starts the next window right after a reset, off leaves it to your first message.
+  if (has(b, 'startNextWindow') && !has(b, 'windowStart')) next.windowStart.mode = boolField(b.startNextWindow, prev.windowStart.mode !== 'off') ? 'reset' : 'off';
 
   if (has(b, 'providers')) {
     if (!Array.isArray(b.providers) || !b.providers.length || !b.providers.every(isProvider)) throw new BadRequest(`providers must list at least one of ${PROVIDERS.join(', ')}`);
@@ -1816,7 +1886,7 @@ function parseSettings(body: unknown, prev: Settings): Settings {
     const u = b.usageAlerts as Record<string, unknown> | null;
     if (!u || typeof u !== 'object' || Array.isArray(u)) throw new BadRequest('usageAlerts must be an object');
     const a = { ...prev.usageAlerts };
-    for (const k of ['windowReset', 'weekReset'] as const) if (has(u, k)) a[k] = boolField(u[k], a[k]);
+    for (const k of ['windowReset', 'weekReset', 'windowStarted', 'scheduleSlipped'] as const) if (has(u, k)) a[k] = boolField(u[k], a[k]);
     if (has(u, 'windowSoonMin')) a.windowSoonMin = clamp(Math.round(number(u.windowSoonMin, 'usageAlerts.windowSoonMin')), 0, 240);
     if (has(u, 'weekSoonHours')) a.weekSoonHours = clamp(Math.round(number(u.weekSoonHours, 'usageAlerts.weekSoonHours')), 0, 72);
     for (const k of ['windowMinPct', 'windowMaxPct', 'weekMinPct', 'weekMaxPct'] as const) if (has(u, k)) a[k] = clamp(Math.round(number(u[k], `usageAlerts.${k}`)), 0, 100);

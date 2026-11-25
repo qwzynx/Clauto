@@ -332,6 +332,13 @@ test('settings: a bad field rejects the whole request and saves nothing', async 
     [{ economyNote: {} }, /economyNote/],
     [{ notifications: [] }, /notifications/],
     [{ windowBudgetPct: 50, activeHours: { start: 'nope' } }, /activeHours/], // the good field alongside is not applied either
+    [{ windowStart: { mode: 'sometimes' } }, /windowStart\.mode/],
+    [{ windowStart: { goals: [{ at: '8:00', leftMin: 180, days: [0] }] } }, /windowStart\.goals\[0\]\.at/],
+    [{ windowStart: { goals: [{ at: '08:00', leftMin: 400, days: [0] }] } }, /leftMin/],
+    [{ windowStart: { goals: [{ at: '08:00', leftMin: 180, days: [] }] } }, /at least one day/],
+    [{ windowStart: { goals: [{ at: '08:00', leftMin: 180, days: [7] }] } }, /days/],
+    [{ windowStart: { goals: Array.from({ length: 13 }, () => ({ at: '08:00', leftMin: 180, days: [0] })) } }, /up to 12 goals/],
+    [{ codexWindowStart: { days: [{ date: 'tomorrow', goals: null }] } }, /codexWindowStart\.days\[0\]\.date/],
   ];
   for (const [body, why] of bad) {
     const res = await put(inst, body);
@@ -473,6 +480,40 @@ test('providers are added in settings: one you did not add is never checked, sho
   assert.equal(inst.autopilot.status.provider, 'project');
   assert.equal(inst.db.getMeta('providerDown:codex', 'unset'), null);
   assert.equal((await state()).providerErrors.codex, null);
+});
+
+test('settings: a window schedule is saved checked, with past dates dropped and ids made unique', async () => {
+  const inst = fixture();
+  const goal = { id: 'g', at: '08:00', leftMin: 180, days: [4, 0, 0], label: '  Work  ' };
+  const res = await put(inst, {
+    windowStart: { mode: 'schedule', goals: [goal, { ...goal, at: '15:00', leftMin: 300 }], days: [{ date: '2001-01-01', goals: null }, { date: '2999-12-24', goals: [] }] },
+    windowStartHold: false,
+    usageAlerts: { windowStarted: true, scheduleSlipped: false },
+  });
+  assert.equal(res.status, 200);
+  const s = inst.db.getSettings();
+  assert.equal(s.windowStart.mode, 'schedule');
+  assert.deepEqual(s.windowStart.goals[0], { id: 'g', at: '08:00', leftMin: 180, days: [0, 4], label: 'Work' });
+  assert.notEqual(s.windowStart.goals[1].id, 'g');
+  assert.deepEqual(s.windowStart.days, [{ date: '2999-12-24', goals: [] }]);
+  assert.equal(s.windowStartHold, false);
+  assert.deepEqual([s.usageAlerts.windowStarted, s.usageAlerts.scheduleSlipped], [true, false]);
+  // An older page's one switch still turns starting windows off and on.
+  await put(inst, { startNextWindow: false });
+  assert.equal(inst.db.getSettings().windowStart.mode, 'off');
+});
+
+test('settings saved with the old switch for the next window keep what it did', () => {
+  const on = new Db(join(root, `c${++n}.db`));
+  on.setMeta('settings', { startNextWindow: true });
+  assert.equal(on.getSettings().windowStart.mode, 'reset');
+  const off = new Db(join(root, `c${++n}.db`));
+  off.setMeta('settings', { startNextWindow: false });
+  const s = off.getSettings();
+  assert.deepEqual([s.windowStart.mode, s.codexWindowStart.mode, s.antigravityWindowStart.mode], ['off', 'off', 'off']);
+  assert.equal('startNextWindow' in s, false);
+  // New, starting the next window right after a reset is on, as the switch was.
+  assert.equal(new Db(join(root, `c${++n}.db`)).getSettings().windowStart.mode, 'reset');
 });
 
 test('settings saved before providers were added one by one keep the ones in use', () => {

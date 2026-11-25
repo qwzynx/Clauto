@@ -38,12 +38,14 @@
   import TerminalAccess from '../components/settings/TerminalAccess.svelte';
   import UrlNotify from '../components/settings/UrlNotify.svelte';
   import UsageAlerts from '../components/settings/UsageAlerts.svelte';
+  import WindowSchedule from '../components/settings/WindowSchedule.svelte';
   import { install } from '../lib/install.svelte.ts';
   import { loadModels, models } from '../lib/models.svelte.ts';
 
   const SECTIONS = [
     { id: 'account', label: 'Providers & billing', group: 'Accounts' },
     { id: 'limits', label: 'Limits', group: 'Autopilot' },
+    { id: 'windows', label: '5-hour windows', group: 'Autopilot' },
     { id: 'schedule', label: 'Active hours', group: 'Autopilot' },
     { id: 'models', label: 'Models', group: 'Autopilot' },
     { id: 'picks', label: 'Smart picks', group: 'Autopilot' },
@@ -487,6 +489,23 @@
     s.antigravityLimits = { windowBudgetPct: fromAgy.windowBudgetPct, weeklyCapPct: fromAgy.weeklyCapPct, weeklyRamp: fromAgy.weeklyRamp, weeklyDays: [...fromAgy.weeklyDays] };
     s.perProviderLimits = on;
   }
+  // Which provider's window schedule is open, with a schedule each.
+  let windowTab = $state<Provider>(app.state!.settings.providers[0]);
+  $effect(() => {
+    if (!s.providers.includes(windowTab)) windowTab = s.providers[0];
+  });
+  /** One schedule for every account, or one each: split, each starts as a copy of the shared one. */
+  function setWindowSplit(v: 'shared' | 'split') {
+    const on = v === 'split';
+    if (on === s.perProviderWindowStart) return;
+    if (on && !saved.perProviderWindowStart) {
+      s.codexWindowStart = structuredClone($state.snapshot(s.windowStart));
+      s.antigravityWindowStart = structuredClone($state.snapshot(s.windowStart));
+    }
+    s.perProviderWindowStart = on;
+  }
+  const windowShown = $derived(solo ?? (s.perProviderWindowStart ? windowTab : s.providers[0]));
+
   /** A provider's models, then any other name its ladder already uses, to choose its Icebox model from. */
   const withLadder = (options: ModelOption[], ladder: Rung[]): ModelOption[] => [
     ...options,
@@ -751,7 +770,30 @@
         {/if}
         <div class="zone tight">
           <Toggle bind:checked={s.resumeOnWeeklyReset} label="Resume automatically after the weekly reset" hint={solo ? 'Off: a reached cap waits for you.' : 'For every account. Off: a reached cap waits for you.'} />
-          <Toggle bind:checked={s.startNextWindow} label="Start the next 5-hour window right after a reset" hint="Sends a one-line message on the weakest model at the lowest effort as soon as a window resets, so the next window's clock starts then instead of at your first prompt." />
+        </div>
+      </Section>
+
+      <!-- 2b · 5-hour windows -->
+      <Section id="windows" icon="refresh" title="5-hour windows" intro="A window starts with the first message after the last one ended. Clauto can start them for you: right after each reset, or when your day needs them, like 3 hours left when you get to work and a new window when you get home.">
+        {#if !solo}
+          <div class="row-between">
+            <Segmented options={[['shared', 'Same for all'], ['split', 'Per provider']] as const} value={s.perProviderWindowStart ? 'split' : 'shared'} label="Window schedules" onchange={setWindowSplit} />
+            <p class="note">{s.perProviderWindowStart ? 'Each account keeps a schedule of its own.' : 'Every account keeps the same schedule, each on its own clock.'}</p>
+          </div>
+          {#if s.perProviderWindowStart}
+            <div class="ptabs" transition:slide={{ duration: dur(220) }}>
+              <Segmented options={s.providers.map((p) => [p, PROVIDER_SHORT[p]] as const)} bind:value={windowTab} label="Schedule of" size="sm" />
+            </div>
+          {/if}
+        {/if}
+        <div class="mt">
+          {#if s.perProviderWindowStart && windowShown === 'codex'}
+            <WindowSchedule bind:schedule={s.codexWindowStart} bind:hold={s.windowStartHold} provider="codex" usage={usageOf('codex')} now={app.now} id="ws-codex" />
+          {:else if s.perProviderWindowStart && windowShown === 'antigravity'}
+            <WindowSchedule bind:schedule={s.antigravityWindowStart} bind:hold={s.windowStartHold} provider="antigravity" usage={usageOf('antigravity')} now={app.now} id="ws-antigravity" />
+          {:else}
+            <WindowSchedule bind:schedule={s.windowStart} bind:hold={s.windowStartHold} provider={windowShown} usage={usageOf(windowShown)} now={app.now} id="ws" />
+          {/if}
         </div>
       </Section>
 

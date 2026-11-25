@@ -36,7 +36,7 @@
 </script>
 
 <div class="ua">
-  <Toggle bind:checked={on} label="Usage alerts" hint="When a limit resets, shortly before it does, and when usage passes a level. For every provider you added." />
+  <Toggle bind:checked={on} label="Usage alerts" hint="When a limit resets, shortly before it does, when usage passes a level, and how your window schedule goes. For every provider you added." />
   {#if on}
     <div class="panel" transition:slide={{ duration: dur(160) }}>
       <div class="group">
@@ -44,6 +44,14 @@
         <div class="toggles">
           <Toggle bind:checked={alerts.windowReset} label="5-hour window reset" hint="Says when the limit lifts with it, and what the window ended at." />
           <Toggle bind:checked={alerts.weekReset} label="Week reset" />
+        </div>
+      </div>
+
+      <div class="group">
+        <p class="g-title">Window schedule</p>
+        <div class="toggles">
+          <Toggle bind:checked={alerts.windowStarted} label="When Clauto starts a scheduled window" hint="With the goal it is for and when it resets." />
+          <Toggle bind:checked={alerts.scheduleSlipped} label="When the schedule slips" hint="A window started at a time that pushes a goal back: what started it and where the schedule carries on." />
         </div>
       </div>
 

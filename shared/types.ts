@@ -186,8 +186,17 @@ export interface Settings extends Limits {
   antigravityLimits: Limits;
   /** Clear a reached weekly cap automatically when the weekly window resets. */
   resumeOnWeeklyReset: boolean;
-  /** When a 5-hour window resets, send each provider its cheapest message (weakest model, lowest effort) so the next window starts right away. */
-  startNextWindow: boolean;
+  /**
+   * When each provider's 5-hour window starts (see shared/windowPlan.ts): never on its own, right after each reset, or
+   * on your schedule. Claude's, and every provider's unless perProviderWindowStart is on.
+   */
+  windowStart: WindowSchedule;
+  /** Give each provider a schedule of its own; off, windowStart applies to every account. */
+  perProviderWindowStart: boolean;
+  codexWindowStart: WindowSchedule;
+  antigravityWindowStart: WindowSchedule;
+  /** Autopilot waits rather than start a window that would run past a goal of the schedule. */
+  windowStartHold: boolean;
   activeHours: { enabled: boolean; start: string; end: string };
   notifications: {
     desktop: boolean;
@@ -260,6 +269,40 @@ export interface WindowInfo {
   mode: Settings['appWindow'];
 }
 
+/**
+ * One thing you want of a provider's 5-hour clock: at `at`, have `leftMin` minutes of a window left. 300 is a new
+ * window starting then (a reset); less is a window that started before, so "3 h left at 08:00" starts at 06:00.
+ */
+export interface WindowGoal {
+  id: string;
+  /** Local time, HH:MM in 15-minute steps. */
+  at: string;
+  /** 15 … 300, in 15-minute steps. */
+  leftMin: number;
+  /** The days it applies to, 0 = Monday … 6 = Sunday. */
+  days: number[];
+  /** Your name for it ("Work", "Home"); may be empty. */
+  label: string;
+}
+
+/** 'off': windows start at your first message. 'reset': Clauto starts the next one as soon as one resets. 'schedule': Clauto starts them to meet your goals. */
+export type WindowStartMode = 'off' | 'reset' | 'schedule';
+export const WINDOW_START_MODES: WindowStartMode[] = ['off', 'reset', 'schedule'];
+
+/** One date that isn't like its weekday: other goals, or none at all (null skips the day). */
+export interface WindowDay {
+  /** Local date, YYYY-MM-DD. */
+  date: string;
+  goals: WindowGoal[] | null;
+}
+
+export interface WindowSchedule {
+  mode: WindowStartMode;
+  goals: WindowGoal[];
+  /** Dates that differ from their weekday. Past ones are dropped. */
+  days: WindowDay[];
+}
+
 /** Settings → Notifications → Usage alerts, for every provider you added. */
 export interface UsageAlerts {
   /** A 5-hour window reset (and, when it was the cause, the limit lifted). */
@@ -283,6 +326,10 @@ export interface UsageAlerts {
   windowAt: number[];
   /** The same for the week. */
   weekAt: number[];
+  /** Tell when Clauto starts a window on your schedule. */
+  windowStarted: boolean;
+  /** Tell when a window started at a time that pushes a goal of your schedule back. */
+  scheduleSlipped: boolean;
 }
 
 export interface WindowState {
@@ -835,6 +882,8 @@ export interface LiveStatus {
     /** Hit the provider's own limit: when it lifts. */
     limitedUntil: number | null;
     error: string | null;
+    /** On a window schedule with no window running: when the next one starts, and the goal it is for. */
+    nextWindow?: { at: number; goal: string | null } | null;
   }[];
   autopilot: {
     mode: AutopilotMode;

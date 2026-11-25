@@ -7,6 +7,7 @@
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { PROVIDER_SHORT, type AppState, type EstimateResponse, type ManualOverride, type PresetId, type Provider, type RunSummary } from '../../../../shared/types.ts';
   import { limitsFor } from '../../../../shared/limits.ts';
+  import { goalText, hhmm, pushesGoal, scheduleFor, windowEndsAt } from '../../../../shared/windowPlan.ts';
   import Panel from '../../ui/Panel.svelte';
   import PanelHeader from '../../ui/PanelHeader.svelte';
   import Kbd from '../../ui/Kbd.svelte';
@@ -148,6 +149,9 @@
   const budget = $derived(limitsFor(s.settings, provider.value).windowBudgetPct);
   const left = $derived(Math.max(0, budget - (usage.window.usedPct ?? 0)));
   const overBudget = $derived(!!draft.value.trim() && !done && !!est?.estimate.window && usage.window.usedPct !== null && est.estimate.window.hi > left);
+  // On a window schedule, a prompt sent now that would start a window running past a goal: said, never blocked.
+  const pushed = $derived(draft.value.trim() && !running && !done ? pushesGoal(scheduleFor(s.settings, provider.value), app.minute, windowEndsAt(usage, app.minute)) : null);
+  const clockOf = (t: number) => hhmm(new Date(t).getHours() * 60 + new Date(t).getMinutes());
   const canSend = $derived(!!draft.value.trim() && !sending && !running && !busyProject);
 
   // Mirror the estimate as a hatched ghost on the 5h gauge while typing.
@@ -325,6 +329,10 @@
             <p class="warn" role="status"><Icon name="alert" size={14} /> Autopilot is busy in {busyProject.name}</p>
           {:else if overBudget && est?.estimate.window}
             <p class="warn" role="status"><Icon name="alert" size={14} /> May exceed the 5h budget ({pct(left)} left)</p>
+          {:else if pushed}
+            <p class="warn" role="status" use:tooltip={`Your schedule has “${goalText(pushed.anchor.goal)}”${pushed.anchor.goal.label ? ` (${pushed.anchor.goal.label})` : ''}. Sending now starts ${PROVIDER_SHORT[provider.value]}'s window until ${clockOf(pushed.until)}, so that window would start then instead.`}>
+              <Icon name="clock" size={14} /> Starts a window until {clockOf(pushed.until)}, past your {clockOf(pushed.anchor.start)} window
+            </p>
           {/if}
         {/snippet}
 
@@ -356,7 +364,7 @@
             </button>
           </div>
         </div>
-        {#if media.phone && (est?.choice.appendNote || busyProject || overBudget)}<div class="under">{@render econ()}{@render warning()}</div>{/if}
+        {#if media.phone && (est?.choice.appendNote || busyProject || overBudget || pushed)}<div class="under">{@render econ()}{@render warning()}</div>{/if}
       </div>
 
       {#if !media.phone}

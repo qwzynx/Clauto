@@ -3,6 +3,7 @@ import type { Ctx, Interrupt, Launch, Outcome, TaskRow } from './task.ts';
 import { ACTIVE_STATES, TaskRunner, taskPrompt, taskProvider, fmtPct } from './task.ts';
 import { added, isProvider, metaKey, modelProvider, notAdded, providerSettings, otherProvider, tagProvider } from '../providers.ts';
 import { IdeaKeeper, IDEA_LANE } from './ideas.ts';
+import { goalText, pushesGoal, scheduleFor, windowEndsAt } from '../../../shared/windowPlan.ts';
 import { inActiveHours, nextActiveStart, nextMidnight } from './hours.ts';
 import { nextPlanDay, planDayName, weekCapToday } from '../../../shared/limits.ts';
 import { features } from '../usage/estimator.ts';
@@ -53,12 +54,12 @@ const RANK: Record<Interrupt, number> = { pause: 1, accept: 2, skip: 3, stop: 4 
  * Why autopilot may not start something now, and until when. 'fit': the card needs more than is left of the
  * window budget (a smaller card may still fit); 'cap': the weekly cap; 'day': today's share of it; 'down':
  * the provider is unavailable; 'limit': a usage limit was hit; 'budget': the window budget is used up; 'off':
- * the provider isn't added in Settings.
+ * the provider isn't added in Settings; 'plan': a window started now would run past a goal of the window schedule.
  */
 export interface Gate {
   reason: string;
   until: number;
-  kind: 'fit' | 'cap' | 'day' | 'down' | 'limit' | 'budget' | 'off';
+  kind: 'fit' | 'cap' | 'day' | 'down' | 'limit' | 'budget' | 'off' | 'plan';
   /** Lifts only when the user changes the settings; `until` is just when to look again. */
   manual?: boolean;
 }
@@ -90,6 +91,7 @@ const HELD: Record<Gate['kind'], string> = {
   limit: 'hit its usage limit',
   budget: 'has used its window budget',
   off: "isn't added",
+  plan: 'is keeping to its window schedule',
 };
 /** Accounts whose room left differs by less than this are about even, and Auto takes the default provider. */
 const EVEN_ROOM = 0.1;
@@ -1254,6 +1256,17 @@ export class Autopilot {
           this.c.notifier.send('limits', 'Usage limit reset', `${provider} is available again. Autopilot continues.`);
         }
       });
+    }
+    // On a window schedule, work that would start a window running past a goal waits for that goal's window.
+    // Work inside a window that is already running never moves the clock, so it never waits for this.
+    const all = this.c.settings();
+    if (all.windowStartHold) {
+      const push = pushesGoal(scheduleFor(all, provider), now, this.c.windowEndsAt ? this.c.windowEndsAt(provider) : windowEndsAt(st, now));
+      if (push) {
+        const g = push.anchor.goal;
+        const goal = `${goalText(g)}${g.label ? `, ${g.label}` : ''}`;
+        return out({ kind: 'plan', reason: `${name}: keeping your ${fmtWhen(push.anchor.start)} window (${goal}); work now would start a window until ${fmtWhen(push.until)}`, until: Math.min(push.anchor.start, now + 5 * 60_000) });
+      }
     }
     const used = st.window.usedPct ?? 0;
     if (used >= s.windowBudgetPct) {

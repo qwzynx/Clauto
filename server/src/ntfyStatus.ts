@@ -40,7 +40,7 @@ function usageLines(p: LiveStatus['providers'][number], c: Clock): string[] {
   const lines = [
     limited
       ? `${p.name}: limit hit, back ${when(p.limitedUntil!, c)}`
-      : `${p.name} ${pct(p.window.usedPct)}${p.window.resetsAt && p.window.resetsAt > c.now ? ` · resets ${when(p.window.resetsAt, c)}` : ' · no active window'}`,
+      : `${p.name} ${pct(p.window.usedPct)}${p.window.resetsAt && p.window.resetsAt > c.now ? ` · resets ${when(p.window.resetsAt, c)}` : p.nextWindow ? ` · next window ${when(p.nextWindow.at, c)}` : ' · no active window'}`,
     `    week ${pct(p.week.usedPct)}${p.week.resetsAt && p.week.resetsAt > c.now ? ` · resets ${when(p.week.resetsAt, c)}` : ''}`,
   ];
   if (p.error) lines.push(`    ${p.error}`);

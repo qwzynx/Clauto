@@ -34,6 +34,8 @@
   import { api } from '../lib/api.ts';
   import { reloadFresh } from '../lib/reload.ts';
   import { countdownShort } from '../lib/format.ts';
+  import { nextStart, scheduleFor, windowEndsAt } from '../../../shared/windowPlan.ts';
+  import type { Provider } from '../../../shared/types.ts';
   import { dur } from '../lib/motion.svelte.ts';
   import { autopilotView } from '../shell/status.svelte.ts';
   import { easeOut, easeOutBack } from '../components/widget/shape.ts';
@@ -434,9 +436,21 @@
   /** Narrow columns (three accounts) take the narrow countdowns. */
   const cd = (t: number | null) => (n >= 3 ? tight(t) : until(t));
   const windowName = (x: PaceView) => (x.p === 'codex' ? 'Window' : '5-hour');
-  /** When the account's 5-hour window resets, or why there is no countdown. */
-  const windowLeft = (x: PaceView) =>
-    x.window.resetsAt && x.window.resetsAt > app.now ? `↻ ${cd(x.window.resetsAt)}` : x.window.used === null ? 'no reading' : 'idle';
+  /** On a window schedule with no window running: when Clauto starts the next one. */
+  function nextWindow(p: Provider): number | null {
+    const st = app.state;
+    if (!st) return null;
+    const sched = scheduleFor(st.settings, p);
+    if (sched.mode !== 'schedule' || windowEndsAt(st.providerUsage[p], app.minute) !== null) return null;
+    const w = nextStart(sched, app.minute, null);
+    return w ? Math.max(w.start, app.now + 60_000) : null;
+  }
+  /** When the account's 5-hour window resets, when the schedule starts the next one (▸), or why there is no countdown. */
+  const windowLeft = (x: PaceView) => {
+    if (x.window.resetsAt && x.window.resetsAt > app.now) return `↻ ${cd(x.window.resetsAt)}`;
+    const next = nextWindow(x.p);
+    return next ? `▸ ${cd(next)}` : x.window.used === null ? 'no reading' : 'idle';
+  };
   const windowFill = (x: PaceView) => Math.max(0, Math.min(100, x.window.used ?? 0));
   const status = $derived(!live ? (app.auth.needed ? 'Open Clauto to sign in' : 'Connecting to Clauto…') : '');
   const summary = $derived(
@@ -447,7 +461,7 @@
             .map(
               (x) =>
                 `${x.name} ${PACE[x.state].label.toLowerCase()}${x.used !== null ? `, ${whole(x.used)} of the week used against ${whole(x.expected)} expected by now` : ''}` +
-                `${x.window.used !== null ? `, ${windowName(x).toLowerCase()} ${whole(x.window.used)}${x.window.resetsAt && x.window.resetsAt > app.now ? ` resetting in ${until(x.window.resetsAt)}` : ''}` : ''}`,
+                `${x.window.used !== null ? `, ${windowName(x).toLowerCase()} ${whole(x.window.used)}${x.window.resetsAt && x.window.resetsAt > app.now ? ` resetting in ${until(x.window.resetsAt)}` : nextWindow(x.p) ? `, next window in ${until(nextWindow(x.p))}` : ''}` : ''}`,
             )
             .join('; ') +
           (nearest ? `. Next weekly reset in ${until(nearest)}` : '') +

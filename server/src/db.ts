@@ -2,7 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { PROVIDERS, type Project, type ProjectConfig, type Provider, type Settings } from '../../shared/types.ts';
+import { PROVIDERS, WINDOW_START_MODES, type Project, type ProjectConfig, type Provider, type Settings, type WindowSchedule } from '../../shared/types.ts';
+import { dateKey } from '../../shared/windowPlan.ts';
 import { evenWeek, planDays } from '../../shared/limits.ts';
 import { antigravityLadderOf, codexLadderOf } from './providers.ts';
 
@@ -132,6 +133,20 @@ function usageAlertsOf(stored: Partial<Settings['usageAlerts']> & { windowSoonUn
   };
 }
 
+/**
+ * A provider's window schedule with its defaults. Before schedules there was one switch, startNextWindow: on is
+ * starting the next window right after a reset, off is leaving it to your first message. Dates already past are dropped.
+ */
+function scheduleOf(stored: Partial<WindowSchedule> | undefined, startNextWindow?: boolean): WindowSchedule {
+  const mode = stored?.mode && WINDOW_START_MODES.includes(stored.mode) ? stored.mode : startNextWindow === false ? 'off' : 'reset';
+  const today = dateKey(Date.now());
+  return {
+    mode,
+    goals: Array.isArray(stored?.goals) ? stored.goals : [],
+    days: Array.isArray(stored?.days) ? stored.days.filter((d) => typeof d?.date === 'string' && d.date >= today) : [],
+  };
+}
+
 export const DEFAULT_SETTINGS: Settings = {
   providers: ['claude'],
   defaultProvider: 'claude',
@@ -152,10 +167,14 @@ export const DEFAULT_SETTINGS: Settings = {
   codexLimits: { windowBudgetPct: 60, weeklyCapPct: 80, weeklyRamp: false, weeklyDays: evenWeek(80) },
   antigravityLimits: { windowBudgetPct: 60, weeklyCapPct: 80, weeklyRamp: false, weeklyDays: evenWeek(80) },
   resumeOnWeeklyReset: false,
-  startNextWindow: true,
+  windowStart: { mode: 'reset', goals: [], days: [] },
+  perProviderWindowStart: false,
+  codexWindowStart: { mode: 'reset', goals: [], days: [] },
+  antigravityWindowStart: { mode: 'reset', goals: [], days: [] },
+  windowStartHold: true,
   activeHours: { enabled: false, start: '23:00', end: '07:00' },
   notifications: { desktop: true, blocked: true, testing: true, done: false, limits: true, errors: true, info: false, usage: false },
-  usageAlerts: { windowReset: true, weekReset: true, windowSoonMin: 15, weekSoonHours: 0, windowMinPct: 0, windowMaxPct: 100, weekMinPct: 0, weekMaxPct: 100, windowAt: [90], weekAt: [80] },
+  usageAlerts: { windowReset: true, weekReset: true, windowSoonMin: 15, weekSoonHours: 0, windowMinPct: 0, windowMaxPct: 100, weekMinPct: 0, weekMaxPct: 100, windowAt: [90], weekAt: [80], windowStarted: false, scheduleSlipped: true },
   ladder: [
     { model: 'haiku', effort: 'low' },
     { model: 'haiku', effort: 'medium' },
@@ -301,8 +320,8 @@ export class Db {
   // --- settings ---
 
   getSettings(): Settings {
-    // Before Codex had a ladder, one model ran at each of its efforts.
-    const { codexModel, ...stored } = this.getMeta<Partial<Settings> & { codexModel?: string }>('settings', {});
+    // Before Codex had a ladder, one model ran at each of its efforts; before window schedules, one switch started the next window.
+    const { codexModel, startNextWindow, ...stored } = this.getMeta<Partial<Settings> & { codexModel?: string; startNextWindow?: boolean }>('settings', {});
     const out: Settings = {
       ...DEFAULT_SETTINGS,
       ...stored,
@@ -321,6 +340,10 @@ export class Db {
       // Until each provider is limited on its own, its limits start as copies of the shared ones.
       codexLimits: { ...DEFAULT_SETTINGS.codexLimits, ...(stored.perProviderLimits ? {} : pickLimits(stored)), ...stored.codexLimits },
       antigravityLimits: { ...DEFAULT_SETTINGS.antigravityLimits, ...(stored.perProviderLimits ? {} : pickLimits(stored)), ...stored.antigravityLimits },
+      windowStart: scheduleOf(stored.windowStart, startNextWindow),
+      // Until each provider has a schedule of its own, its schedule starts as a copy of the shared one.
+      codexWindowStart: scheduleOf(stored.codexWindowStart ?? stored.windowStart, startNextWindow),
+      antigravityWindowStart: scheduleOf(stored.antigravityWindowStart ?? stored.windowStart, startNextWindow),
     };
     // The days add up to the weekly cap. Days saved as shares of the cap (adding up to 100) keep their proportions.
     for (const l of [out, out.codexLimits, out.antigravityLimits]) l.weeklyDays = planDays(Array.isArray(l.weeklyDays) ? l.weeklyDays : [], l.weeklyCapPct);
