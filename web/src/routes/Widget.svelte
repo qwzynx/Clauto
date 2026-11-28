@@ -32,7 +32,7 @@
   import { app, pending, providers } from '../lib/store.svelte.ts';
   import { refreshAllUsage, setDesktopWidget } from '../lib/actions.ts';
   import { api } from '../lib/api.ts';
-  import { reloadFresh } from '../lib/reload.ts';
+  import { reloadFresh, watchBuild } from '../lib/reload.ts';
   import { countdownShort } from '../lib/format.ts';
   import { nextStart, scheduleFor, windowEndsAt } from '../../../shared/windowPlan.ts';
   import type { Provider } from '../../../shared/types.ts';
@@ -193,6 +193,13 @@
     if (!id) return;
     if (instance === null) instance = id;
     else if (id !== instance) reloadFresh();
+  });
+  // A rebuild of the web UI alone leaves the server as it was, so the page it serves is checked too. The new build
+  // loads once the widget is folded and no one is pointing at it, so it never changes under the mouse.
+  let newBuild = $state(false);
+  onMount(() => watchBuild(() => (newBuild = true)));
+  $effect(() => {
+    if (newBuild && idle && !dragging && !loose) reloadFresh();
   });
 
   // ---- motion: the steps grow with CSS transitions; coming loose and flowing back are tweened here ----
