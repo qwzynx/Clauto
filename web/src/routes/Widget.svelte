@@ -664,7 +664,6 @@
             type="button"
             class="wg-cover"
             aria-label="{summary}. Show details"
-            title={mode === 'folded' ? summary : undefined}
             onpointerdown={down}
             onpointermove={move}
             onpointerup={up}
