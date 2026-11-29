@@ -1,7 +1,8 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
   import Spinner from '../ui/Spinner.svelte';
-  import { NAV, activeIndex } from './nav.ts';
+  import { navList, activeIndex } from './nav.ts';
+  import { simple } from '../lib/store.svelte.ts';
   import { runsBusy, totalReady } from './status.svelte.ts';
   import { hasUnseenEvents } from './seen.svelte.ts';
   import { route } from '../lib/router.svelte.ts';
@@ -12,7 +13,8 @@
   // The four destinations in the top bar of a wide window with a mouse: names from 1280px, icons alone below that
   // (and with larger text, which widens everything around them). One highlight slides to the current page;
   // a fainter one follows the pointer across the others.
-  const idx = $derived(activeIndex(route.parts[0]));
+  const nav = $derived(navList(simple()));
+  const idx = $derived(activeIndex(route.parts[0], nav));
   const compact = $derived(!media.desktop || a11y.textSize > 100);
   const busy = $derived(runsBusy());
   const ready = $derived(totalReady());
@@ -61,7 +63,7 @@
 <nav class="topnav" class:compact class:settled aria-label="Main" bind:this={list} onpointerleave={() => (hovering = false)}>
   {#if hov}<span class="hv" class:on={hovering} style="transform: translateX({hov.x}px); width: {hov.w}px" aria-hidden="true"></span>{/if}
   {#if cur}<span class="hl" style="transform: translateX({cur.x}px); width: {cur.w}px" aria-hidden="true"></span>{/if}
-  {#each NAV as item, i (item.id)}
+  {#each nav as item, i (item.id)}
     {@const active = i === idx}
     <a
       bind:this={links[i]}

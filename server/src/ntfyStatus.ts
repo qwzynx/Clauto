@@ -48,6 +48,12 @@ function usageLines(p: LiveStatus['providers'][number], c: Clock): string[] {
 }
 
 function autopilotLines(a: LiveStatus['autopilot'], c: Clock): string[] {
+  // Simple mode has no autopilot to report on: only a card you ran yourself, while it runs.
+  if (a.simple) {
+    if (!a.task || (a.mode !== 'working' && a.mode !== 'pausing')) return [];
+    const where = [a.task.project, a.task.step].filter(Boolean).join(' · ');
+    return [`Running since ${c.time(a.task.startedAt)}${a.task.pick ? ` · ${a.task.pick}` : ''}`, a.task.title, ...(where ? [where] : [])];
+  }
   const name = MODE[a.mode][0].toUpperCase() + MODE[a.mode].slice(1);
   const lines: string[] = [];
   if (a.task && (a.mode === 'working' || a.mode === 'pausing')) {
@@ -69,9 +75,13 @@ function autopilotLines(a: LiveStatus['autopilot'], c: Clock): string[] {
 /** The notification for a status: what it says, and which buttons it has. */
 export function statusText(s: LiveStatus, c: Clock = systemClock()): StatusText {
   const a = s.autopilot;
-  const body = [...s.providers.flatMap((p) => usageLines(p, c)), '', ...autopilotLines(a, c)];
+  const lines = autopilotLines(a, c);
+  const body = [...s.providers.flatMap((p) => usageLines(p, c)), ...(lines.length ? ['', ...lines] : [])];
   if (s.offline) {
     return { title: 'Clauto is offline', message: [`Stopped at ${c.time(s.at)}. The last status:`, '', ...body].join('\n'), actions: [] };
+  }
+  if (a.simple) {
+    return { title: `${pct(s.avg)} used${lines.length ? ' · running a card' : ''}`, message: [...body, '', `Updated ${c.time(s.at)}`].join('\n'), actions: [] };
   }
   const on = a.mode === 'idle' || a.mode === 'waiting' || a.mode === 'working';
   const actions: StatusText['actions'] = [

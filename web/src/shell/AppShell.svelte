@@ -16,7 +16,7 @@
   import ErrorState from '../ui/ErrorState.svelte';
   import Panel from '../ui/Panel.svelte';
   import StatusSurface from './StatusSurface.svelte';
-  import { app, providers, ui } from '../lib/store.svelte.ts';
+  import { app, providers, simple, ui } from '../lib/store.svelte.ts';
   import { PROVIDER_SHORT } from '../../../shared/types.ts';
   import { route, routeKey, go } from '../lib/router.svelte.ts';
   import { layout, media } from '../lib/media.svelte.ts';
@@ -80,7 +80,7 @@
     const ap = autopilotView();
     const here = pageName ? `${pageName} · Clauto` : 'Clauto';
     const usage = app.state ? providers().map((p) => `${PROVIDER_SHORT[p]} ${pct(gauges(p)!.window.value)}`).join(' · ') : '';
-    document.title = ap && usage ? `${ap.short} · ${usage} — ${here}` : here;
+    document.title = ap && usage ? `${ap.short} · ${usage} — ${here}` : usage && simple() ? `${usage} — ${here}` : here;
   });
 
   $effect(trackSeen);
@@ -95,7 +95,7 @@
       shortcut({ keys: '?', when: noModal, label: 'Keyboard shortcuts', group: 'General', run: () => (ui.shortcutsOpen = true) }),
       ...(
         [['d', '/', 'Cockpit'], ['q', '/queue', 'Queue'], ['p', '/projects', 'Projects'], ['h', '/history', 'Activity'], ['r', '/history?view=runs', 'Activity: runs'], ['i', '/insights', 'Insights'], ['s', '/settings', 'Settings']] as const
-      ).map(([k, path, label]) => shortcut({ keys: `g ${k}`, when: noModal, label, group: 'Go to', run: () => go(path) })),
+      ).map(([k, path, label]) => shortcut({ keys: `g ${k}`, when: k === 'q' ? () => noModal() && !simple() : noModal, label, group: 'Go to', run: () => go(path) })),
     ]);
     return () => offs.forEach((off) => off());
   });

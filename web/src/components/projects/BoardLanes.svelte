@@ -3,7 +3,8 @@
   import type { BoardView, CardView, Project } from '../../../../shared/types.ts';
   import { LANES } from '../../../../shared/types.ts';
   import { api, ApiError } from '../../lib/api.ts';
-  import { app, toast } from '../../lib/store.svelte.ts';
+  import { app, simple, toast } from '../../lib/store.svelte.ts';
+  import { continueCard } from '../../lib/actions.ts';
   import Icon from '../Icon.svelte';
   import TryButton from '../TryButton.svelte';
   import Popover from '../../ui/Popover.svelte';
@@ -11,6 +12,8 @@
   import Dialog from '../../ui/Dialog.svelte';
   import Spinner from '../../ui/Spinner.svelte';
   import CardEditor from './CardEditor.svelte';
+  import CardRunDialog from './CardRunDialog.svelte';
+  import { tooltip } from '../../lib/tooltip.ts';
 
   // The project's board as lanes of cards the person can rearrange: drag a card to another place or lane, add one
   // at the bottom of a lane, or open a card's menu to move it (the way on a phone, where cards can't be dragged) or
@@ -154,6 +157,15 @@
   function runNext(ref: Ref) {
     void edit('/run-next', { card: ref }, 'Could not run it next', undefined, ref).then((ok) => ok && toast('info', 'Next up', `${ref.title} is first in This week.`));
   }
+  // Running a card yourself: the dialog for it, and the card's task when it stopped partway and can continue.
+  let running = $state<{ ref: Ref; card: CardView } | null>(null);
+  let runOpen = $state(false);
+  function waitingTask(title: string): number | null {
+    const a = app.state?.autopilot;
+    if (!a) return null;
+    const paused = a.mode === 'paused' && a.current?.projectId === project.id && a.current.title === title ? a.current.taskId : 0;
+    return paused || (a.waiting.find((w) => w.projectId === project.id && w.title === title)?.taskId ?? null);
+  }
   const working = $derived(app.state?.autopilot.current?.projectId === project.id && (app.state.autopilot.mode === 'working' || app.state.autopilot.mode === 'pausing') ? app.state.autopilot.current.title : null);
 
   // --- adding ---
@@ -197,9 +209,13 @@
     const mine = key(ref.lane) === 'doing' && working === card.title;
     // A plain list gets Clauto's lanes when a card first goes there, so they're all offered.
     const lanes = board.format === 'list' ? [...LANES] : board.lanes.map((l) => l.name);
+    const waits = !mine && waitingTask(card.title) !== null;
+    const done = key(ref.lane) === 'done';
     return [
       { id: 'edit', label: 'Edit', icon: 'pencil' },
-      ...(mine ? [] : [{ id: 'next', label: 'Run next', icon: 'play' }]),
+      ...(waits ? [{ id: 'continue', label: 'Continue', icon: 'play' }] : []),
+      ...(mine || waits || done ? [] : [{ id: 'run', label: simple() ? 'Run…' : 'Run now…', icon: 'play' }]),
+      ...(mine || simple() ? [] : [{ id: 'next', label: 'Run next', icon: 'arrow-up' }]),
       ...(key(ref.lane) === 'blocked' ? [{ id: 'answer', label: 'Answer & retry', icon: 'send' }] : []),
       { id: 'top', label: 'Move to top', icon: 'arrow-up', disabled: ref.index === 0 },
       { id: 'bottom', label: 'Move to bottom', icon: 'arrow-down', disabled: ref.index >= count - 1 },
@@ -217,6 +233,13 @@
     const { ref, count, card } = menu;
     if (item.id === 'edit') editor = { ref, card };
     else if (item.id === 'next') runNext(ref);
+    else if (item.id === 'run') {
+      running = { ref, card };
+      runOpen = true;
+    } else if (item.id === 'continue') {
+      const id = waitingTask(card.title);
+      if (id) void continueCard(id);
+    }
     else if (item.id === 'answer') {
       answering = { ref };
       answer = '';
@@ -295,6 +318,19 @@
           >
             <div class="ctop">
               <button type="button" class="ct ctbtn" onclick={() => (editor = { ref: { lane: l.name, index: i, title: c.title }, card: c })}>{c.title}</button>
+              {#if simple() && key(l.name) === 'this week' && working !== c.title}
+                <button
+                  type="button"
+                  class="cmenu btn btn-ghost btn-icon btn-sm"
+                  aria-label="Run {c.title}"
+                  use:tooltip={'Run this card: write its prompt, pick a model'}
+                  disabled={busy}
+                  onclick={() => {
+                    running = { ref: { lane: l.name, index: i, title: c.title }, card: c };
+                    runOpen = true;
+                  }}
+                ><Icon name="play" size={14} /></button>
+              {/if}
               <button
                 type="button"
                 class="cmenu btn btn-ghost btn-icon btn-sm"
@@ -329,6 +365,12 @@
     {/each}
   </div>
 </div>
+
+{#if running}
+  {#key running.ref.title + running.ref.index}
+    <CardRunDialog bind:open={runOpen} {project} card={running.card} ref={running.ref} onclose={() => (running = null)} />
+  {/key}
+{/if}
 
 {#if editor}
   {#key editor.ref.title + editor.ref.index}

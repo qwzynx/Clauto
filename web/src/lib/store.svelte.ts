@@ -419,6 +419,14 @@ document.addEventListener('visibilitychange', () => {
 startClock();
 
 /** The providers added in Settings: the only ones the UI lists, checks or offers. */
+/**
+ * Simple mode (Settings → General): Clauto without autopilot. Its screens and controls are hidden, and cards run only
+ * when you run them yourself from their board.
+ */
+export function simple(): boolean {
+  return !!app.state?.settings.simpleMode;
+}
+
 export function providers(): Provider[] {
   return app.state?.settings.providers ?? ['claude'];
 }

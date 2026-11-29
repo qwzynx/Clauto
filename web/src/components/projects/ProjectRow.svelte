@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { BoardSummary, Project } from '../../../../shared/types.ts';
-  import { app } from '../../lib/store.svelte.ts';
+  import { app, simple } from '../../lib/store.svelte.ts';
   import { media } from '../../lib/media.svelte.ts';
   import { go } from '../../lib/router.svelte.ts';
   import Icon from '../Icon.svelte';
@@ -80,7 +80,7 @@
 </script>
 
 <!-- The row's keyboard, click and drag handlers are extras on top of real controls (the name link, the grip, the arrows): the row itself has no role. -->
-<div class="prow" role="presentation" class:paused={!p.enabled} class:drag-above={drag === 'above'} class:drag-below={drag === 'below'} class:dragging={drag === 'self'} onclick={openProject} onkeydown={key} {draggable} {ondragstart} {ondragenter} {ondragend}>
+<div class="prow" role="presentation" class:paused={!p.enabled && !simple()} class:drag-above={drag === 'above'} class:drag-below={drag === 'below'} class:dragging={drag === 'self'} onclick={openProject} onkeydown={key} {draggable} {ondragstart} {ondragenter} {ondragend}>
   <div class="prio-wrap" class:touch={media.coarse}>
     {#if media.coarse}
       <button type="button" class="btn btn-ghost btn-icon" aria-label="Move {p.name} up" disabled={index === 0} onclick={() => onmove(-1)}><Icon name="chevron-up" size={18} /></button>
@@ -104,7 +104,7 @@
     <div class="name-line">
       <span class="pmark" style="--c: {mark.color}" aria-hidden="true" use:projectIcon={p.id}>{mark.letters}</span>
       <a class="name" href="#/projects/{p.id}">{p.name}</a>
-      {#if !p.enabled}<span class="tag">paused</span>{/if}
+      {#if !p.enabled && !simple()}<span class="tag">paused</span>{/if}
     </div>
     <div class="path" title={p.dir}>{p.dir || 'no folder set'}</div>
     {#if p.model || p.testCommand || p.pushBranch || p.allowPush || p.autoDone || !p.autoPermissions}
@@ -112,7 +112,7 @@
         {#if p.model}<span class="tag">{p.model}{p.effort ? ` · ${p.effort}` : ''}</span>{/if}
         {#if p.testCommand}<span class="tag mono" title="Test command">{p.testCommand}</span>{/if}
         {#if p.pushBranch}<span class="tag mono" title="Push branch">→ {p.pushBranch}</span>{/if}
-        {#if p.allowPush}<span class="tag tag-warning" title="Autopilot may push clauto/* branches"><Icon name="lock-open" size={12} />push allowed</span>{/if}
+        {#if p.allowPush}<span class="tag tag-warning" title={simple() ? 'Card runs may push clauto/* branches' : 'Autopilot may push clauto/* branches'}><Icon name="lock-open" size={12} />push allowed</span>{/if}
         {#if p.autoDone}<span class="tag">auto-Done</span>{/if}
         {#if !p.autoPermissions}<span class="tag" title="Only listed permission rules are allowed">allowlist only</span>{/if}
       </div>
@@ -145,7 +145,7 @@
   </div>
 
   <div class="side">
-    {#key sync}<Toggle bare checked={p.enabled} label={p.name} onchange={ontoggle} />{/key}
+    {#if !simple()}{#key sync}<Toggle bare checked={p.enabled} label={p.name} onchange={ontoggle} />{/key}{/if}
     <a href="#/projects/{p.id}" class="btn btn-ghost btn-icon btn-sm" aria-label="Edit {p.name}"><Icon name="chevron" size={18} /></a>
   </div>
 </div>

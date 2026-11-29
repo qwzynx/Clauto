@@ -9,6 +9,7 @@ import { nextPlanDay, planDayName, weekCapToday } from '../../../shared/limits.t
 import { features } from '../usage/estimator.ts';
 import { route, type RouteOut } from '../usage/route.ts';
 import { sizeCard } from '../usage/sizing.ts';
+import { relCost } from '../usage/lean.ts';
 import { paceFor, taskMultiplier, windowNeed } from '../usage/budget.ts';
 import { resolveBoardFile, isDir } from '../paths.ts';
 import { dataDir } from '../db.ts';
@@ -149,6 +150,8 @@ export class Autopilot {
   private stopping = false;
   /** Something the user asked of a waiting card is being done: no pass starts beside it. `actingOn` is that card's task. */
   private acting = false;
+  /** The run going on is a card you started yourself (runCard, continueCard), not one autopilot picked. */
+  private manual = false;
   private actingOn = 0;
   /** What each waiting task waits for, as the last pass found it. */
   private asideWhy = new Map<number, string>();
@@ -159,7 +162,8 @@ export class Autopilot {
     this.c = ctx;
     this.tasks = new TaskRunner(ctx);
     this.ideas = new IdeaKeeper(ctx, this.tasks);
-    const enabled = ctx.db.getMeta<boolean>('autopilotEnabled', false);
+    // Simple mode never starts autopilot, whatever it was doing when the server stopped.
+    const enabled = ctx.db.getMeta<boolean>('autopilotEnabled', false) && !ctx.settings().simpleMode;
     this.paused = !enabled && ctx.db.getMeta<boolean>('autopilotPaused', false);
     const mode = enabled ? 'idle' : this.paused ? 'paused' : 'off';
     const saved = ctx.db.getMeta<AutopilotEffort>('autopilotEffort', 'auto');
@@ -172,9 +176,9 @@ export class Autopilot {
       // A step of a waiting card the user skipped or stopped is not what autopilot is on: the status is refreshed after it.
       if (this.acting && t.id === this.actingOn) return;
       this.set({
-        mode: this.status.enabled ? 'working' : this.paused ? 'paused' : 'pausing',
+        mode: this.status.enabled || this.manual ? 'working' : this.paused ? 'paused' : 'pausing',
         reason: step,
-        current: { taskId: t.id, projectId: t.project_id, title: t.title, step, startedAt: this.status.current?.startedAt ?? Date.now(), ...this.pickOf(t) },
+        current: { taskId: t.id, projectId: t.project_id, title: t.title, step, startedAt: this.status.current?.startedAt ?? Date.now(), ...this.pickOf(t), ...(this.manual && { manual: true as const }) },
       });
     };
   }
@@ -191,6 +195,8 @@ export class Autopilot {
 
   /** Start, or resume after a pause: an unfinished task continues first. */
   start() {
+    // Simple mode has no autopilot to start (POST /api/autopilot says so).
+    if (this.c.settings().simpleMode) return;
     this.pauseAfter = false;
     this.stopping = false;
     this.setPaused(false);
@@ -462,7 +468,8 @@ export class Autopilot {
         current: task ? { taskId: task.id, projectId: task.project_id, title: task.title, step: 'paused', startedAt: task.created_at, ...this.pickOf(task) } : null,
       });
     } else {
-      this.set({ mode: 'off', reason: task ? 'an interrupted task will resume when autopilot starts' : 'stopped', nextWakeAt: null, current: null });
+      const simple = this.c.settings().simpleMode;
+      this.set({ mode: 'off', reason: task ? (simple ? 'a card waits to continue' : 'an interrupted task will resume when autopilot starts') : simple ? 'simple mode' : 'stopped', nextWakeAt: null, current: null });
     }
   }
 
@@ -488,6 +495,69 @@ export class Autopilot {
     this.c.db.setMeta('autopilotNext', { projectId, cardId });
     this.queueMemo = null;
     if (this.status.enabled && !this.busy) this.wake(200);
+  }
+
+  /**
+   * Why a card of `p` can't be run by hand right now, or null. Checked before the card is moved, so a card that
+   * can't run stays where it is.
+   */
+  async cardRunBlocker(p: Project, file: string): Promise<string | null> {
+    if (!(await this.settled()) || this.busy || this.acting) {
+      const cur = this.status.current;
+      return cur?.title ? `"${cur.title}" is running. Wait for it to finish, or stop it.` : 'Clauto is busy for a moment. Try again shortly.';
+    }
+    if (this.held.has(p.id)) return `A merge or a follow-up is running in ${p.name}. Run the card once that is done.`;
+    if (this.promptRunning(p.id)) return `A prompt is running in ${p.name}. Run the card once it is done.`;
+    if (!isDir(p.dir)) return `${p.name}'s project folder is missing.`;
+    const problem = await this.preflight(p, file);
+    if (problem) return `${p.name} can't run cards right now: ${problem}.`;
+    return null;
+  }
+
+  /**
+   * Run one card now because you asked to, with your own prompt in place of the card's text and the model you
+   * chose: the same pipeline as autopilot's (a branch of its own, the tests, a commit as you, then Testing), outside
+   * its passes, budgets and active hours. Works in simple mode and with autopilot off or on. Returns why it
+   * couldn't start, or null once it has; the run goes on in the background.
+   */
+  runCard(p: Project, file: string, card: CardView & { id: string }, prompt: string, choice: Choice): string | null {
+    if (this.busy || this.ticking || this.acting) return 'Clauto is busy for a moment. Try again shortly.';
+    const prev = this.tasks.latestForCard(p.id, card.id);
+    if (prev && ACTIVE_STATES.includes(prev.state)) return 'This card is already running or waits to continue. Continue it instead.';
+    const provider = choice.provider ?? 'claude';
+    const size = sizeCard(prompt);
+    const est = this.c.estimator.estimate(features(prompt, choice, 'task', p.id), choice.model, provider);
+    // What you picked is what it runs on: a retry may not climb past it, and outcomes don't teach autopilot's picks.
+    const launch: Launch = {
+      choice, est, size: size.cx, src: 'pin', stop: this.status.effort, cap: relCost(choice), why: `${choice.model}/${choice.effort} · run by you`,
+      workflow: provider, prompt,
+    };
+    this.startManual(p.id, card.title, provider, () => this.tasks.start(p, file, card, launch, this.abort!.signal));
+    return null;
+  }
+
+  /** Continue a card you ran that stopped partway (paused, a limit, an outage). Returns why it couldn't, or null. */
+  async continueCard(taskId: number): Promise<string | null> {
+    if (!(await this.settled()) || this.busy || this.ticking || this.acting) return 'Clauto is busy for a moment. Try again shortly.';
+    const task = this.tasks.waiting().find((t) => t.id === taskId);
+    if (!task) return NOTHING;
+    if (this.held.has(task.project_id)) return 'A merge or a follow-up is running in this project. Continue the card once that is done.';
+    if (this.promptRunning(task.project_id)) return 'A prompt is running in this project. Continue the card once it is done.';
+    const clash = await this.tasks.resumeBlocker(task);
+    if (clash) return clash;
+    if (this.busy || this.ticking || this.acting) return 'Clauto is busy for a moment. Try again shortly.';
+    this.startManual(task.project_id, task.title, taskProvider(task, this.c.settings().providers), () => this.tasks.resume(this.tasks.get(task.id), this.abort!.signal), task);
+    return null;
+  }
+
+  private startManual(projectId: number, title: string, provider: Provider, fn: () => Promise<Outcome>, resumed?: TaskRow) {
+    // A pause you asked for earlier is over once you start a card yourself.
+    if (this.paused && !this.status.enabled) this.setPaused(false);
+    this.manual = true;
+    this.set({ mode: 'working', reason: 'starting', current: { taskId: resumed?.id ?? 0, projectId, title, step: 'starting', startedAt: Date.now(), provider, phase: 'starting', manual: true } });
+    void this.runExclusive(fn, resumed, provider).finally(() => {
+      this.manual = false;
+    });
   }
 
   /** How a project's cards run: its own provider setting, unless autopilot's provider setting overrides it for every project. */
@@ -639,6 +709,10 @@ export class Autopilot {
 
   private async pass() {
     if (this.draining) return;
+    if (this.status.enabled && this.c.settings().simpleMode) {
+      this.c.db.setMeta('autopilotEnabled', false);
+      this.set({ enabled: false });
+    }
     if (!this.status.enabled) {
       for (const task of this.tasks.waiting()) await this.park(task, this.paused ? WAITING.paused! : 'autopilot is off');
       return this.rest();

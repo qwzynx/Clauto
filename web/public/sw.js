@@ -94,6 +94,12 @@ function usageLines(p, now) {
 
 function autopilotLines(a, now) {
   const lines = [];
+  // Simple mode has no autopilot to report on: only a card you ran yourself, while it runs.
+  if (a.simple) {
+    if (!a.task || (a.mode !== 'working' && a.mode !== 'pausing')) return lines;
+    const where = [a.task.project, a.task.step].filter(Boolean).join(' · ');
+    return [`Running ${since(a.task.startedAt, now)}${a.task.pick ? ` · ${a.task.pick}` : ''}`, a.task.title, ...(where ? [where] : [])];
+  }
   const name = MODE[a.mode][0].toUpperCase() + MODE[a.mode].slice(1);
   if (a.task && (a.mode === 'working' || a.mode === 'pausing')) {
     lines.push(`${name} ${since(a.task.startedAt, now)}${a.task.pick ? ` · ${a.task.pick}` : ''}`, a.task.title);
@@ -113,6 +119,7 @@ function autopilotLines(a, now) {
 
 /** Two buttons (what Android shows): pause or start autopilot, and stop after the task or read the usage again. */
 function actions(a) {
+  if (a.simple) return [{ action: 'refresh', title: 'Refresh' }];
   const on = a.mode === 'idle' || a.mode === 'waiting' || a.mode === 'working';
   const first = on ? { action: 'pause', title: 'Pause' } : { action: 'start', title: a.mode === 'paused' ? 'Resume' : a.mode === 'pausing' ? 'Keep going' : 'Start' };
   const second = a.mode === 'working' ? { action: 'pause-after', title: 'Stop after task' } : { action: 'refresh', title: 'Refresh' };
@@ -128,10 +135,12 @@ function show(s, note, prev) {
   const now = Date.now();
   const a = s.autopilot;
   const top = s.offline ? [`Since ${when(s.at, now)} · last status below`] : s.alert ? [s.alert.title, ...(s.alert.body ? [s.alert.body] : [])] : [headline(s, now)];
-  const body = [...top, ...(note ? [note] : []), '', ...s.providers.flatMap((p) => usageLines(p, now)), '', ...autopilotLines(a, now)].join('\n');
+  const ap = autopilotLines(a, now);
+  const body = [...top, ...(note ? [note] : []), '', ...s.providers.flatMap((p) => usageLines(p, now)), ...(ap.length ? ['', ...ap] : [])].join('\n');
   const fresh = !!s.alert && s.alert.at !== prev?.alert?.at;
   // No large icon: on Android it takes the right of the notification, and the text needs the width.
-  return self.registration.showNotification(s.offline ? 'Clauto is offline' : `${pct(s.avg)} used · Autopilot ${MODE[a.mode]}`, {
+  const title = a.simple ? `${pct(s.avg)} used${ap.length ? ' · running a card' : ''}` : `${pct(s.avg)} used · Autopilot ${MODE[a.mode]}`;
+  return self.registration.showNotification(s.offline ? 'Clauto is offline' : title, {
     tag: TAG,
     body,
     badge: '/badge-96.png',

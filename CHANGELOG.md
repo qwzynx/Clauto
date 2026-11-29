@@ -10,6 +10,10 @@ Clauto has no tagged release yet. The installer and `clauto update` follow the `
 - **Usage estimates.** Before a prompt is sent, Claude shows an estimated range against the 5-hour window, such as `~2–4% of 5h window`. After every run the actual usage is compared with the estimate, and a regression fitted on your own runs corrects the next ones. Prompts, autopilot tasks and Icebox idea runs each learn their own cost.
 - **One dial.** *Low / Balanced / Max* picks the model and effort, or you choose them yourself. The prompt is sent exactly as written; on Low a short "work economically" note is appended after it.
 
+### Simple mode
+- **Clauto without autopilot.** *Settings → Mode → Simple mode*, also offered in the first-run checklist, is for people who prompt the AI themselves. Autopilot stays off and can't be started, and its panels, Queue, controls and settings are hidden. Usage tracking, Insights, 5-hour window schedules, usage alerts, the board, Review & push, the terminal and the widget all stay. The usage dials measure each account against its own limit instead of autopilot's budget.
+- **Run a card yourself.** In any mode, a board card can be run now with a prompt you write and the model you pick, with a live estimate. It runs on its own branch with the project's tests and a commit as you, then waits in Testing for Review & push. A running card can be paused and continued, or stopped.
+
 ### Autopilot
 - **Kanban autopilot.** The top card of *This week* moves to Doing, runs headless on its own `clauto/*` branch with the project's allowlist, has to pass the test command, and is committed as you. It then goes to Testing, or to Blocked with the reason written on the card.
 - **Plain Markdown lists.** Any `.md` task list works as a board, not only Obsidian Kanban.

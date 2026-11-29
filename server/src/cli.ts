@@ -194,7 +194,10 @@ async function main() {
       }
       const s = (await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()) as AppState;
       console.log(`Clauto on http://localhost:${port}`);
-      console.log(`autopilot: ${s.autopilot.mode} (${s.autopilot.reason})`);
+      if (s.settings?.simpleMode) {
+        const cur = s.autopilot.current;
+        console.log(`mode: simple (no autopilot)${cur?.taskId && s.autopilot.mode === 'working' ? ` · running "${cur.title}": ${cur.step}` : ''}`);
+      } else console.log(`autopilot: ${s.autopilot.mode} (${s.autopilot.reason})`);
       for (const provider of s.settings?.providers ?? ['claude']) {
         const u = s.providerUsage?.[provider] ?? (provider === 'claude' ? s.usage : null);
         if (u) console.log(`${provider}: window ${u.window.usedPct ?? '?'}%  week ${u.week.usedPct ?? '?'}%  (${u.source})`);

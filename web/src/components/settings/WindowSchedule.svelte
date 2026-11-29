@@ -33,6 +33,7 @@
   import Select from '../../ui/Select.svelte';
   import DayTimeline from './DayTimeline.svelte';
   import PlanMyDay from './PlanMyDay.svelte';
+  import { simple } from '../../lib/store.svelte.ts';
 
   let {
     schedule = $bindable(),
@@ -284,7 +285,7 @@
         <div class="troubles" role="status">
           {#each troubles as t (t.key)}
             <div class="trouble">
-              <p class="t-text"><Icon name="alert" size={14} /> <span><strong>{daysText(t.days)}:</strong> {troubleText(t)}{t.first.kind === 'risky' && hold ? ' Autopilot waits through it.' : ''}</span></p>
+              <p class="t-text"><Icon name="alert" size={14} /> <span><strong>{daysText(t.days)}:</strong> {troubleText(t)}{t.first.kind === 'risky' && hold && !simple() ? ' Autopilot waits through it.' : ''}</span></p>
               {#if t.fixes.length}
                 <div class="fixes">
                   {#each t.fixes as f (f.goal.id + f.goal.at + f.goal.leftMin)}
@@ -306,9 +307,11 @@
         </p>
       {/if}
 
+      {#if !simple()}
       <div class="zone tight">
         <Toggle bind:checked={hold} label="Autopilot keeps to the schedule" hint="In a stretch that can't hold a whole window before a goal, autopilot waits for the goal's window instead of starting one that would push it back. Work in a window that is already running never waits." />
       </div>
+      {/if}
     </div>
   {/if}
 </div>

@@ -40,6 +40,7 @@ Know what a prompt costs before you send it, and let autopilot work through your
 - [Everyday commands](#everyday-commands)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Prompt mode](#prompt-mode)
+- [Simple mode](#simple-mode)
 - [Projects](#projects)
 - [Plain Markdown lists](#plain-markdown-lists)
 - [Desktop widget](#desktop-widget)
@@ -308,6 +309,21 @@ After every Claude run, the actual usage is compared with the estimate. Prompts,
 <p align="center">
   <img src="docs/screenshots/run-detail.png" alt="A run's details: Claude, sonnet at high effort, used 0.98% of the 5-hour window against an estimate of 0.3–1.4%, marked in range, with its duration and token counts" width="100%" />
 </p>
+
+### Simple mode
+
+If you'd rather write every prompt yourself, turn on **Settings → Mode → Simple mode**, or pick *Simple* in the first-run checklist on the dashboard. You can switch back at any time. Your projects, boards, branches and history stay as they are.
+
+Simple mode turns autopilot off and hides it everywhere: the autopilot panel on the Cockpit, the Queue, the play controls in the bottom bar, the per-project autopilot switches, and the Limits, Active hours and Smart picks settings. Everything else stays: the prompt composer with its estimates, the usage dials, Insights, the 5-hour window schedule, usage alerts, the board, Review & push, Run and Try it, the terminal, the desktop widget and phone access. With no autopilot budget to keep to, the dials measure each account against its own limit.
+
+Cards still get branches of their own, so there is something to review and merge. Instead of autopilot picking them, you run them yourself:
+
+1. On a project's board, press **▶** on a *This week* card, or choose **Run…** from any card's ⋯ menu.
+2. **Write the prompt.** It starts as the card's own text. Whatever you write is sent in its place, and the card's self-check and review hold the work to it.
+3. **Pick the model** with Low, Balanced or Max, or choose a model and effort yourself. The estimate updates as you go.
+4. **Run.** The card moves to Doing, runs on its own `clauto/*` branch with the project's tests, is committed as you, and waits in Testing. [Review & push](#review--push) merges it as usual.
+
+While a card runs, the bottom bar shows it with **Pause** and **Stop**. A paused card waits with its work parked on its branch until you press **Continue**, there or in its ⋯ menu. Only one card runs at a time. A card won't start while a prompt, a merge or a follow-up is running in its project, or while the repository has uncommitted changes.
 
 ### Projects
 

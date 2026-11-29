@@ -1,5 +1,5 @@
 /** Derived "global status" shared by the top bar, the phone pill, the status panel, the tab bar and the window title. */
-import { app, providers, ui } from '../lib/store.svelte.ts';
+import { app, providers, simple, ui } from '../lib/store.svelte.ts';
 import { countdown, elapsed, pct, resetAt, resetTight } from '../lib/format.ts';
 import { limitsFor, weekCapToday } from '../../../shared/limits.ts';
 import type { Tone } from '../ui/StatusDot.svelte';
@@ -46,6 +46,12 @@ export function autopilotView(): AutopilotView | null {
     timeShort = next + countdown(a.nextWakeAt, app.now);
   }
   const stoppable = working || (a.mode === 'paused' && !!a.current);
+  // Simple mode has no autopilot to show: only a card you ran yourself, while it runs or waits paused.
+  if (simple()) {
+    if (!(working && a.current?.taskId) && !(a.mode === 'paused' && a.current)) return null;
+    const headline = working ? 'Running a card' : 'Paused';
+    return { mode: a.mode, ...look, headline, short: working ? 'Running' : look.short, time, timeShort, working, stoppable, reason: a.reason };
+  }
   return { mode: a.mode, ...look, time, timeShort, working, stoppable, reason: a.reason };
 }
 

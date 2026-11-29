@@ -25,6 +25,14 @@ export const NAV: NavItem[] = [
 /** The tab bar's destinations. */
 export const DOCK = NAV.filter((n) => n.dock);
 
+/** The destinations in simple mode: no Queue, which is autopilot's. */
+export const SIMPLE_NAV = NAV.filter((n) => n.id !== 'queue');
+/** Simple mode's tab bar: Insights takes the Queue's place. */
+export const SIMPLE_DOCK = SIMPLE_NAV.filter((n) => n.dock || n.id === 'insights');
+
+export const navList = (simple: boolean) => (simple ? SIMPLE_NAV : NAV);
+export const dockList = (simple: boolean) => (simple ? SIMPLE_DOCK : DOCK);
+
 export function activeIndex(part: string | undefined, list: NavItem[] = NAV): number {
   return list.findIndex((n) => n.match === (part === 'runs' ? 'history' : part ?? ''));
 }

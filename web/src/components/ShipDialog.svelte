@@ -3,7 +3,7 @@
   import { fade } from 'svelte/transition';
   import { providerEfforts, type BranchChange, type CardFate, type ChangesView, type ModelOptions, type Project, type Provider, type RefineJob, type Rung, type ShipJob } from '../../../shared/types.ts';
   import { api } from '../lib/api.ts';
-  import { app, toast } from '../lib/store.svelte.ts';
+  import { app, simple, toast } from '../lib/store.svelte.ts';
   import { copyText } from '../lib/clipboard.ts';
   import { fadeDur } from '../lib/motion.svelte.ts';
   import { plural } from '../lib/format.ts';
@@ -575,7 +575,7 @@
         <div class="discard bulk-discard" role="group" aria-label="Discard selected cards">
           <p>
             Discard {plural(totals.cards, 'selected card')}? This throws away {plural(totals.commits, 'commit')} and deletes {plural(chosen.length, 'branch')}, including pushed copies.
-            {#if discardingAll === 'requeue'}The selected cards go back to This week, so autopilot does them again.
+            {#if discardingAll === 'requeue'}The selected cards go back to This week, so {simple() ? 'you can run them again' : 'autopilot does them again'}.
             {:else if discardingAll === 'backlog'}The selected cards move to Backlog.
             {:else}The selected cards are deleted from the board.{/if}
           </p>
@@ -637,7 +637,7 @@
                 <p>
                   Throws away {plural(b.commits.length, 'commit')} and deletes <code>{b.branch}</code>, including pushed copies.
                   {#if b.cards.length > 1}This discards {plural(b.cards.length, 'card')}: {b.cards.map((c) => c.title).join(', ')}.{/if}
-                  {#if discarding.fate === 'requeue'}{b.cards.length > 1 ? 'The cards go' : 'The card goes'} back to This week, so autopilot does {b.cards.length > 1 ? 'them' : 'it'} again.
+                  {#if discarding.fate === 'requeue'}{b.cards.length > 1 ? 'The cards go' : 'The card goes'} back to This week, so {simple() ? 'you can run' : 'autopilot does'} {b.cards.length > 1 ? 'them' : 'it'} again.
                   {:else if discarding.fate === 'backlog'}{b.cards.length > 1 ? 'The cards move' : 'The card moves'} to Backlog.
                   {:else}{b.cards.length > 1 ? 'The cards are' : 'The card is'} deleted from the board.{/if}
                 </p>
@@ -716,7 +716,7 @@
                   {#each b.cards as c (c.cardId)}<li><span class="ctitle">{c.title}</span>{#if c.summary}<span class="csum">{c.summary}</span>{/if}</li>{/each}
                 </ul>
               {/if}
-              {#if b.hold}<p class="wip"><Icon name="alert" size={13} />Can't be merged yet: {b.hold}. Refine it here, or let autopilot finish the card.</p>
+              {#if b.hold}<p class="wip"><Icon name="alert" size={13} />Can't be merged yet: {b.hold}. Refine it here, or {simple() ? 'continue the card from its board' : 'let autopilot finish the card'}.</p>
               {:else if b.testsPassed === false}<p class="wip"><Icon name="alert" size={13} />Its tests failed, so it isn't ticked. Refine it, or tick it to merge it anyway: the tests run again on the merged result.</p>{/if}
               {#if b.commits.length}<ul class="commits">{#each b.commits as c (c.sha)}{@render commitRow(c, b)}{/each}</ul>{/if}
               {#if b.files.length}
@@ -756,7 +756,7 @@
       </ul>
     {:else if !view.unpushed.length}
       <p class="none">
-        Nothing to review. Finished cards show up here once autopilot moves them to Testing{view.remote ? `, and anything on ${base} that isn’t pushed yet shows up too` : ''}.
+        Nothing to review. Finished cards show up here once {simple() ? 'a card you run reaches' : 'autopilot moves them to'} Testing{view.remote ? `, and anything on ${base} that isn’t pushed yet shows up too` : ''}.
       </p>
     {/if}
   {/if}

@@ -61,6 +61,7 @@ import type {
   Forecast,
   Limits,
   LiveStatus,
+  CardView,
   ManualOverride,
   ModelOptions,
   ModelShare,
@@ -386,6 +387,7 @@ export function createApp(
           : null,
         queued,
         next: next && cut(next, 120),
+        ...(s.simpleMode && { simple: true }),
       },
     };
   }
@@ -666,8 +668,10 @@ export function createApp(
     }
     db.saveSettings(next);
     forecastCache = null;
+    // Simple mode keeps autopilot off: a card it is on finishes, and nothing new starts.
+    if (next.simpleMode && !prev.simpleMode && autopilot.status.enabled) autopilot.pauseAfterTask();
     // Changing the limits is what lifts a reached weekly cap.
-    const limitsChanged = (['weeklyCapPct', 'weeklyRamp', 'weeklyDays', 'windowBudgetPct', 'perProviderLimits', 'codexLimits', 'antigravityLimits', 'billing', 'apiWindowUsd', 'apiWeekUsd', 'codexBilling', 'codexApiWindowUsd', 'codexApiWeekUsd', 'antigravityBilling', 'antigravityApiWindowUsd', 'antigravityApiWeekUsd'] as const).some(
+    const limitsChanged = (['simpleMode', 'weeklyCapPct', 'weeklyRamp', 'weeklyDays', 'windowBudgetPct', 'perProviderLimits', 'codexLimits', 'antigravityLimits', 'billing', 'apiWindowUsd', 'apiWeekUsd', 'codexBilling', 'codexApiWindowUsd', 'codexApiWeekUsd', 'antigravityBilling', 'antigravityApiWindowUsd', 'antigravityApiWeekUsd'] as const).some(
       (k) => JSON.stringify(next[k]) !== JSON.stringify(prev[k]),
     );
     if (limitsChanged) {
@@ -854,6 +858,67 @@ export function createApp(
       if (!result.ok && result.error && !result.killed) notifier.send('errors', 'Prompt failed', result.error.slice(0, 200));
     });
     return c.json({ runId, choice, estimate });
+  });
+
+  // Running a card yourself (simple mode's way to work through a board, and "run this now" in full mode): your own
+  // prompt for the card, on the model you chose, through autopilot's card pipeline (see Autopilot.runCard).
+  type CardRunBody = { card?: unknown; prompt?: unknown; dial?: unknown; manual?: ManualOverride; provider?: Provider };
+  const cardChoice = (b: CardRunBody, prompt: string) =>
+    providerChoice(settings(), b.provider ?? settings().defaultProvider, clamp(Number(b.dial ?? 0.5), 0, 1), prompt, b.manual);
+  app.post('/api/projects/:id/board/cards/estimate', async (c) => {
+    const b = await c.req.json<CardRunBody>().catch(() => ({}) as CardRunBody);
+    const unknown = providerProblem(b.provider, settings());
+    if (unknown) return c.json({ error: unknown }, 400);
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    const prompt = typeof b.prompt === 'string' ? b.prompt : '';
+    const choice = cardChoice(b, prompt);
+    const estimate = estimator.estimate(features(prompt, choice, 'task', p.id), choice.model, choice.provider);
+    return c.json({ choice, estimate });
+  });
+  app.post('/api/projects/:id/board/cards/run', async (c) => {
+    const b = await c.req.json<CardRunBody>().catch(() => ({}) as CardRunBody);
+    const unknown = providerProblem(b.provider, settings());
+    if (unknown) return c.json({ error: unknown }, 400);
+    const p = db.getProject(Number(c.req.param('id')));
+    if (!p) return c.json({ error: 'not found' }, 404);
+    const prompt = typeof b.prompt === 'string' ? b.prompt.trim() : '';
+    if (!prompt) return c.json({ error: 'Write a prompt for the card first' }, 400);
+    if (prompt.length > MAX_RUN_PROMPT) return c.json({ error: `A prompt can be ${MAX_RUN_PROMPT} characters at most` }, 400);
+    let file: string | null = null;
+    let ref: CardRef;
+    try {
+      file = p.kanbanPath ? resolveBoardFile(p.kanbanPath, guard) : null;
+      ref = cardRef(b.card);
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, 400);
+    }
+    if (!file || !existsSync(file)) return c.json({ error: 'board file not found' }, 404);
+    const blocked = await autopilot.cardRunBlocker(p, file);
+    if (blocked) return c.json({ error: blocked }, 409);
+    let card: (CardView & { id: string }) | null;
+    try {
+      assertFree(file, p, ref);
+      // It runs from the top of This week, the lane a card starts from, so it moves through Doing as autopilot's do.
+      store.moveCardTo(file, ref, 'This week', 0);
+      card = store.topCard(file, 'This week');
+      watcher.acknowledge(p.id, file);
+    } catch (e) {
+      if (e instanceof BoardChangedError || e instanceof CardBusyError) return c.json({ error: e.message }, 409);
+      return c.json({ error: (e as Error).message }, 400);
+    }
+    if (!card) return c.json({ error: 'The card is not in This week' }, 400);
+    const refused = autopilot.runCard(p, file, card, prompt, cardChoice(b, prompt));
+    pushState();
+    if (refused) return c.json({ error: refused }, 409);
+    return c.json(store.view(file));
+  });
+  app.post('/api/autopilot/continue', async (c) => {
+    const { taskId } = await c.req.json<{ taskId?: unknown }>().catch(() => ({}) as { taskId?: unknown });
+    if (!Number.isInteger(taskId) || (taskId as number) <= 0) return c.json({ error: 'taskId must name a card' }, 400);
+    const refused = await autopilot.continueCard(taskId as number);
+    if (refused) return c.json({ error: refused }, 409);
+    return c.json(autopilot.status);
   });
 
   app.post('/api/runs/:id/stop', (c) => c.json({ ok: runner.stop(Number(c.req.param('id'))) }));
@@ -1355,6 +1420,7 @@ export function createApp(
   // autopilot
   app.post('/api/autopilot', async (c) => {
     const { action } = await c.req.json<{ action: 'start' | 'pause' | 'pause-after' | 'stop' }>();
+    if (action === 'start' && settings().simpleMode) return c.json({ error: 'Clauto is in simple mode, where autopilot is off. Run a card yourself from its board, or turn simple mode off in Settings.' }, 409);
     if (action === 'start') autopilot.start();
     else if (action === 'pause') autopilot.pause();
     else if (action === 'pause-after') autopilot.pauseAfterTask();
@@ -1794,7 +1860,7 @@ function parseSettings(body: unknown, prev: Settings): Settings {
     next.retentionDays = days;
   }
   if (has(b, 'lookahead')) next.lookahead = clamp(Math.round(number(b.lookahead, 'lookahead')), 0, 3);
-  for (const k of ['perProviderLimits', 'resumeOnWeeklyReset', 'perProviderWindowStart', 'windowStartHold', 'startOnBoot', 'pacing', 'calibrate', 'escalate', 'selfCheck'] as const) if (has(b, k)) next[k] = boolField(b[k], prev[k]);
+  for (const k of ['perProviderLimits', 'resumeOnWeeklyReset', 'perProviderWindowStart', 'windowStartHold', 'startOnBoot', 'pacing', 'calibrate', 'escalate', 'selfCheck', 'simpleMode'] as const) if (has(b, k)) next[k] = boolField(b[k], prev[k]);
 
   // A window schedule's goals: "at 08:00 have 180 minutes left", on the days listed (a date of its own lists none).
   const goal = (v: unknown, key: string, ofDate: boolean): WindowGoal => {
@@ -1951,6 +2017,8 @@ const boardsDir = () => join(dataDir(), 'boards');
 /** The longest board the editor or a dropped file may write. */
 const MAX_BOARD_CHARS = 2_000_000;
 const MAX_CARD_TITLE = 500;
+/** The most a prompt you write for a card may hold. */
+const MAX_RUN_PROMPT = 20_000;
 
 /** A project name as a file name: nothing a file system or a path would take for something else. */
 function safeFileName(name: string): string {

@@ -5,7 +5,8 @@
   import { api, ApiError } from '../lib/api.ts';
   import { tooltip } from '../lib/tooltip.ts';
   import { ago, plural } from '../lib/format.ts';
-  import { app, pending, toast } from '../lib/store.svelte.ts';
+  import { app, pending, simple, toast } from '../lib/store.svelte.ts';
+  import { AUTOPILOT_SECTIONS } from '../lib/commands.svelte.ts';
   import { refreshUsage } from '../lib/actions.ts';
   import { liveOff, liveOn, liveState, type LiveState } from '../lib/push.ts';
   import { route, go, guardNavigation } from '../lib/router.svelte.ts';
@@ -43,6 +44,7 @@
   import { loadModels, models } from '../lib/models.svelte.ts';
 
   const SECTIONS = [
+    { id: 'mode', label: 'Mode', group: 'General' },
     { id: 'account', label: 'Providers & billing', group: 'Accounts' },
     { id: 'limits', label: 'Limits', group: 'Autopilot' },
     { id: 'windows', label: '5-hour windows', group: 'Autopilot' },
@@ -58,6 +60,12 @@
     { id: 'privacy', label: 'Privacy & data', group: 'Data' },
     { id: 'about', label: 'About', group: 'Data' },
   ] as const;
+  // Simple mode hides autopilot's own sections; the 5-hour windows and the models serve your prompts too.
+  const sections = $derived(
+    simple()
+      ? SECTIONS.filter((x) => !AUTOPILOT_SECTIONS.has(x.id)).map((x) => (x.group === 'Autopilot' ? { ...x, group: 'Windows and models' } : x))
+      : SECTIONS,
+  );
   // retentionDays, as the server allows it (0 keeps everything).
   const RETENTION = [[0, 'Forever'], [7, '7 days'], [30, '30 days'], [90, '90 days'], [180, '6 months'], [365, '1 year']] as const;
 
@@ -542,7 +550,7 @@
     void route.nav;
     untrack(() => {
       const id = route.parts[1];
-      if (route.parts[0] !== 'settings' || !id || !SECTIONS.some((x) => x.id === id)) return;
+      if (route.parts[0] !== 'settings' || !id || !sections.some((x) => x.id === id)) return;
       active = id;
       cancelAnimationFrame(deepFrame);
       deepFrame = requestAnimationFrame(() => scrollToSection(id, false));
@@ -554,16 +562,16 @@
   function spy() {
     spyFrame = 0;
     if (performance.now() < quiet) return;
-    const first = document.getElementById(`settings-${SECTIONS[0].id}`);
+    const first = document.getElementById(`settings-${sections[0].id}`);
     // The section's own scroll margin, plus what the page keeps clear under the sticky top bar.
     const clear = (first ? parseFloat(getComputedStyle(first).scrollMarginTop) : 24) + (parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0);
     const line = clear + 24;
-    let cur: string = SECTIONS[0].id;
-    for (const sec of SECTIONS) {
+    let cur: string = sections[0].id;
+    for (const sec of sections) {
       const el = document.getElementById(`settings-${sec.id}`);
       if (el && el.getBoundingClientRect().top <= line) cur = sec.id;
     }
-    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) cur = SECTIONS[SECTIONS.length - 1].id;
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) cur = sections[sections.length - 1].id;
     if (cur !== active) {
       active = cur;
       // Keep the address on the section in view, so a reload or a copied link returns here (no scroll: we are there).
@@ -582,9 +590,23 @@
   <PageHeader title="Settings" subtitle={system ? `Stored locally in ${system.dataDir}.` : 'Stored locally on this computer.'} />
 
   <div class="layout">
-    <SectionNav items={SECTIONS} {active} onselect={pick} />
+    <SectionNav items={sections} {active} onselect={pick} />
 
     <div class="col">
+      <!-- 0 · Mode -->
+      <Section id="mode" icon="sliders" title="Mode" intro="How you use Clauto. Switch at any time: your projects, boards, branches and history stay as they are.">
+        <Toggle
+          bind:checked={s.simpleMode}
+          label="Simple mode"
+          hint={s.simpleMode
+            ? 'You write every prompt yourself. Autopilot is off and hidden. Run a card from its board to give it a branch of its own, tested and committed, ready for Review & push. Usage, the 5-hour windows, alerts, Insights and the board all stay.'
+            : 'Off: autopilot can work through each board’s This week on its own, within the limits you set. On: you prompt the AI yourself and keep everything else.'}
+        />
+        {#if s.simpleMode && !simple() && app.state?.autopilot.mode === 'working'}
+          <p class="note mt">Autopilot finishes the card it is on, then stops.</p>
+        {/if}
+      </Section>
+
       <!-- 1 · Providers & billing -->
       <Section id="account" icon="user" title="Providers & billing" intro="Add the AI providers you use. Clauto only checks, shows and runs the ones added here, each through its CLI on this computer and on its own account and quota.">
         {#if !solo}
@@ -729,6 +751,7 @@
         {/if}
       </Section>
 
+      {#if !simple()}
       <!-- 2 · Autopilot limits -->
       <Section id="limits" icon="sliders" title="Autopilot limits" intro={solo ? 'How much of your account autopilot may use.' : 'How much of each account autopilot may use. Each account is measured against its own quota; a paired card waits until both have room.'}>
         {#if solo}
@@ -773,6 +796,8 @@
         </div>
       </Section>
 
+      {/if}
+
       <!-- 2b · 5-hour windows -->
       <Section id="windows" icon="refresh" title="5-hour windows" intro="A window starts with the first message after the last one ended. Clauto can start them for you: right after each reset, or when your day needs them, like 3 hours left when you get to work and a new window when you get home.">
         {#if !solo}
@@ -797,6 +822,7 @@
         </div>
       </Section>
 
+      {#if !simple()}
       <!-- 3 · Active hours -->
       <Section id="schedule" icon="clock" title="Active hours" intro="Only run autopilot during these hours, e.g. overnight.">
         <Toggle bind:checked={s.activeHours.enabled} label="Limit autopilot to these hours" />
@@ -819,6 +845,8 @@
         {/if}
       </Section>
 
+      {/if}
+
       <!-- 4 · Models -->
       <Section id="models" icon="sparkle" title="Models" intro="Each provider has its own ladder of models and efforts, cheapest first. The dial and autopilot pick from the ladder of the provider a prompt or card runs on.">
         {#if !solo}
@@ -839,6 +867,7 @@
             </p>
           {/if}
           <div class="mt"><ModelLadder bind:ladder={s.antigravityLadder} options={antigravityOptions} efforts={EFFORTS} name="Antigravity" /></div>
+          {#if !simple()}
           <div class="zone">
             <h3 class="sub">Autopilot's range on Antigravity</h3>
             <p class="note">The weakest and strongest model and effort autopilot may pick for a card on Antigravity on its own, retries and reviews included. A card's tag and a project's pinned model run as written.</p>
@@ -849,6 +878,7 @@
             <p class="note">When the card about to start runs on Antigravity, its project's Icebox ideas come from this model and effort.</p>
             <div class="mt"><RungPicker bind:rung={s.antigravityIdeas} id="idea-antigravity" options={withLadder(antigravityOptions, s.antigravityLadder)} efforts={EFFORTS} label="Icebox ideas on Antigravity" /></div>
           </div>
+          {/if}
         {:else if modelTab === 'claude'}
           <h3 class="sub">Claude ladder</h3>
           <p class="note">Low picks from the start, Max from the end, and how big the prompt or card looks moves the pick within that band. A card can name any Claude model with a tag like <code>#opus max</code>.</p>
@@ -859,6 +889,7 @@
             </p>
           {/if}
           <div class="mt"><ModelLadder bind:ladder={s.ladder} options={claudeOptions} efforts={EFFORTS} name="Claude" /></div>
+          {#if !simple()}
           <div class="zone">
             <h3 class="sub">Autopilot's range on Claude</h3>
             <p class="note">The weakest and strongest model and effort autopilot may pick for a card on its own, retries and reviews included. Each card still gets the cheapest pick that fits it, so a rename stays near the left end. A card's tag and a project's pinned model run as written.</p>
@@ -869,6 +900,7 @@
             <p class="note">Before a card starts, autopilot tops each project's Icebox up to 5 ideas of its own, on the account the card runs on. On Claude these runs always use this model and effort.</p>
             <div class="mt"><RungPicker bind:rung={s.ideas} id="idea-claude" options={withLadder(claudeOptions, s.ladder)} efforts={EFFORTS} label="Icebox ideas on Claude" /></div>
           </div>
+          {/if}
         {:else}
           <h3 class="sub">Codex ladder</h3>
           <p class="note">The models are the ones Codex lists for your account; “Default” is whichever the Codex CLI runs when none is named. Clauto runs Codex at efforts up to xhigh, so Max on the dial runs as xhigh.
@@ -882,6 +914,7 @@
             </p>
           {/if}
           <div class="mt"><ModelLadder bind:ladder={s.codexLadder} options={codexOptions} efforts={CODEX_EFFORTS} name="Codex" /></div>
+          {#if !simple()}
           <div class="zone">
             <h3 class="sub">Autopilot's range on Codex</h3>
             <p class="note">The weakest and strongest model and effort autopilot may pick for a card on Codex on its own, retries and reviews included. A card's tag and a project's pinned model run as written.</p>
@@ -892,6 +925,7 @@
             <p class="note">When the card about to start runs on Codex, its project's Icebox ideas come from this model and effort.</p>
             <div class="mt"><RungPicker bind:rung={s.codexIdeas} id="idea-codex" options={withLadder(codexOptions, s.codexLadder)} efforts={CODEX_EFFORTS} label="Icebox ideas on Codex" /></div>
           </div>
+          {/if}
         {/if}
         <div class="zone">
           <h3 class="sub">{solo ? 'Every prompt' : 'For every provider'}</h3>
@@ -903,6 +937,7 @@
         </div>
       </Section>
 
+      {#if !simple()}
       <!-- 5 · Smart picks -->
       <Section id="picks" icon="activity" title="Smart picks" intro="How autopilot sizes up each card and spends your usage, on whichever provider runs it. A card's tag (#opus max) and a project's pinned model always win.">
         <div class="toggles">
@@ -915,6 +950,8 @@
           <div class="lookahead"><Select id="lookahead" label="Run ahead" bind:value={s.lookahead} options={[{value: 0, label: 'Off'}, {value: 1, label: '1 card'}, {value: 2, label: '2 cards'}, {value: 3, label: '3 cards'}]} /></div>
         </Field>
       </Section>
+
+      {/if}
 
       <!-- 6 · Usage data -->
       <Section id="usage-data" icon="chart" title="Usage data" intro="Where each account's usage numbers come from.">

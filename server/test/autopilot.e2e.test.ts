@@ -3533,3 +3533,89 @@ test('while the Icebox ideas run before a card, skip leaves them out and the car
   assert.deepEqual(lanes(f.boardFile).Backlog, []);
   assert.equal(chainTasks(f)[0].state, 'testing');
 });
+
+// Simple mode: no autopilot, only the cards you run yourself.
+const simple = (f: ReturnType<typeof fixture>) => f.db.saveSettings({ ...f.db.getSettings(), simpleMode: true });
+const runCard = (f: ReturnType<typeof fixture>, p: Project, title: string, prompt: string, lane = 'This week', index = 0) =>
+  apiPost(f, `/projects/${p.id}/board/cards/run`, { card: { lane, index, title }, prompt, dial: 0.5 });
+
+test('simple mode: autopilot stays off at boot, refuses to start, and turning it on lets the running card finish', async () => {
+  const f = fixture(['[slow] First card', 'Second card']);
+  addProject(f, { ideas: false });
+  f.inst.boot();
+  f.inst.autopilot.start();
+  await until(() => lanes(f.boardFile).Doing.length === 1, 10000, 'autopilot working on the card');
+  const res = await f.inst.app.request('/api/settings', { method: 'PUT', body: JSON.stringify({ simpleMode: true }), headers: { 'content-type': 'application/json' } }, local);
+  assert.equal(res.status, 200);
+  assert.equal(f.inst.autopilot.status.enabled, false);
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'the running card finished');
+  await new Promise((r) => setTimeout(r, 500));
+  assert.deepEqual(lanes(f.boardFile)['This week'], ['Second card'], 'nothing new started');
+  const start = await apiPost(f, '/autopilot', { action: 'start' });
+  assert.equal(start.status, 409);
+  assert.match(((await start.json()) as any).error, /simple mode/);
+  f.inst.autopilot.start();
+  assert.equal(f.inst.autopilot.status.enabled, false);
+  // Autopilot was on when the server stopped: in simple mode it stays off after a restart.
+  f.db.setMeta('autopilotEnabled', true);
+  const again = createApp({ db: f.db });
+  live.push({ inst: again });
+  assert.equal(again.autopilot.status.enabled, false);
+});
+
+test('simple mode: a card you run yourself sends your prompt and lands in Testing on a branch of its own', async () => {
+  const f = fixture(['Card title']);
+  const p = addProject(f, { enabled: false });
+  simple(f);
+  f.db.saveSettings({ ...f.db.getSettings(), selfCheck: true });
+  f.inst.boot();
+  const res = await runCard(f, p, 'Card title', 'My own words for this card');
+  assert.equal(res.status, 200, await res.clone().text());
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'card in Testing');
+  await until(() => f.inst.autopilot.idle, 5000, 'run finished');
+  const calls = fakeCalls(f.log);
+  assert.ok(calls.some((c) => c.prompt.includes('My own words for this card')), 'your prompt is what the AI gets');
+  const check = calls.find((c) => c.prompt.startsWith('Before Clauto takes your work'));
+  assert.ok(check, 'the card was checked');
+  assert.match(check.prompt, /My own words for this card/, 'the check holds the work to your prompt');
+  const task = f.db.sql.prepare("SELECT branch, pick_src, state FROM tasks").get() as any;
+  assert.match(task.branch, /^clauto\//);
+  assert.equal(task.pick_src, 'pin');
+  assert.equal(task.state, 'testing');
+  assert.ok(sh(f.repo, 'branch', '--list', task.branch));
+  assert.equal(f.inst.autopilot.status.enabled, false);
+  const review = await apiGet(f, `/projects/${p.id}/changes`);
+  assert.ok(JSON.stringify(review).includes(task.branch), 'the branch waits in Review & push');
+});
+
+test('simple mode: running a card is refused while a merge holds the project, and the card stays put', async () => {
+  const f = fixture(['Held card']);
+  const p = addProject(f);
+  simple(f);
+  f.inst.boot();
+  f.inst.autopilot.hold(p.id);
+  const res = await runCard(f, p, 'Held card', 'Do it');
+  assert.equal(res.status, 409);
+  assert.match(((await res.json()) as any).error, /merge or a follow-up/);
+  f.inst.autopilot.release(p.id);
+  assert.deepEqual(lanes(f.boardFile)['This week'], ['Held card']);
+  assert.equal(fakeCalls(f.log).length, 0);
+  const empty = await runCard(f, p, 'Held card', '   ');
+  assert.equal(empty.status, 400);
+});
+
+test('simple mode: a card you paused continues when you ask', async () => {
+  const f = fixture(['Pausable']);
+  const p = addProject(f);
+  simple(f);
+  f.inst.boot();
+  assert.equal((await runCard(f, p, 'Pausable', '[slow] Take your time')).status, 200);
+  await until(() => f.inst.autopilot.status.current?.manual === true && f.inst.autopilot.tasks.runningRun(f.inst.autopilot.status.current.taskId) !== null, 10000, 'manual card running');
+  assert.equal(f.inst.autopilot.status.mode, 'working');
+  f.inst.autopilot.pause();
+  await until(() => f.inst.autopilot.idle && !!f.inst.autopilot.tasks.pending(), 10000, 'card waits');
+  const task = f.inst.autopilot.tasks.pending()!;
+  const res = await apiPost(f, '/autopilot/continue', { taskId: task.id });
+  assert.equal(res.status, 200, await res.clone().text());
+  await until(() => lanes(f.boardFile).Testing.length === 1, 15000, 'continued card in Testing');
+});

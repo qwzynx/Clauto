@@ -4,9 +4,9 @@
   import StopMenu from '../components/StopMenu.svelte';
   import Gauge from '../ui/Gauge.svelte';
   import Spinner from '../ui/Spinner.svelte';
-  import { app, providers, ui } from '../lib/store.svelte.ts';
+  import { app, providers, simple, ui } from '../lib/store.svelte.ts';
   import { layout, media } from '../lib/media.svelte.ts';
-  import { autopilot, pending } from '../lib/actions.ts';
+  import { autopilot, cardPending, continueCard, pending } from '../lib/actions.ts';
   import { elapsed, pct } from '../lib/format.ts';
   import { tooltip } from '../lib/tooltip.ts';
   import { monogram } from '../lib/monogram.ts';
@@ -23,15 +23,18 @@
   const s = $derived(app.state);
   const ap = $derived(autopilotView());
   const cur = $derived(s?.autopilot.current && s.autopilot.current.taskId ? s.autopilot.current : null);
-  const next = $derived(s && !cur ? nextCard(s) : null);
+  // Simple mode: no autopilot to play or pause, only a card you ran yourself while it runs or waits paused.
+  const plain = $derived(simple());
+  const next = $derived(s && !cur && !plain ? nextCard(s) : null);
   const projectName = $derived(cur ? (s?.projects.find((p) => p.id === cur.projectId)?.name ?? 'Task') : (next?.project ?? null));
   const mark = $derived(projectName ? monogram(projectName) : null);
   const markId = $derived(cur ? cur.projectId : (next?.projectId ?? null));
-  const title = $derived(cur?.title ?? next?.title ?? (s && s.projects.some((p) => p.enabled) ? 'Nothing in This week' : 'No project enabled'));
+  const title = $derived(cur?.title ?? next?.title ?? (plain ? 'No card running' : s && s.projects.some((p) => p.enabled) ? 'Nothing in This week' : 'No project enabled'));
   const sub = $derived.by(() => {
+    if (plain && !(ap && cur)) return 'Prompt away, or run a card from its board';
     if (!ap) return '';
     if (cur && ap.working) return `${projectName} · ${cur.step} · ${elapsed(cur.startedAt, app.now)}`;
-    if (cur) return `${projectName} · paused · ${cur.step}`;
+    if (cur) return cur.step === 'paused' ? `${projectName} · paused` : `${projectName} · paused · ${cur.step}`;
     const head = ap.headline === 'Autopilot off' ? 'Off' : ap.headline;
     return [next ? `Next in ${next.project}` : null, head, ap.time].filter(Boolean).join(' · ');
   });
@@ -43,13 +46,18 @@
   const gaugeLabel = $derived(meters.map((m) => `${m.name} ${pct(m.g.value)}`).join(', '));
 
   function main() {
+    if (plain) {
+      if (ap?.working) void autopilot('pause');
+      else if (cur) void continueCard(cur.taskId);
+      return;
+    }
     if (enabled) void autopilot(ap?.working ? 'pause-after' : 'pause');
     else void autopilot('start');
   }
 </script>
 
-{#if s && ap}
-  <footer class="player" class:mini={layout.dock} class:phone={media.phone} aria-label="Autopilot">
+{#if s && (ap || plain)}
+  <footer class="player" class:mini={layout.dock} class:phone={media.phone} aria-label={plain ? 'Usage and running card' : 'Autopilot'}>
     <a class="now" href={cur ? `#/projects/${cur.projectId}` : next ? `#/projects/${next.projectId}` : '#/projects'}>
       {#if mark}<span class="mono" style="--c: {mark.color}" aria-hidden="true" use:projectIcon={markId}>{mark.letters}</span>{:else}<span class="mono empty" aria-hidden="true"><Icon name="board" size={16} /></span>{/if}
       <span class="txt">
@@ -58,6 +66,36 @@
       </span>
     </a>
 
+    {#if plain && !(ap && cur)}
+      <div class="ctl"></div>
+    {:else if plain}
+    <div class="ctl">
+      <div class="btns">
+        {#if !media.phone}
+          <span class="stop-slot">
+            {#if ap?.stoppable}<StopMenu small tip={ap.working ? '' : 'Take or stop the paused card'} onstopnow={() => openStatus(true)} />{/if}
+          </span>
+        {/if}
+        <button
+          type="button"
+          class="play"
+          aria-label={ap?.working ? 'Pause the card' : 'Continue the card'}
+          aria-busy={!!pending.autopilot || cardPending.act || undefined}
+          use:tooltip={ap?.working ? 'Pause: it stops now and continues when you ask' : 'Continue where it stopped'}
+          onclick={main}
+        >
+          {#if pending.autopilot === 'pause' || cardPending.act}<Spinner size={16} />{:else}<Icon name={ap?.working ? 'pause' : 'play'} size={17} fill={!ap?.working} />{/if}
+        </button>
+      </div>
+      {#if !media.phone}
+        <div class="stages" role="img" aria-label={stage >= 0 ? `Stage ${stage + 1} of ${STAGES.length}: ${STAGES[stage]}` : 'No card in progress'}>
+          {#each STAGES as name, i (name)}
+            <span class="seg" class:done={i < stage} class:now={i === stage} use:tooltip={name}></span>
+          {/each}
+        </div>
+      {/if}
+    </div>
+    {:else if ap}
     <div class="ctl">
       <div class="btns">
         {#if !media.phone}
@@ -88,6 +126,7 @@
         </div>
       {/if}
     </div>
+    {/if}
 
     <div class="right">
       <button bind:this={el} type="button" class="meters" aria-haspopup="dialog" aria-expanded={ui.statusOpen} aria-label="Usage: {gaugeLabel}. Open status" onclick={() => (ui.statusOpen = !ui.statusOpen)}>

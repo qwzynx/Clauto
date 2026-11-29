@@ -218,6 +218,18 @@ test('the status reads like the phone one, with clock times instead of countdown
   assert.match(statusText(sched, clock).message, /^Claude 0% · next window 15:00\n/);
 });
 
+test('in simple mode the status has no autopilot and no buttons: usage, and the card you ran while it runs', () => {
+  const running = statusText(status({ simple: true }), clock);
+  assert.equal(running.title, '37% used · running a card');
+  assert.match(running.message, /\n\nRunning since 11:45 · Sonnet · low\nFix login\nShop · running tests\n\nUpdated 12:00$/);
+  assert.doesNotMatch(running.message, /This week|Autopilot/);
+  assert.deepEqual(running.actions, []);
+  const quiet = statusText(status({ simple: true, mode: 'off', task: null }), clock);
+  assert.equal(quiet.title, '37% used');
+  assert.match(quiet.message, /week 80%\n\nUpdated 12:00$/);
+  assert.deepEqual(quiet.actions, []);
+});
+
 test('the live status replaces itself on ntfy, quietly, with buttons that reach Clauto', async () => {
   const s = server();
   const u = new UrlNotifier(db(), { fetch: s.fetch, secureUrl: async () => 'http://100.64.0.1:4711' });

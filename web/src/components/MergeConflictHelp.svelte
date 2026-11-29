@@ -2,7 +2,7 @@
   import type { MergeConflict } from '../../../shared/types.ts';
   import { conflictCommands } from '../../../shared/merge.ts';
   import { copyText } from '../lib/clipboard.ts';
-  import { toast } from '../lib/store.svelte.ts';
+  import { simple, toast } from '../lib/store.svelte.ts';
   import Icon from './Icon.svelte';
   import Segmented from './Segmented.svelte';
 
@@ -22,7 +22,7 @@
     <p><strong>{conflict.reason}.</strong> This branch and its cards are kept in review. Clauto first tried to resolve the conflicts with AI; when that didn't hold, it aborted the rebase so the repo is ready for you to repair it.</p>
     <p>Files that conflicted:</p>
     <ul>{#each conflict.files as file (file)}<li><code>{file}</code></li>{/each}</ul>
-    <p>Pause autopilot while repairing this branch. Open a terminal in the project repository and use these steps.</p>
+    <p>{simple() ? 'Run no card in this project' : 'Pause autopilot'} while repairing this branch. Open a terminal in the project repository and use these steps.</p>
     <Segmented size="sm" label="Terminal shell" options={[[ 'powershell', 'PowerShell' ], [ 'sh', 'Bash / Git Bash' ]]} bind:value={shell} />
     <ol>
       <li>

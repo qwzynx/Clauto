@@ -4,9 +4,9 @@
  */
 import { tick } from 'svelte';
 import { PROVIDER_SHORT, type AutopilotProvider, type Project, type Provider } from '../../../shared/types.ts';
-import { app, ui } from './store.svelte.ts';
+import { app, simple, ui } from './store.svelte.ts';
 import { go } from './router.svelte.ts';
-import { acceptCard, autopilot, refreshUsage, setAutopilotProvider, skipCard, skipCheck, stopRun } from './actions.ts';
+import { acceptCard, autopilot, continueCard, refreshUsage, setAutopilotProvider, skipCard, skipCheck, stopRun } from './actions.ts';
 import { PREF, setTheme, theme, writePref } from './prefs.svelte.ts';
 import { checkUpdates, installUpdate } from './updates.svelte.ts';
 
@@ -31,8 +31,12 @@ export const shell = $state({
   armStop: false,
 });
 
+/** Settings sections that are autopilot's alone, hidden in simple mode. */
+export const AUTOPILOT_SECTIONS = new Set(['limits', 'schedule', 'picks']);
+
 /** The same names as the Settings page's own section index. */
 export const SETTINGS_SECTIONS: [string, string][] = [
+  ['mode', 'Mode (simple or full)'],
   ['account', 'Providers & billing'],
   ['limits', 'Limits'],
   ['schedule', 'Active hours'],
@@ -100,7 +104,7 @@ export function buildCommands(query: string): Command[] {
     ['Go to Insights', '/insights', 'chart', '', 'usage stats charts'],
     ['Go to Settings', '/settings', 'settings', 'g s', 'preferences options'],
   ];
-  for (const [title, path, icon, keys, keywords] of pages) add({ id: `go:${path}`, title, group: 'Navigate', icon, keys: keys || undefined, keywords, run: () => go(path) });
+  for (const [title, path, icon, keys, keywords] of pages) if (!(simple() && path === '/queue')) add({ id: `go:${path}`, title, group: 'Navigate', icon, keys: keys || undefined, keywords, run: () => go(path) });
   for (const p of s?.projects ?? []) add({ id: `project:${p.id}`, title: `Open project: ${p.name}`, group: 'Navigate', icon: 'folder', keywords: p.dir, run: () => go(`/projects/${p.id}`) });
   const m = query.trim().match(/^#?(\d{1,7})$/);
   if (m) add({ id: `run:${m[1]}`, title: `Open run #${m[1]}`, group: 'Navigate', icon: 'runs', run: () => go(`/runs/${m[1]}`) });
@@ -112,8 +116,18 @@ export function buildCommands(query: string): Command[] {
   const running = activeRunning();
   if (running !== null) add({ id: 'prompt:stop', title: 'Stop running prompt', group: 'Prompt', icon: 'stop', keys: 'mod+.', danger: true, run: () => void stopRun(running) });
 
+  // A card you ran yourself (simple mode): pause it, stop it, or continue it once paused.
+  if (s && simple()) {
+    const a = s.autopilot;
+    const cur = a.current;
+    const working = (a.mode === 'working' || a.mode === 'pausing') && !!cur?.taskId;
+    if (working) add({ id: 'card:pause', title: 'Pause the running card', group: 'Card', icon: 'pause', keywords: 'stop hold', run: () => void autopilot('pause') });
+    if (a.mode === 'paused' && cur?.taskId) add({ id: 'card:continue', title: `Continue "${cur.title}"`, group: 'Card', icon: 'play', keywords: 'resume', run: () => void continueCard(cur.taskId) });
+    if (working || (a.mode === 'paused' && cur)) add({ id: 'card:stop', title: 'Stop the card now…', group: 'Card', icon: 'stop', danger: true, keywords: 'kill cancel blocked', run: () => openStatus(true) });
+  }
+
   // Autopilot
-  if (s) {
+  if (s && !simple()) {
     const a = s.autopilot;
     const working = a.mode === 'working' || a.mode === 'pausing';
     if (!a.enabled) add({ id: 'ap:start', title: a.mode === 'paused' ? 'Resume autopilot' : 'Start autopilot', group: 'Autopilot', icon: 'play', run: () => void autopilot('start') });
@@ -144,7 +158,7 @@ export function buildCommands(query: string): Command[] {
     add({ id: `ship:${p.id}`, title: `Review & push: ${p.name}${n ? ` (${n} ready)` : ''}`, group: 'Projects', icon: 'git-merge', keywords: 'merge ship commit', run: () => (shell.ship = p) });
 
   // Settings
-  for (const [id, label] of SETTINGS_SECTIONS) add({ id: `settings:${id}`, title: `Settings: ${label}`, group: 'Settings', icon: 'settings', run: () => go(`/settings/${id}`) });
+  for (const [id, label] of SETTINGS_SECTIONS) if (!(simple() && AUTOPILOT_SECTIONS.has(id))) add({ id: `settings:${id}`, title: `Settings: ${label}`, group: 'Settings', icon: 'settings', run: () => go(`/settings/${id}`) });
 
   // Appearance
   for (const [t, label] of [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']] as const)

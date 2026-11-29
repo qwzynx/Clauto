@@ -4,7 +4,7 @@
   import { flip } from 'svelte/animate';
   import type { Project } from '../../../shared/types.ts';
   import { api } from '../lib/api.ts';
-  import { app, toast } from '../lib/store.svelte.ts';
+  import { app, simple, toast } from '../lib/store.svelte.ts';
   import { setProjectEnabled } from '../lib/actions.ts';
   import { media } from '../lib/media.svelte.ts';
   import { dur, fadeDur, firstPaint } from '../lib/motion.svelte.ts';
@@ -137,7 +137,7 @@
 <!-- An empty list has its own Add button in the middle of the page; the header's joins once there is a project. -->
 <PageHeader
   title="Projects"
-  subtitle={media.coarse ? 'Autopilot works through them top to bottom. Use the arrows to change priority.' : 'Autopilot works through them top to bottom. Drag to change priority.'}
+  subtitle={simple() ? (media.coarse ? 'Use the arrows to change their order.' : 'Drag to change their order.') : media.coarse ? 'Autopilot works through them top to bottom. Use the arrows to change priority.' : 'Autopilot works through them top to bottom. Drag to change priority.'}
   actions={app.state && !list.length ? undefined : addProject}
   actionsOnPhone="inline"
 />

@@ -7,7 +7,7 @@
   import { onMount } from 'svelte';
   import { PROVIDER_SHORT } from '../../../shared/types.ts';
   import { limitsFor } from '../../../shared/limits.ts';
-  import { app, providers } from '../lib/store.svelte.ts';
+  import { app, providers, simple } from '../lib/store.svelte.ts';
   import { clockTime } from '../lib/format.ts';
   import { newPrompt } from '../lib/commands.svelte.ts';
   import OnboardingCallout from '../components/OnboardingCallout.svelte';
@@ -43,7 +43,12 @@
     const parts: [string, 'em' | 'warn' | null][] = [];
     const ap = autopilotView();
     const cur = s.autopilot.current && s.autopilot.current.taskId ? s.autopilot.current : null;
-    if (ap?.working && cur) {
+    if (simple()) {
+      // No autopilot to report on: only a card you ran yourself, running or paused.
+      const project = cur && s.projects.find((p) => p.id === cur.projectId)?.name;
+      if (ap?.working && cur) parts.push(['A card is running', null], [project ? ' in ' : '', null], [project ?? '', 'em'], ['. ', null]);
+      else if (ap && cur) parts.push(['', null], [`"${cur.title}"`, 'warn'], [' is paused. ', null]);
+    } else if (ap?.working && cur) {
       const project = s.projects.find((p) => p.id === cur.projectId)?.name;
       parts.push(['Autopilot is working', null], [project ? ' in ' : '', null], [project ?? '', 'em'], ['. ', null]);
     } else if (ap) {
@@ -59,9 +64,9 @@
       const budgetAt = s.forecast?.[p]?.window.budgetAt ?? null;
       if (used === null) parts.push([`${name}'s usage hasn't been read yet.`, null]);
       else if (used >= limit) {
-        parts.push([`${name} is `, null], ['past its window budget', 'warn'], [u.window.resetsAt ? ` until ${clockTime(u.window.resetsAt)}.` : '.', null]);
+        parts.push([`${name} is `, null], [simple() ? 'at its window limit' : 'past its window budget', 'warn'], [u.window.resetsAt ? ` until ${clockTime(u.window.resetsAt)}.` : '.', null]);
       } else {
-        parts.push([`${name} has `, null], [`${Math.round(limit - used)}% of its window budget`, 'em'], [' left', null]);
+        parts.push([`${name} has `, null], [`${Math.round(limit - used)}% of its ${simple() ? 'window' : 'window budget'}`, 'em'], [' left', null]);
         if (budgetAt) parts.push(['; at this pace it runs out at ', null], [clockTime(budgetAt), 'warn'], ['.', null]);
         else if (u.window.resetsAt) parts.push(['; the window resets at ', null], [clockTime(u.window.resetsAt), 'em'], ['.', null]);
         else parts.push(['.', null]);
@@ -87,7 +92,7 @@
     <div class="cluster {rise}" style={i(1)}><Instruments {s} /></div>
 
     <div class="deck">
-      <div class="col ap {rise}" style={i(2)}><AutopilotConsole {s} /></div>
+      {#if !simple()}<div class="col ap {rise}" style={i(2)}><AutopilotConsole {s} /></div>{/if}
       <div class="col pr {rise}" style={i(3)}><ProjectsPanel {s} /></div>
       <div class="col td {rise}" style={i(4)}><TodayPanel {s} /></div>
     </div>

@@ -254,6 +254,12 @@ export interface Settings extends Limits {
    * that is installed), 'browser' an app window of Chrome, Edge, Brave or Chromium. Either way there is only one.
    */
   appWindow: 'own' | 'browser';
+  /**
+   * Simple mode: Clauto without autopilot, for people who prompt the AI themselves. Autopilot stays off and can't be
+   * started, its screens are hidden, and a card runs only when you start it yourself (Autopilot.runCard), on a branch
+   * of its own that Review & push merges as usual.
+   */
+  simpleMode: boolean;
 }
 
 /** GET /api/window: how Clauto's window opens on this computer (see server/src/appWindow.ts). */
@@ -508,6 +514,8 @@ export interface AutopilotStatus {
     phase?: TaskPhase;
     /** A note of yours that waits for the card's next run (shortened). */
     note?: string;
+    /** You started this card yourself (Run on its board), rather than autopilot picking it. */
+    manual?: true;
   } | null;
   /**
    * Unfinished cards that are not running and not the one in `current`: set aside until their provider has room
@@ -894,6 +902,8 @@ export interface LiveStatus {
     queued: number;
     /** The card autopilot takes next: the top of This week in the first enabled project that has one. */
     next: string | null;
+    /** Simple mode: there is no autopilot, only the card you ran yourself (`task`), if one is running. */
+    simple?: boolean;
   };
   /**
    * Something that just happened and is switched on in Settings → Notifications (a card ready or blocked, a limit,

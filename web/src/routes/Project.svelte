@@ -19,7 +19,7 @@
   import ErrorState from '../ui/ErrorState.svelte';
   import ProjectEdit from './ProjectEdit.svelte';
   import { api } from '../lib/api.ts';
-  import { app, toast } from '../lib/store.svelte.ts';
+  import { app, simple, toast } from '../lib/store.svelte.ts';
   import { route, go } from '../lib/router.svelte.ts';
   import { setProjectEnabled } from '../lib/actions.ts';
   import { monogram } from '../lib/monogram.ts';
@@ -185,15 +185,17 @@
     <div class="who">
       <div class="nl">
         <h1 id="page-title" tabindex="-1">{p.name}</h1>
-        <span class="tag">Priority {s.projects.indexOf(p) + 1}</span>
-        <span class="tag">{providerLabel}</span>
+        {#if !simple()}
+          <span class="tag">Priority {s.projects.indexOf(p) + 1}</span>
+          <span class="tag">{providerLabel}</span>
+        {/if}
         {#if p.model}<span class="tag">{p.model}{p.effort ? ` · ${p.effort}` : ''}</span>{/if}
         {#if board}<span class="tag">{board.format === 'list' ? 'Markdown list' : 'Obsidian Kanban'}</span>{/if}
       </div>
       <div class="path" title={p.dir}>{p.dir || 'no folder set'}</div>
     </div>
     <div class="acts">
-      <span class="sw">Autopilot {#key sync}<Toggle bare checked={p.enabled} label="Autopilot works on {p.name}" onchange={toggle} />{/key}</span>
+      {#if !simple()}<span class="sw">Autopilot {#key sync}<Toggle bare checked={p.enabled} label="Autopilot works on {p.name}" onchange={toggle} />{/key}</span>{/if}
       <TerminalButton project={p} small={false} />
       <RunMenu project={p} small={false} />
       <button type="button" class="btn btn-primary" onclick={() => (shell.ship = p)}>
@@ -203,7 +205,7 @@
   </header>
 
   {#if working}
-    <a class="live" href="#/"><Spinner size={14} label="Working" /><span>Autopilot is on <strong>{working.title}</strong></span><span class="lstep">{working.step}</span></a>
+    <a class="live" href="#/"><Spinner size={14} label="Working" /><span>{simple() ? 'Running' : 'Autopilot is on'} <strong>{working.title}</strong></span><span class="lstep">{working.step}</span></a>
   {/if}
 
   <section class="stats panel panel-flush" aria-label="{p.name} at a glance">
@@ -226,7 +228,7 @@
     {#if tab === 'board'}
       {#if !p.kanbanPath}
         <Panel>
-          <EmptyState icon="alert" tone="warning" title="No board, so autopilot skips {p.name}" description="Start a new board in Clauto's folder, or choose a board file in Settings. Autopilot takes this project's cards again once it has one.">
+          <EmptyState icon="alert" tone="warning" title={simple() ? `${p.name} has no board yet` : `No board, so autopilot skips ${p.name}`} description={simple() ? "Start a new board in Clauto's folder, or choose a board file in Settings. Its cards can then be run from here." : "Start a new board in Clauto's folder, or choose a board file in Settings. Autopilot takes this project's cards again once it has one."}>
             {#snippet action()}
               <div class="nb-acts">
                 <button type="button" class="btn btn-primary btn-sm" onclick={() => createBoard('kanban')} disabled={!!creating} aria-busy={creating === 'kanban' || undefined}>{#if creating === 'kanban'}<Spinner size={15} />{:else}<Icon name="board" size={15} />{/if}New Kanban board</button>

@@ -5,21 +5,22 @@
   import StatusDot from '../ui/StatusDot.svelte';
   import AppMenu from './AppMenu.svelte';
   import Keys from './Keys.svelte';
-  import { app, ui } from '../lib/store.svelte.ts';
+  import { app, simple, ui } from '../lib/store.svelte.ts';
   import { route } from '../lib/router.svelte.ts';
   import { tooltip } from '../lib/tooltip.ts';
   import { monogram } from '../lib/monogram.ts';
   import { projectIcon } from '../lib/projectIcon.ts';
   import { pending, setDesktopWidget } from '../lib/actions.ts';
   import { PREF, persisted } from '../lib/prefs.svelte.ts';
-  import { NAV, activeIndex } from './nav.ts';
+  import { navList, activeIndex } from './nav.ts';
 
   // The left column on a wide window with a mouse: the Clauto menu and search, the destinations, then the projects
   // in priority order like a library of playlists (each opens its page), and the desktop widget switch at the foot.
   const s = $derived(app.state);
-  const here = $derived(activeIndex(route.parts[0]));
-  const main = $derived(NAV.filter((n) => n.id !== 'settings'));
-  const settings = NAV.find((n) => n.id === 'settings')!;
+  const nav = $derived(navList(simple()));
+  const here = $derived(activeIndex(route.parts[0], nav));
+  const main = $derived(nav.filter((n) => n.id !== 'settings'));
+  const settings = $derived(nav.find((n) => n.id === 'settings')!);
   const openId = $derived(route.parts[0] === 'projects' && route.parts[1] ? Number(route.parts[1]) : null);
   const workingId = $derived(s && (s.autopilot.mode === 'working' || s.autopilot.mode === 'pausing') ? (s.autopilot.current?.projectId ?? null) : null);
 
@@ -32,8 +33,10 @@
         mark: monogram(p.name),
         working: p.id === workingId,
         error: b?.error ?? null,
-        meta: !p.enabled ? 'paused' : week ? String(week) : '',
-        metaTip: !p.enabled ? 'Autopilot skips this project' : week ? `${week} in This week` : 'Nothing in This week',
+        // Simple mode has no autopilot to skip a project.
+        off: !p.enabled && !simple(),
+        meta: !p.enabled && !simple() ? 'paused' : week ? String(week) : '',
+        metaTip: !p.enabled && !simple() ? 'Autopilot skips this project' : week ? `${week} in This week` : 'Nothing in This week',
       };
     }),
   );
@@ -62,7 +65,7 @@
 
   <nav class="nav" aria-label="Main">
     {#each main as item (item.id)}
-      {@const on = NAV.indexOf(item) === here}
+      {@const on = nav.indexOf(item) === here}
       <a class="item" class:on href={item.href} aria-current={on ? 'page' : undefined} aria-label={rail ? item.label : undefined} use:tooltip={tip(item.label)}><Icon name={item.icon} size={17} /><span>{item.label}</span></a>
     {/each}
   </nav>
@@ -78,13 +81,13 @@
           <a
             class="pitem"
             class:on={openId === x.p.id}
-            class:off={!x.p.enabled}
+            class:off={x.off}
             class:working={x.working}
             class:failed={!!x.error}
             href="#/projects/{x.p.id}"
             aria-current={openId === x.p.id ? 'page' : undefined}
-            aria-label={rail ? `${x.p.name}${x.working ? ', autopilot working here' : x.error ? ', board error' : !x.p.enabled ? ', off' : ''}` : undefined}
-            use:tooltip={tip(`${x.p.name}${x.working ? ' · autopilot working here' : x.error ? ' · board error' : !x.p.enabled ? ' · off' : ''}`)}
+            aria-label={rail ? `${x.p.name}${x.working ? (simple() ? ', a card is running here' : ', autopilot working here') : x.error ? ', board error' : x.off ? ', off' : ''}` : undefined}
+            use:tooltip={tip(`${x.p.name}${x.working ? (simple() ? ' · a card is running here' : ' · autopilot working here') : x.error ? ' · board error' : x.off ? ' · off' : ''}`)}
           >
             <span class="mono" style="--c: {x.mark.color}" aria-hidden="true" use:projectIcon={x.p.id}>{x.mark.letters}</span>
             <span class="pname">{x.p.name}</span>
@@ -104,7 +107,7 @@
   </section>
 
   <div class="foot">
-    <a class="item" class:on={NAV.indexOf(settings) === here} href={settings.href} aria-current={NAV.indexOf(settings) === here ? 'page' : undefined} aria-label={rail ? settings.label : undefined} use:tooltip={tip(settings.label)}><Icon name="settings" size={17} /><span>{settings.label}</span></a>
+    <a class="item" class:on={nav.indexOf(settings) === here} href={settings.href} aria-current={nav.indexOf(settings) === here ? 'page' : undefined} aria-label={rail ? settings.label : undefined} use:tooltip={tip(settings.label)}><Icon name="settings" size={17} /><span>{settings.label}</span></a>
     {#if onCockpit}
       <button type="button" class="item fold" aria-label={rail ? 'Open the sidebar' : 'Fold the sidebar'} aria-expanded={!rail} use:tooltip={rail ? 'Open the sidebar' : 'Fold the sidebar on the Cockpit'} onclick={() => (cockpitWide.value = rail)}>
         <Icon name="panel-left" size={17} /><span>Fold the sidebar</span>

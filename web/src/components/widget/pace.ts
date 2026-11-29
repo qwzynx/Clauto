@@ -142,7 +142,7 @@ export function paceOf(s: AppState, p: Provider, now: number): PaceView {
   else note = 'No readings yet.';
 
   const step = fc?.pace.step ?? 0;
-  const pacing = s.settings.pacing && step !== 0 ? (step < 0 ? 'Autopilot is lowering effort a step' : 'Autopilot is raising effort a step') : '';
+  const pacing = s.settings.pacing && !s.settings.simpleMode && step !== 0 ? (step < 0 ? 'Autopilot is lowering effort a step' : 'Autopilot is raising effort a step') : '';
 
   return {
     p,

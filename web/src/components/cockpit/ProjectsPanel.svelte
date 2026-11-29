@@ -9,6 +9,7 @@
   import { shell } from '../../lib/commands.svelte.ts';
   import { tooltip } from '../../lib/tooltip.ts';
   import { nextCard } from '../../lib/stages.ts';
+  import { simple } from '../../lib/store.svelte.ts';
 
   // The enabled projects in the order autopilot works through them. Each card is a board at a glance (a square per card,
   // grouped by lane), the card autopilot takes next there, and what you do with a project by hand: push what is
@@ -24,11 +25,12 @@
   ] as const;
   const MAX_SQUARES = 12;
 
-  const enabled = $derived(s.projects.filter((p) => p.enabled));
+  // Simple mode has no autopilot to switch a project off for: every project is listed.
+  const enabled = $derived(simple() ? s.projects : s.projects.filter((p) => p.enabled));
   const off = $derived(s.projects.length - enabled.length);
   const cur = $derived(s.autopilot.current && s.autopilot.current.taskId ? s.autopilot.current : null);
   const working = $derived(s.autopilot.mode === 'working' || s.autopilot.mode === 'pausing');
-  const nextId = $derived(cur ? null : (nextCard(s)?.projectId ?? null));
+  const nextId = $derived(cur || simple() ? null : (nextCard(s)?.projectId ?? null));
 
   const cards = $derived(
     enabled.map((p, i) => {
@@ -38,9 +40,9 @@
       const status = b?.error
         ? { tone: 'critical', text: 'Board can’t be read' }
         : here && working
-          ? { tone: 'good', text: 'Autopilot working here' }
+          ? { tone: 'good', text: simple() ? 'A card is running here' : 'Autopilot working here' }
           : here
-            ? { tone: 'warning', text: 'Autopilot paused here' }
+            ? { tone: 'warning', text: simple() ? 'A card is paused here' : 'Autopilot paused here' }
             : n('Blocked') > 0
               ? { tone: 'critical', text: `${n('Blocked')} blocked` }
               : nextId === p.id
@@ -65,7 +67,7 @@
 <section class="pp panel panel-flush" aria-labelledby="pp-h">
   <header class="head">
     <h2 id="pp-h" class="eyebrow">Projects</h2>
-    {#if enabled.length}<span class="sub">in autopilot order{off ? ` · ${off} off` : ''}</span>{/if}
+    {#if enabled.length && !simple()}<span class="sub">in autopilot order{off ? ` · ${off} off` : ''}</span>{/if}
     <span class="sp"></span>
     {#if s.projects.length > 1}
       <a href="#/projects" class="btn btn-ghost btn-icon btn-sm" aria-label="Change the order" use:tooltip={'Change the order'}><Icon name="sliders" size={16} /></a>
@@ -83,7 +85,7 @@
           <div class="top">
             <span class="mono" style="--c: {c.mark.color}" aria-hidden="true" use:projectIcon={c.p.id}>{c.mark.letters}</span>
             <div class="id">
-              <div class="nm"><span class="rank tabular">{c.rank}</span><a href="#/projects/{c.p.id}" title={c.p.dir}>{c.p.name}</a></div>
+              <div class="nm">{#if !simple()}<span class="rank tabular">{c.rank}</span>{/if}<a href="#/projects/{c.p.id}" title={c.p.dir}>{c.p.name}</a></div>
               <div class="st tone-{c.status.tone}"><span class="sd" aria-hidden="true"></span>{c.status.text}</div>
             </div>
             {#if c.ready > 0}
@@ -105,7 +107,7 @@
               {/each}
             </div>
             <div class="next" title={c.board?.next ?? ''}>
-              <span class="nk">Next</span><span class="nt" class:none={!c.board?.next}>{c.board?.next ?? 'Nothing in This week'}</span>
+              <span class="nk">{simple() ? 'Top' : 'Next'}</span><span class="nt" class:none={!c.board?.next}>{c.board?.next ?? 'Nothing in This week'}</span>
             </div>
           {/if}
 

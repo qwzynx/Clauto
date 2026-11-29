@@ -4,7 +4,7 @@
   import { projectIcon } from '../lib/projectIcon.ts';
   import { PROVIDERS, PROVIDER_NAMES, PROVIDER_SHORT, type BoardView, type Effort, type Project, type ProjectConfig, type Provider, type ProviderMode } from '../../../shared/types.ts';
   import { api, ApiError } from '../lib/api.ts';
-  import { app, providers, toast } from '../lib/store.svelte.ts';
+  import { app, providers, simple, toast } from '../lib/store.svelte.ts';
   import { plural } from '../lib/format.ts';
   import { go, guardNavigation, route } from '../lib/router.svelte.ts';
   import Icon from '../components/Icon.svelte';
@@ -750,6 +750,8 @@
         {/if}
       </Panel>
 
+      <!-- Simple mode: you pick the model for each card when you run it, so the project has none of autopilot's own. -->
+      {#if !simple()}
       <Panel labelledby="s-model">
         <PanelHeader title="Model & effort" id="s-model" />
         <div class="fields">
@@ -799,6 +801,8 @@
           </div>
         </div>
       </Panel>
+
+      {/if}
 
       <Panel labelledby="s-git">
         <PanelHeader title="Git" id="s-git" />
@@ -874,9 +878,9 @@
       </Panel>
 
       <Panel labelledby="s-auto">
-        <PanelHeader title="Autopilot" id="s-auto" />
+        <PanelHeader title={simple() ? 'Card runs' : 'Autopilot'} id="s-auto" />
         <div class="trows">
-          <Toggle bind:checked={form.enabled} label="Autopilot uses this project" hint="Turn off to pause it without removing anything." />
+          {#if !simple()}<Toggle bind:checked={form.enabled} label="Autopilot uses this project" hint="Turn off to pause it without removing anything." />{/if}
           <Toggle bind:checked={form.autoDone} label="Auto-Done when tests pass" hint="Otherwise cards stop in Testing for you to review." />
           <Toggle bind:checked={form.allowPush} label="Allow pushing task branches" hint="Pushes only clauto/* branches, never with force." />
         </div>
@@ -900,6 +904,7 @@
               <div class="numrow" id="f-self"><Segmented options={selfOptions} bind:value={form.selfCheck} label="Check each finished card" /></div>
             </Field>
           </section>
+          {#if !simple()}
           <section class="sub" aria-labelledby="sub-ideas">
             <h3 class="sub-h" id="sub-ideas">Icebox ideas</h3>
             <Toggle bind:checked={form.ideas} label="Keep autopilot's ideas in the Icebox" hint="Autopilot adds ideas it has for this project to its Icebox lane. Off: it adds none." />
@@ -910,6 +915,7 @@
               <div class="numrow"><input id="f-daily" class="input num" type="number" min="0" max="500" step="1" inputmode="numeric" bind:value={form.dailyCardLimit} onblur={() => (touched.dailyCardLimit = true)} /><span class="unit">{form.dailyCardLimit === 0 ? 'No limit' : 'cards a day'}</span></div>
             </Field>
           </section>
+          {/if}
           <section class="sub" aria-labelledby="sub-env">
             <h3 class="sub-h" id="sub-env">Environment</h3>
             <Field label="Extra environment variables" for="f-env" hint="One NAME=value per line; lines starting with # are skipped. Set for the AI, the test command and the run commands. Names starting with CLAUTO_ are not allowed." error={envError}>
@@ -945,7 +951,7 @@
 
       <Panel labelledby="s-extra">
         <PanelHeader title="Extra instructions" id="s-extra" />
-        <p class="desc">Added after the card text on every autopilot run, e.g. coding conventions. Leave empty to add nothing.</p>
+        <p class="desc">Added after the card text on every {simple() ? 'card run' : 'autopilot run'}, e.g. coding conventions. Leave empty to add nothing.</p>
         <textarea class="input extra" bind:value={form.extraInstructions} aria-labelledby="s-extra" placeholder="Use pnpm. Keep components small."></textarea>
       </Panel>
     </div>

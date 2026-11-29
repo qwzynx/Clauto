@@ -472,7 +472,7 @@
             )
             .join('; ') +
           (nearest ? `. Next weekly reset in ${until(nearest)}` : '') +
-          (ap?.working ? '. Autopilot working' : ap?.mode === 'paused' ? '. Autopilot paused' : ''),
+          (ap?.working ? (app.state?.settings.simpleMode ? '. A card is running' : '. Autopilot working') : ap?.mode === 'paused' ? (app.state?.settings.simpleMode ? '. A card is paused' : '. Autopilot paused') : ''),
   );
   /** Opened, each column says its own state, so beside Open Clauto the verdict only needs a few words. */
   const headText = $derived(n === 1 || v.state === 'unknown' ? PACE[v.state].label : v.state === 'good' ? 'All used well' : v.short);
@@ -615,7 +615,7 @@
                   <div class="wg-rv" class:wg-on={shown}><div><span class="wg-val wg-val-win tabular">{whole(x.window.used)}</span></div></div>
                   <span class="wg-bar wg-win" class:wg-win-over={x.window.used !== null && x.window.used >= x.window.budget} style="width: {bars.win}px; height: {bars.h}px" aria-hidden="true">
                     <span class="wg-win-fill" style="height: {windowFill(x)}%"></span>
-                    <span class="wg-win-budget" style="bottom: {Math.min(100, x.window.budget)}%"></span>
+                    {#if x.window.budget < 100}<span class="wg-win-budget" style="bottom: {x.window.budget}%"></span>{/if}
                   </span>
                   <div class="wg-rv" class:wg-on={shown}>
                     <div class="wg-cap">

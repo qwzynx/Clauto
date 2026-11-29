@@ -58,9 +58,10 @@
   });
   const offset = $derived(100 - (shown && v !== null ? v : 0));
   // The limit dot rides the same path: rotate a dot at the start terminal by the limit's share of 270°.
-  const limitDeg = $derived(limit === null || limit === undefined ? null : 2.7 * clamp(limit));
+  // A limit of 100% is the whole account (simple mode has no autopilot budget): no dot, and the caption just says "used".
+  const limitDeg = $derived(limit === null || limit === undefined || limit >= 100 ? null : 2.7 * clamp(limit));
 
-  const subText = $derived(sub ?? (limit !== null && limit !== undefined && v !== null ? `${over ? 'over' : 'of'} ${pct(limit)}` : ''));
+  const subText = $derived(sub ?? (limit !== null && limit !== undefined && v !== null ? (limit >= 100 ? 'used' : `${over ? 'over' : 'of'} ${pct(limit)}`) : ''));
   const valueText = $derived(
     v === null
       ? `${label}: no data yet`

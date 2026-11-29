@@ -117,6 +117,8 @@ const MIGRATIONS: string[] = [
    ALTER TABLE tasks ADD COLUMN steer TEXT;
    CREATE INDEX runs_status ON runs(status, project_id);
    CREATE INDEX tasks_project_state ON tasks(project_id, state);`,
+  // The prompt you wrote for a card you ran yourself (simple mode): what its checks and reviews hold the work to.
+  `ALTER TABLE tasks ADD COLUMN own_prompt TEXT;`,
 ];
 
 /**
@@ -207,6 +209,7 @@ export const DEFAULT_SETTINGS: Settings = {
   selfCheck: true,
   desktopWidget: false,
   appWindow: 'own',
+  simpleMode: false,
 };
 
 function pickLimits(s: Partial<Settings>): Partial<Settings['codexLimits']> {

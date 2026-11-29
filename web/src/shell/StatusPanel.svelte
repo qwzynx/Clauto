@@ -7,8 +7,8 @@
   import AutopilotDial from '../components/AutopilotDial.svelte';
   import AutopilotProvider from '../components/AutopilotProvider.svelte';
   import StopMenu from '../components/StopMenu.svelte';
-  import { app, providers } from '../lib/store.svelte.ts';
-  import { autopilot, pending, refreshUsage } from '../lib/actions.ts';
+  import { app, providers, simple } from '../lib/store.svelte.ts';
+  import { autopilot, cardPending, continueCard, pending, refreshUsage } from '../lib/actions.ts';
   import { ago, resetAt } from '../lib/format.ts';
   import { tooltip } from '../lib/tooltip.ts';
   import { shell } from '../lib/commands.svelte.ts';
@@ -99,7 +99,7 @@
     <Gauge size="sm" value={v.value} limit={v.limit} label={v.label} limitLabel={v.short === '5h' ? 'autopilot budget' : 'cap today'} />
     <div class="gb-text">
       <div class="gb-l">{v.label}</div>
-      <div class="gb-s" class:over={isOver(v)}>{isOver(v) ? 'Over' : 'of'} {Math.round(v.limit)}% {v.short === '5h' ? 'budget' : 'cap today'}</div>
+      {#if v.limit < 100}<div class="gb-s" class:over={isOver(v)}>{isOver(v) ? 'Over' : 'of'} {Math.round(v.limit)}% {v.short === '5h' ? 'budget' : 'cap today'}</div>{/if}
       <div class="gb-s">{v.resetsAt ? `resets ${resetAt(v.resetsAt, app.now)}` : 'no active window'}</div>
     </div>
   </div>
@@ -108,7 +108,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="sp" onkeydown={key}>
   {#if ap}
-    <section class="ap" aria-label="Autopilot">
+    <section class="ap" aria-label={simple() ? 'Running card' : 'Autopilot'}>
       <div class="ap-head">
         <StatusDot tone={ap.tone} size="lg" />
         <h3 class="ap-title">{ap.headline}</h3>
@@ -125,7 +125,18 @@
       {/if}
 
       <div class="ctl" use:tooltip={offline ? 'Offline — reconnecting' : ''}>
-        {#if !s?.autopilot.enabled}
+        {#if simple()}
+          <!-- Simple mode: a card you ran yourself pauses now and continues when you ask; there is no autopilot to start. -->
+          {#if ap.working}
+            <button bind:this={mainBtn} class="btn" type="button" onclick={() => act('pause')} disabled={offline || busy} aria-busy={pending.autopilot === 'pause'}>
+              <Icon name="pause" size={15} /> Pause
+            </button>
+          {:else if current}
+            <button bind:this={mainBtn} class="btn btn-primary" type="button" onclick={() => void continueCard(current.taskId)} disabled={offline || busy || cardPending.act} aria-busy={cardPending.act}>
+              <Icon name="play" size={15} fill /> Continue
+            </button>
+          {/if}
+        {:else if !s?.autopilot.enabled}
           <button bind:this={mainBtn} class="btn btn-primary" type="button" onclick={() => act('start')} disabled={offline || busy || enabledCount === 0} aria-busy={pending.autopilot === 'start'}>
             <Icon name="play" size={15} fill /> {ap.mode === 'paused' ? 'Resume' : 'Start autopilot'}
           </button>
@@ -146,7 +157,7 @@
           {/if}
         {/if}
       </div>
-      {#if enabledCount === 0 && !s?.autopilot.enabled}
+      {#if enabledCount === 0 && !s?.autopilot.enabled && !simple()}
         <p class="hint"><a class="link" href="#/projects/new" onclick={onclose}>Add a project</a> to start.</p>
       {/if}
     </section>
@@ -174,7 +185,7 @@
     </section>
   {/if}
 
-  {#if ap}
+  {#if ap && !simple()}
     <section aria-label="Autopilot provider"><AutopilotProvider id="sp-provider" /></section>
     <section class="effort" aria-label="Autopilot effort">
       <div class="g-head">

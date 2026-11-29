@@ -56,7 +56,8 @@
   const text = $derived.by(() => {
     if (limited) return `${label}: limit reached`;
     if (v === null) return `${label}: no reading yet`;
-    const parts = [`${pct(value)} of the ${label} used, autopilot stops at ${pct(limit)}`];
+    // At 100% there is no autopilot budget to stop at (simple mode measures the whole account).
+    const parts = [`${pct(value)} of the ${label} used${limit < 100 ? `, autopilot stops at ${pct(limit)}` : ''}`];
     if (time !== null) parts.push(`${pct(time, 0)} of the time gone`);
     if (projected !== null) parts.push(`about ${pct(projected, 0)} by the reset at this pace`);
     if (estimate) parts.push(`this prompt adds about ${pct(estimate.lo)}–${pct(estimate.hi)}`);
@@ -103,7 +104,8 @@
         <circle class="arc time" cx="70" cy="70" r="39" pathLength="100" stroke-width="3" style="stroke-dasharray: {len(time)} 100" />
       {/if}
     </g>
-    <line class="notch" x1="112" y1="70" x2="130" y2="70" stroke-width="3.5" style="transform: rotate({135 + 2.7 * clamp(limit)}deg)" />
+    <!-- A limit of 100% is the account's own (simple mode has no autopilot budget): nothing to mark before it. -->
+    {#if limit < 100}<line class="notch" x1="112" y1="70" x2="130" y2="70" stroke-width="3.5" style="transform: rotate({135 + 2.7 * clamp(limit)}deg)" />{/if}
   </svg>
   <div class="face">
     {#if limited}
@@ -111,7 +113,7 @@
       <span class="sub lim">reached</span>
     {:else}
       <span class="num">{#if v === null}–{:else}<NumberTicker {value} />{/if}</span>
-      <span class="sub" class:lim={over}>{v === null ? 'no reading' : `${over ? 'over' : 'of'} ${pct(limit)}`}</span>
+      <span class="sub" class:lim={over}>{v === null ? 'no reading' : limit >= 100 ? 'used' : `${over ? 'over' : 'of'} ${pct(limit)}`}</span>
     {/if}
   </div>
 </div>

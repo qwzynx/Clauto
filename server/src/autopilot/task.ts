@@ -83,6 +83,8 @@ export interface TaskRow {
   ctx_tokens: number | null;
   /** A note the user sent while the task was running, until its next run takes it. */
   steer: string | null;
+  /** The prompt you wrote when you ran the card yourself (Autopilot.runCard), sent in place of the card's text. */
+  own_prompt: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -260,6 +262,8 @@ export interface Launch {
   note?: string;
   /** How the task runs: on the provider in `choice` alone, or reviewed by the other one ('both'). */
   workflow: ProviderMode;
+  /** The prompt you wrote for the card when you ran it yourself (Autopilot.runCard): sent in place of the card's text. */
+  prompt?: string;
 }
 
 export function taskInstructions(p: Project, choice: Choice): string {
@@ -541,6 +545,11 @@ export class TaskRunner {
     }
     this.onStep(task, 'preparing git branch');
     const parts = taskPrompt(card, this.ladderOf(provider), file);
+    if (launch.prompt?.trim()) {
+      parts.prompt = launch.prompt.trim();
+      this.update(task.id, { own_prompt: parts.prompt });
+      task = this.get(task.id);
+    }
     /** The chat this round continues, and the note to start over with when the CLI no longer has it. */
     let carry: { sessionId: string; prompt: string; lost: string } | null = null;
     let continued = '';
@@ -1133,6 +1142,8 @@ export class TaskRunner {
   }
 
   private cardParts(file: string, task: TaskRow): ReturnType<typeof taskPrompt> | null {
+    // A card you ran yourself is held to the prompt you wrote for it, not the card's own text.
+    if (task.own_prompt) return { prompt: task.own_prompt, tag: null, own: task.own_prompt, notes: 0, chat: null };
     try {
       const card = this.c.store.card(file, task.card_id);
       if (card) return taskPrompt(card.card, this.ladderOf(task.provider), file);

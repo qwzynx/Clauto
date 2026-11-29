@@ -2,9 +2,9 @@
   import { untrack } from 'svelte';
   import { slide } from 'svelte/transition';
   import { LANES, type AppState, type BoardSummary, type Provider } from '../../../shared/types.ts';
-  import { autopilot, pending } from '../lib/actions.ts';
+  import { autopilot, pending, setSimpleMode } from '../lib/actions.ts';
   import { persisted, PREF } from '../lib/prefs.svelte.ts';
-  import { toast } from '../lib/store.svelte.ts';
+  import { simple, toast } from '../lib/store.svelte.ts';
   import { dur } from '../lib/motion.svelte.ts';
   import Panel from '../ui/Panel.svelte';
   import BrandMark from '../ui/BrandMark.svelte';
@@ -14,7 +14,7 @@
   // or the person dismisses it (remembered on this device; "Clear saved drafts & UI preferences" brings it back).
   let { s, class: cls = '', style = undefined }: { s: AppState; class?: string; style?: string } = $props();
 
-  const pref = persisted<{ dismissed?: boolean; started?: boolean }>(PREF.gettingStarted, {});
+  const pref = persisted<{ dismissed?: boolean; started?: boolean; mode?: boolean }>(PREF.gettingStarted, {});
   let expanded = $state(false);
 
   type State = 'done' | 'todo' | 'check';
@@ -24,6 +24,8 @@
     title: string;
     sub: string;
     action?: { label: string; href: string } | { label: string; run: () => void; disabled?: boolean };
+    /** Two ways to go, side by side (the mode). The first is the one chosen now. */
+    choices?: { label: string; run: () => void; on: boolean }[];
   }
 
   // 1. Claude Code or Codex answered: usage read from the CLI (or an API key's spend). Anything less is only "check":
@@ -54,8 +56,32 @@
     if (started && !pref.value.started) untrack(() => { pref.value = { ...pref.value, started: true }; });
   });
 
+  // 0. Full or simple: chosen here once, or already in use (simple mode on, or autopilot has run).
+  const modeChosen = $derived(!!pref.value.mode || simple() || started);
+  const chooseMode = async (on: boolean) => {
+    if (on !== simple() && !(await setSimpleMode(on))) return;
+    pref.value = { ...pref.value, mode: true };
+  };
+  // 4, in simple mode: a card you ran yourself has finished (it counts as a task like autopilot's).
+  const ranCard = $derived(s.stats.tasksThisWeek > 0);
+  const firstBoard = $derived(s.projects.find((p) => s.boards.some((b) => b.projectId === p.id && boardOk(b))));
+
   const hasProject = $derived(s.projects.length > 0);
   const steps = $derived<Step[]>([
+    {
+      id: 'mode',
+      state: modeChosen ? 'done' : 'todo',
+      title: 'Choose how you work',
+      sub: simple()
+        ? 'Simple: you prompt the AI yourself; Clauto keeps track of usage, branches and merging. Change it in Settings → Mode.'
+        : modeChosen
+          ? 'Full: autopilot can work through your board on its own. Change it in Settings → Mode.'
+          : 'Full: autopilot works through your board on its own. Simple: you prompt the AI yourself, and keep the usage tracking, board, branches and merging.',
+      choices: modeChosen ? undefined : [
+        { label: 'Full', run: () => void chooseMode(false), on: !simple() },
+        { label: 'Simple', run: () => void chooseMode(true), on: simple() },
+      ],
+    },
     {
       id: 'cli',
       state: connected.length ? 'done' : 'check',
@@ -83,7 +109,15 @@
           : `The standard lanes (${LANES.join(', ')}) are in place.`,
       action: needsBoard ? { label: 'Set up the board', href: `#/projects/${needsBoard.id}` } : undefined,
     },
-    {
+    simple()
+      ? {
+          id: 'run',
+          state: ranCard ? 'done' : 'todo',
+          title: 'Run a card yourself',
+          sub: ranCard ? 'A card ran on a branch of its own.' : "Open a project's board and press ▶ on a This week card: write its prompt, pick a model, and it lands in Testing for Review & push.",
+          action: ranCard ? undefined : { label: 'Open the board', href: firstBoard ? `#/projects/${firstBoard.id}` : '#/projects' },
+        }
+      : {
       id: 'autopilot',
       state: started ? 'done' : 'todo',
       title: 'Start autopilot',
@@ -131,7 +165,13 @@
               <span class="st-title"><span class="sr-only">{label[st.state]}: </span>{st.title}</span>
               <span class="st-sub">{st.sub}</span>
             </div>
-            {#if st.action && 'href' in st.action}
+            {#if st.choices}
+              <div class="choices" role="group" aria-label="How you work">
+                {#each st.choices as c (c.label)}
+                  <button type="button" class="btn btn-secondary btn-sm" onclick={c.run}>{c.label}</button>
+                {/each}
+              </div>
+            {:else if st.action && 'href' in st.action}
               <a class="btn btn-secondary btn-sm" href={st.action.href}>{st.action.label}</a>
             {:else if st.action}
               <button type="button" class="btn btn-secondary btn-sm" onclick={st.action.run} disabled={st.action.disabled}>{st.action.label}</button>
@@ -194,6 +234,11 @@
   .si {
     display: inline-flex;
     color: var(--ink-4);
+  }
+  .choices {
+    display: flex;
+    gap: 6px;
+    flex: none;
   }
   .step.done .si {
     color: var(--good-ink);

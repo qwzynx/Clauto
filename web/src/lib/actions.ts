@@ -3,7 +3,7 @@
  * Each sets `pending` while in flight, toasts on failure (and where useful on success), and
  * resolves to true on success. They never throw.
  */
-import { PROVIDER_SHORT, type AutopilotEffort, type AutopilotProvider, type AutopilotStatus, type Project, type Provider, type WidgetStatus } from '../../../shared/types.ts';
+import { PROVIDER_SHORT, type AutopilotEffort, type AutopilotProvider, type AutopilotStatus, type EstimateResponse, type ManualOverride, type Project, type Provider, type Settings, type WidgetStatus } from '../../../shared/types.ts';
 import { api } from './api.ts';
 import { app, pending, toast } from './store.svelte.ts';
 import { cardPending } from './queue.svelte.ts';
@@ -24,6 +24,7 @@ export async function autopilot(action: 'start' | 'pause' | 'pause-after' | 'sto
     if (resuming) toast('info', 'Autopilot resumed', 'Picking up where it left off.');
     else if (action === 'start') toast('info', 'Autopilot started', 'Taking the top card of This week when the budget allows.');
     else if (action === 'stop') toast('info', 'Stopping the current card', 'It goes to Blocked.');
+    else if (action === 'pause' && app.state?.settings.simpleMode) toast('info', 'Card paused', 'It stops now. Continue it when you like, from the bottom bar or its board.');
     else if (action === 'pause') toast('info', 'Autopilot paused', 'A running card stops now and carries on when you resume.');
     else if (action === 'pause-after') toast('info', 'Pausing after this card', 'The current card finishes first; no new card is picked up.');
     return true;
@@ -164,6 +165,56 @@ export const cancelNote = (taskId?: number) => cardAct('/autopilot/steer/cancel'
 
 /** Stop one card that waits to continue: it goes to Blocked, and nothing else is touched. */
 export const stopWaitingCard = (taskId: number) => cardAct('/autopilot/stop-task', { taskId }, ['Card stopped', 'It is in Blocked. Answer it or move it back to This week to try again.'], 'Could not stop the card');
+
+/** Turn simple mode on or off (Settings → Mode, and the first-run checklist). */
+export async function setSimpleMode(on: boolean): Promise<boolean> {
+  try {
+    const res = await api.put<{ settings: Settings }>('/settings', { simpleMode: on });
+    if (app.state && res?.settings) app.state.settings = res.settings;
+    toast('info', on ? 'Simple mode is on' : 'Full mode is on', on ? 'You prompt the AI yourself. Run a card from its board to give it a branch of its own.' : 'Autopilot is back. Start it when you are ready.');
+    return true;
+  } catch (e) {
+    toast('error', 'Could not change the mode', msg(e));
+    return false;
+  }
+}
+
+/** Continue a card you ran yourself that stopped partway (you paused it, or it hit a limit). */
+export const continueCard = (taskId: number) => cardAct('/autopilot/continue', { taskId }, ['Continuing the card', 'It picks up where it stopped, in the same chat.'], 'Could not continue the card');
+
+/** What you set up to run a card yourself: your prompt, and the dial or the model you picked. */
+export interface CardRun {
+  prompt: string;
+  dial: number;
+  manual?: ManualOverride;
+  provider?: Provider;
+}
+
+/** The model and the usage a card run would take, for the run dialog. Null when it can't be worked out. */
+export async function cardEstimate(projectId: number, run: CardRun): Promise<EstimateResponse | null> {
+  try {
+    return await api.post<EstimateResponse>(`/projects/${projectId}/board/cards/estimate`, run);
+  } catch {
+    return null;
+  }
+}
+
+/** Run a card yourself now, with your own prompt: it goes through Doing to Testing on a branch of its own. */
+export async function runCard(projectId: number, card: { lane: string; index: number; title: string }, run: CardRun): Promise<boolean> {
+  const key = `${projectId}:${card.lane}:${card.index}`;
+  if (cardPending.runNext[key]) return false;
+  cardPending.runNext[key] = true;
+  try {
+    await api.post(`/projects/${projectId}/board/cards/run`, { card, ...run });
+    toast('info', 'Card running', `"${card.title}" is in Doing. It moves to Testing once its work is committed on its branch.`);
+    return true;
+  } catch (e) {
+    toast('error', 'Could not run the card', msg(e));
+    return false;
+  } finally {
+    delete cardPending.runNext[key];
+  }
+}
 
 /** Put a card at the top of This week and have autopilot take its project next. */
 export async function runNext(projectId: number, card: { lane: string; index: number; title: string }): Promise<boolean> {

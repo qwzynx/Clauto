@@ -4,7 +4,7 @@
   import Icon from '../Icon.svelte';
   import EmptyState from '../../ui/EmptyState.svelte';
   import { api } from '../../lib/api.ts';
-  import { app, ui } from '../../lib/store.svelte.ts';
+  import { app, simple, ui } from '../../lib/store.svelte.ts';
   import { tooltip } from '../../lib/tooltip.ts';
   import { clockTight, dateTime, elapsed, hourTight, modelName, pct, plural, range } from '../../lib/format.ts';
   import { dayAxis, dayItems, promptTitle, startOfDay, type DayItem, type Lane } from './today.ts';
@@ -54,11 +54,12 @@
   );
   const axis = $derived(dayAxis(items, app.minute));
 
-  const LANES: { id: Lane; label: string }[] = [
+  // In simple mode the moves Clauto makes are those of the cards you ran yourself.
+  const LANES = $derived<{ id: Lane; label: string }[]>([
     { id: 'prompt', label: 'Prompts' },
-    { id: 'auto', label: 'Autopilot' },
+    { id: 'auto', label: simple() ? 'Card runs' : 'Autopilot' },
     { id: 'user', label: 'You moved' },
-  ];
+  ]);
   let filter = $state<Lane | 'all'>('all');
   const shown = $derived(filter === 'all' ? items : items.filter((i) => i.lane === filter));
   let open = $state<string | null>(null);
@@ -149,7 +150,7 @@
       <button type="button" class="lane {l.id}" aria-pressed={filter === l.id} onclick={() => (filter = filter === l.id ? 'all' : l.id)} use:tooltip={filter === l.id ? 'Show everything' : `Show only ${l.label.toLowerCase()}`}>
         <span class="ldot" aria-hidden="true"></span><span class="ll">{l.label}</span><span class="ln tabular">{mine.length}</span>
       </button>
-      <div class="track {l.id}" class:dim={filter !== 'all' && filter !== l.id} role="img" aria-label="{plural(mine.length, l.label === 'You moved' ? 'card you moved' : l.id === 'auto' ? 'autopilot move' : 'prompt')} today{mine.length ? `, at ${mine.map((i) => clockTight(i.ts)).join(', ')}` : ''}">
+      <div class="track {l.id}" class:dim={filter !== 'all' && filter !== l.id} role="img" aria-label="{plural(mine.length, l.label === 'You moved' ? 'card you moved' : l.id === 'auto' ? (simple() ? 'card-run move' : 'autopilot move') : 'prompt')} today{mine.length ? `, at ${mine.map((i) => clockTight(i.ts)).join(', ')}` : ''}">
         {#each mine as i (i.key)}<span class="tk" class:run={i.run?.status === 'running'} style="left: {axis.at(i.ts)}%"></span>{/each}
         <span class="now" style="left: {axis.at(app.minute)}%"></span>
       </div>
@@ -173,7 +174,7 @@
                   {#if r.running}<span class="runfor tabular">running · {elapsed(i.ts, app.now)}</span>{/if}
                 </span>
                 <span class="t2">
-                  <span class="sr-only">{i.lane === 'prompt' ? 'Prompt' : i.lane === 'auto' ? 'Autopilot moved' : 'You moved'}.</span>
+                  <span class="sr-only">{i.lane === 'prompt' ? 'Prompt' : i.lane === 'auto' ? (simple() ? 'Moved by a card run' : 'Autopilot moved') : 'You moved'}.</span>
                   {#if r.status}<span class="bad"><Icon name="block" size={12} />{r.status}</span>{/if}
                   {#if r.to}
                     <span class="lanes">

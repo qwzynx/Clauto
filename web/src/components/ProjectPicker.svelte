@@ -3,7 +3,7 @@
   import Icon from './Icon.svelte';
   import Popover from '../ui/Popover.svelte';
   import Menu, { type MenuItem } from '../ui/Menu.svelte';
-  import { app } from '../lib/store.svelte.ts';
+  import { app, simple } from '../lib/store.svelte.ts';
   import { go } from '../lib/router.svelte.ts';
 
   // Which project a prompt runs in (or a read-only scratch folder). Popover on ≥768, bottom sheet on phones.
@@ -19,7 +19,7 @@
     ...projects.map((p, i) => ({
       id: String(p.id),
       label: p.name,
-      meta: `#${i + 1}${!p.enabled ? ' · paused' : busyIn === p.id ? ' · autopilot working' : ''}`,
+      meta: simple() ? (busyIn === p.id ? 'card running' : '') : `#${i + 1}${!p.enabled ? ' · paused' : busyIn === p.id ? ' · autopilot working' : ''}`,
       icon: 'folder',
       checked: value === p.id,
     })),

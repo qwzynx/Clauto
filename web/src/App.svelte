@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, type Component } from 'svelte';
-  import { app, connect } from './lib/store.svelte.ts';
+  import { app, connect, simple } from './lib/store.svelte.ts';
   import { route } from './lib/router.svelte.ts';
   import Toasts from './components/Toasts.svelte';
   import SvgDefs from './ui/SvgDefs.svelte';
@@ -125,8 +125,10 @@
       <ProjectEdit id={null} />
     {:else if page === 'projects' && isId(arg)}
       <Project id={Number(arg)} />
-    {:else if page === 'queue' && arg === undefined}
+    {:else if page === 'queue' && arg === undefined && !simple()}
       <Queue />
+    {:else if page === 'queue' && arg === undefined}
+      <Dashboard />
     {:else if page === 'insights' && arg === undefined}
       <Insights />
     {:else if page === 'settings'}

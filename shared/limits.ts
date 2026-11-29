@@ -50,9 +50,11 @@ export const LIMIT_KEYS = ['windowBudgetPct', 'weeklyCapPct', 'weeklyRamp', 'wee
 
 /** The limits autopilot keeps to on a provider's account: its own with perProviderLimits on, else the shared ones. */
 export function limitsFor(
-  s: Pick<Settings, keyof Limits | 'perProviderLimits' | 'codexLimits'> & Partial<Pick<Settings, 'antigravityLimits'>>,
+  s: Pick<Settings, keyof Limits | 'perProviderLimits' | 'codexLimits'> & Partial<Pick<Settings, 'antigravityLimits' | 'simpleMode'>>,
   provider: Provider,
 ): Limits {
+  // The limits are autopilot's own budget. Simple mode has no autopilot, so usage is measured against the whole account.
+  if (s.simpleMode) return { windowBudgetPct: 100, weeklyCapPct: 100, weeklyRamp: false, weeklyDays: s.weeklyDays };
   const from =
     !s.perProviderLimits
       ? s

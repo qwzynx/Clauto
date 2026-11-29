@@ -3,7 +3,7 @@
   import Icon from '../Icon.svelte';
   import Spinner from '../../ui/Spinner.svelte';
   import PaceGauge from './PaceGauge.svelte';
-  import { app } from '../../lib/store.svelte.ts';
+  import { app, simple } from '../../lib/store.svelte.ts';
   import { media } from '../../lib/media.svelte.ts';
   import { tooltip } from '../../lib/tooltip.ts';
   import { refreshUsage } from '../../lib/actions.ts';
@@ -104,7 +104,7 @@
           tip: goal ? `Clauto starts it for your goal: ${goalText(goal)}${goal.label ? ` (${goal.label})` : ''}` : "Clauto starts it so your next goal's window starts on time",
           href: '#/settings/windows',
         }
-      : fc?.window.budgetAt
+      : fc?.window.budgetAt && !simple()
       ? { k: 'Pace', v: `${pct(rate)}/h`, sub: `budget out ${clockTime(fc.window.budgetAt)}`, subWarn: true, tip: `Over the last 90 minutes; at this pace autopilot's budget runs out at ${clockTime(fc.window.budgetAt)}` }
       : fc?.window.limitAt
         ? { k: 'Pace', v: `${pct(rate)}/h`, sub: `full at ${clockTime(fc.window.limitAt)}`, subWarn: true, tip: `Over the last 90 minutes; at this pace the window is full at ${clockTime(fc.window.limitAt)}` }

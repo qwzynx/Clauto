@@ -4,7 +4,7 @@
   import Icon from '../Icon.svelte';
   import Spinner from '../../ui/Spinner.svelte';
   import AccountPod from './AccountPod.svelte';
-  import { app, pending, providers } from '../../lib/store.svelte.ts';
+  import { app, pending, providers, simple } from '../../lib/store.svelte.ts';
   import { refreshAllUsage } from '../../lib/actions.ts';
   import { tooltip } from '../../lib/tooltip.ts';
   import { pct, plural } from '../../lib/format.ts';
@@ -35,13 +35,14 @@
     }
     const i = instruments(s, list[0] ?? 'claude', app.now);
     const left = (v: number | null, l: number) => (v === null ? null : Math.max(0, l - v));
+    const who = simple() ? '' : ' for autopilot';
     return {
-      label: 'Budget left before autopilot stops',
-      tip: `Autopilot stops at ${pct(i.window.limit)} of the window and ${pct(i.week.limit)} of the week`,
+      label: simple() ? 'Left on this account' : 'Budget left before autopilot stops',
+      tip: simple() ? 'What is left of the window and of the week' : `Autopilot stops at ${pct(i.window.limit)} of the window and ${pct(i.week.limit)} of the week`,
       left: true,
       bars: [
-        { k: '5h', v: left(i.window.value, i.window.limit), limit: 100, tip: `${pct(left(i.window.value, i.window.limit))} of the window left for autopilot` },
-        { k: 'Wk', v: left(i.week.value, i.week.limit), limit: 100, tip: `${pct(left(i.week.value, i.week.limit))} of the week left for autopilot` },
+        { k: '5h', v: left(i.window.value, i.window.limit), limit: 100, tip: `${pct(left(i.window.value, i.window.limit))} of the window left${who}` },
+        { k: 'Wk', v: left(i.week.value, i.week.limit), limit: 100, tip: `${pct(left(i.week.value, i.week.limit))} of the week left${who}` },
       ],
     };
   });
@@ -93,13 +94,15 @@
       <li><span class="key used" aria-hidden="true"></span>Used</li>
       <li use:tooltip={'Where the last 90 minutes’ pace lands by the reset'}><span class="key ghost" aria-hidden="true"></span>Pace to reset</li>
       <li><span class="key time" aria-hidden="true"></span>Time gone</li>
-      <li><span class="key notch" aria-hidden="true"></span>Autopilot stops</li>
+      {#if !simple()}<li><span class="key notch" aria-hidden="true"></span>Autopilot stops</li>{/if}
     </ul>
 
+    {#if !simple()}
     <div class="lim">
       <span class="lt" use:tooltip={`Autopilot stops at ${pct(lim.windowBudgetPct)} of a window and ${pct(lim.weeklyCapPct)} of a week`}>Stops at {pct(lim.windowBudgetPct)} of a window{s.settings.perProviderLimits && list.length > 1 ? ` (${PROVIDER_SHORT[list[0]]})` : ''} · {pct(lim.weeklyCapPct)} of a week</span>
       <a href="#/settings/limits" class="link small">Limits</a>
     </div>
+    {/if}
     </div>
   </div>
 </section>
