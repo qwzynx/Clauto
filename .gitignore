@@ -1,4 +1,4 @@
-node_modules/
+node_modules
 web/dist/
 app/build/
 app/dist/
@@ -6,5 +6,9 @@ app/dist/
 .clauto-dev/
 .runtime/
 .claude/worktrees/
-.github/
+# Only the release workflow belongs in the repository: it runs when a version tag is pushed, never on every push.
+.github/*
+!.github/workflows/
+.github/workflows/*
+!.github/workflows/release.yml
 brag-output/

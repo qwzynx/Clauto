@@ -36,6 +36,9 @@ export interface UpdateCheck {
   commitsBehind: number;
   /** The web build isn't from HEAD: `clauto update` would rebuild and restart even with nothing to pull. */
   needsBuild: boolean;
+  /** The installed desktop app (shellUpdates in shell.ts): the release an update would install, and where to get it by hand. */
+  latestVersion?: string | null;
+  downloadUrl?: string | null;
 }
 
 /**

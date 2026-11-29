@@ -1,0 +1,113 @@
+# Builds Clauto's desktop app for Windows, macOS and Linux and publishes it as a GitHub release.
+#
+#   git tag v1.2.0 && git push origin v1.2.0     a release (docs/releasing.md has the whole checklist)
+#   git tag v1.2.0-rc.1 && git push origin ...   a pre-release: on the Releases page, but not offered as an update
+#   Actions → Release → Run workflow             builds the installers without releasing them, to try packaging
+#
+# It runs only for those, never on an ordinary push. The version comes from the tag.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  test:
+    name: Type check and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      # Autopilot's tests commit in temporary repositories, so git needs an identity.
+      - run: git config --global user.name "Clauto CI" && git config --global user.email "ci@example.invalid"
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x64, os: ubuntu-latest, args: --linux --x64 }
+          - { name: Linux arm64, os: ubuntu-24.04-arm, args: --linux --arm64 }
+          - { name: Windows x64, os: windows-latest, args: --win --x64 }
+          # Both Mac architectures in one run, so latest-mac.yml lists them both.
+          - { name: macOS, os: macos-latest, args: --mac --arm64 --x64 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            app/package-lock.json
+      # electron-builder makes .rpm packages with rpmbuild.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y rpm
+      - run: npm ci
+      - run: npm ci --prefix app
+      # The tag is the version: v1.2.0 builds 1.2.0, whatever package.json says.
+      - name: Take the version from the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: npm pkg set version="${GITHUB_REF_NAME#v}"
+      # Builds the web UI, bundles the server and the app, and packages them (app/electron-builder.config.cjs).
+      # The release job below uploads the files, once every system has built.
+      - run: npm run dist --prefix app -- ${{ matrix.args }} --publish never
+      - uses: actions/upload-artifact@v7
+        with:
+          name: clauto-${{ matrix.os }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            app/dist/*.exe
+            app/dist/*.dmg
+            app/dist/*.zip
+            app/dist/*.AppImage
+            app/dist/*.deb
+            app/dist/*.rpm
+            app/dist/*.blockmap
+            app/dist/latest*.yml
+
+  release:
+    name: Publish the release
+    needs: [test, build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: ls -la dist
+      - name: Write the release notes
+        run: node scripts/release-notes.mjs "${GITHUB_REF_NAME#v}" > notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=()
+          # v1.2.0-rc.1, v1.2.0-beta.2: a pre-release, which the installed app doesn't offer as an update.
+          [[ "$GITHUB_REF_NAME" == *-* ]] && prerelease=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag \
+            --title "Clauto ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md \
+            "${prerelease[@]}"

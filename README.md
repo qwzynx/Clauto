@@ -171,7 +171,25 @@ Everything runs locally: **one Node process, one SQLite file**, and the `claude`
 ### Install
 
 > [!NOTE]
-> **There's no tagged release yet.** The installer and `clauto update` follow the `main` branch, so you always get the latest code. The first release will be 1.0.0; see the [CHANGELOG](CHANGELOG.md) for what it will include.
+> **1.0.0 isn't out yet.** The installer and `clauto update` follow the `main` branch, so you always get the latest code; see the [CHANGELOG](CHANGELOG.md) for what 1.0.0 will include. Once it's released, the desktop app is the easy way in.
+
+#### The desktop app
+
+Download it from the [latest release](https://github.com/qwzynx/Clauto/releases/latest) and open it like any other app:
+
+| System | File |
+| :-- | :-- |
+| Windows | `Clauto-…-win-x64.exe` |
+| macOS | `Clauto-…-mac-arm64.dmg` (Apple silicon) or `-mac-x64.dmg` (Intel) |
+| Debian, Ubuntu, Mint | `Clauto-…-linux-amd64.deb` (`arm64.deb` on ARM) |
+| Fedora, RHEL, openSUSE | `Clauto-…-linux-x86_64.rpm` (`aarch64.rpm` on ARM) |
+| Any other Linux | `Clauto-…-linux-x86_64.AppImage` (needs FUSE 2: `sudo apt install libfuse2t64` on Ubuntu 24.04) |
+
+The app has everything Clauto runs on built in: no Node.js, npm or checkout to install. You still need **Claude Code** (or Codex) logged in, and **git** for autopilot. It starts with your computer, stays in the tray when its window is closed, and updates itself from *Settings → Updates* (on macOS that button opens the new download). It replaces a background service the installer below set up, using the same data.
+
+The builds aren't signed yet, so the first start asks once: on macOS, open it from *System Settings → Privacy & Security → Open Anyway*; on Windows, click *More info → Run anyway*.
+
+#### The installer (from source)
 
 **Linux and macOS**
 
@@ -1153,7 +1171,7 @@ flowchart LR
 | :-- | :-- |
 | **Server** | `server/src`: Hono API, the autopilot loop, the Kanban parser and watcher, Claude and Codex CLI runners, the usage estimator, budgets, pacing and card sizing |
 | **Web** | `web/src`: Svelte 5 + Tailwind v4, installable as a PWA, with a command palette, charts and a light/dark theme |
-| **Desktop** | `desktop/`: Clauto's own window (one at a time, started by `clauto open`) and the optional widget, both on Electron |
+| **Desktop** | `desktop/`: Clauto's own window (one at a time, started by `clauto open`) and the optional widget, both on Electron. `app/`: the installable desktop app, which runs the server itself and updates from GitHub releases |
 | **Shared** | `shared/types.ts`, `shared/limits.ts`: types and limit math used by both sides |
 | **Storage** | One SQLite file through Node's built-in `node:sqlite`. No other database, no cloud. |
 
@@ -1163,7 +1181,10 @@ flowchart LR
 npm run dev       # API on :4712 (data in .clauto-dev/) + Vite UI on http://localhost:5173, on any OS
 npm test          # server unit + end-to-end tests (fake CLI, temp git repos and boards)
 npm run check     # tsc + svelte-check
+npm run dist --prefix app   # the desktop app's installers for this computer, in app/dist/
 ```
+
+Releases are built by GitHub Actions when a version tag is pushed; [docs/releasing.md](docs/releasing.md) walks through it.
 
 The dev UI listens on this computer only. To try it from a phone, set `CLAUTO_DEV_HOST=1`; the API still asks that phone for the PIN.
 
@@ -1213,9 +1234,12 @@ Clauto/
 │       ├── shell/           # app shell, command palette, shortcuts, status
 │       └── ui/              # gauges, meters, dialogs, menus, …
 ├── desktop/                 # Electron: Clauto's window (window.js) and the widget (widget.js, preload.cjs)
+├── app/                     # the desktop app: main.js, updater.js, packaging (electron-builder.config.cjs)
+├── .github/workflows/       # release.yml: builds and publishes a release when a version tag is pushed
+├── scripts/                 # dev.mjs (npm run dev), release-notes.mjs
 ├── shared/                  # types.ts, limits.ts, review.ts
 ├── templates/               # Project Board.md (Obsidian Kanban), Project Tasks.md (plain list)
-└── docs/                    # screenshots, provider notes, design prompts
+└── docs/                    # screenshots, provider notes, design prompts, releasing.md
 ```
 
 </details>

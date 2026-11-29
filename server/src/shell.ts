@@ -1,11 +1,29 @@
 // Clauto's desktop app (app/) runs this server in an Electron utility process and talks to it over the process's
 // parentPort: the app owns the windows (Clauto's own and the desktop widget), the server asks it for them.
+import type { UpdateCheck, UpdateDriver } from './updates.ts';
 import type { WidgetLauncher } from './widget.ts';
 
+/** A step of updating the installed app (app/updater.js): look for a release, download it, or install it and restart. */
+export type UpdateStep = 'check' | 'download' | 'install';
+/** What the app's `check` found. */
+export interface AppRelease {
+  current: string;
+  latest: string;
+  available: boolean;
+  /** Set where the app can't install the release itself (macOS, unsigned): the release's page. */
+  downloadUrl: string | null;
+}
+
 /** What the desktop app tells the server. */
-export type FromShell = { type: 'widget-ready' } | { type: 'widget-exit'; code: number | null; output: string } | { type: 'quit' };
+export type FromShell =
+  | { type: 'widget-ready' }
+  | { type: 'widget-exit'; code: number | null; output: string }
+  | { type: 'quit' }
+  | { type: 'update-reply'; id: number; ok: true; result?: AppRelease }
+  | { type: 'update-reply'; id: number; ok: false; error: string }
+  | { type: 'update-progress'; message: string };
 /** What the server asks of the desktop app. */
-export type ToShell = { type: 'widget'; on: true; url: string } | { type: 'widget'; on: false } | { type: 'show' };
+export type ToShell = { type: 'widget'; on: true; url: string } | { type: 'widget'; on: false } | { type: 'show' } | { type: 'update'; id: number; step: UpdateStep };
 
 interface ParentPort {
   postMessage(message: ToShell): void;
@@ -57,6 +75,57 @@ export function shellWidget(): WidgetLauncher {
           port!.postMessage({ type: 'widget', on: false });
         },
       };
+    },
+  };
+}
+
+/**
+ * Updates for the installed desktop app, which has no Git checkout to pull: the app gets Clauto's releases from
+ * GitHub (app/updater.js), and the server's Updates (updates.ts) asks it for each step. The app sets
+ * CLAUTO_APP_UPDATES when it is installed; run from a checkout (`npm start` in app/), the checkout updates as usual.
+ */
+export const appUpdates = inShell && process.env.CLAUTO_APP_UPDATES === '1';
+
+export function shellUpdates(): UpdateDriver {
+  let next = 0;
+  const waiting = new Map<number, { resolve: (r: AppRelease | undefined) => void; reject: (e: Error) => void }>();
+  let progress: ((message: string) => void) | null = null;
+  onShell('update-reply', (m) => {
+    const w = waiting.get(m.id);
+    waiting.delete(m.id);
+    if (m.ok) w?.resolve(m.result);
+    else w?.reject(new Error(m.error));
+  });
+  onShell('update-progress', (m) => progress?.(m.message));
+  const ask = (step: UpdateStep) =>
+    new Promise<AppRelease | undefined>((resolve, reject) => {
+      const id = ++next;
+      waiting.set(id, { resolve, reject });
+      port!.postMessage({ type: 'update', id, step });
+    });
+  return {
+    async check(): Promise<UpdateCheck> {
+      const r = (await ask('check'))!;
+      return {
+        currentCommit: r.current,
+        latestCommit: r.latest,
+        commitsBehind: r.available ? 1 : 0,
+        needsBuild: false,
+        latestVersion: r.available ? r.latest : null,
+        downloadUrl: r.available ? r.downloadUrl : null,
+      };
+    },
+    async install(onProgress) {
+      progress = onProgress;
+      try {
+        await ask('download');
+      } finally {
+        progress = null;
+      }
+    },
+    // The app quits, stopping this server the usual way, installs the release and starts again.
+    async restart() {
+      await ask('install');
     },
   };
 }

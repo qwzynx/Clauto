@@ -640,6 +640,10 @@ export interface UpdateStatus {
   canUpdate: boolean;
   message: string;
   error: string | null;
+  /** The installed desktop app: the version an update would install, when there is one. */
+  latestVersion?: string | null;
+  /** The installed desktop app on macOS, which can't replace itself unsigned: where to download the update. */
+  downloadUrl?: string | null;
 }
 
 export interface AppState {

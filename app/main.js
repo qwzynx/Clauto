@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { mainWindow, ensureActivationToken } from '../desktop/window.js';
 import { hideWidget, showWidget } from '../desktop/widget.js';
 import { oldService, setStartsAtLogin, startAtLoginByDefault, startsAtLogin } from './startup.js';
+import * as updater from './updater.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 /** Run from the repository (`npm start` in app/) rather than installed. */
@@ -33,6 +34,7 @@ const UP_TIMEOUT_MS = 30_000;
 const LOG_MAX = 1024 * 1024;
 
 app.setName('Clauto');
+updater.logUpdatesTo((text) => log(text));
 if (dev) app.setPath('userData', join(dataDir, 'electron'));
 // Windows shows notifications under this name; electron-builder registers the same id for the installed app.
 if (process.platform === 'win32') app.setAppUserModelId(dev ? process.execPath : 'com.clauto.app');
@@ -86,6 +88,8 @@ let crashes = [];
 function runServer(args, name) {
   const env = { ...process.env, CLAUTO_ROOT: root };
   if (dataDir) env.CLAUTO_DATA_DIR = dataDir;
+  // Installed, updates come from Clauto's releases (updater.js); run from a checkout, the checkout updates itself.
+  if (!dev) env.CLAUTO_APP_UPDATES = '1';
   delete env.ELECTRON_RUN_AS_NODE;
   const child = utilityProcess.fork(serverScript, args, { cwd: root, env, stdio: 'pipe', serviceName: name });
   child.stdout?.on('data', (d) => log(d.toString()));
@@ -134,6 +138,19 @@ function fromServer(m) {
   if (m?.type === 'show') showWindow();
   else if (m?.type === 'widget' && m.on && sameOrigin(m.url)) showWidget(m.url, { ready: () => server?.postMessage({ type: 'widget-ready' }), open: showWindow });
   else if (m?.type === 'widget' && !m.on) hideWidget();
+  else if (m?.type === 'update') void updateStep(m);
+}
+
+/** A step of an update the server's Updates asked for (shellUpdates in server/src/shell.ts), answered with its result. */
+async function updateStep({ id, step }) {
+  const to = server;
+  try {
+    const progress = (message) => to?.postMessage({ type: 'update-progress', message });
+    const result = step === 'check' ? await updater.check() : step === 'download' ? await updater.download(progress) : updater.install();
+    to?.postMessage({ type: 'update-reply', id, ok: true, result });
+  } catch (e) {
+    to?.postMessage({ type: 'update-reply', id, ok: false, error: String(e?.message ?? e) });
+  }
 }
 
 // Clauto's window

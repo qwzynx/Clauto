@@ -35,7 +35,11 @@
   const sub = $derived(
     failed
       ? (status?.error ?? '')
-      : available && status?.commitsBehind
+      : available && status?.downloadUrl
+        ? `Version ${status.latestVersion} · download it and replace Clauto in Applications`
+        : available && status?.latestVersion
+          ? `Version ${status.latestVersion} · restarts Clauto`
+          : available && status?.commitsBehind
         ? `${status.commitsBehind} new ${status.commitsBehind === 1 ? 'change' : 'changes'} · restarts Clauto`
         : busy
           ? (status?.message || 'This takes a moment')
@@ -44,6 +48,8 @@
             : `Version ${app.state?.version ?? ''}`,
   );
   const action = $derived(available ? 'Update' : failed ? 'Try again' : 'Check');
+  // The installed app on macOS can't replace itself (it isn't signed): the update is a download.
+  const download = $derived(available ? (status?.downloadUrl ?? null) : null);
 </script>
 
 <div class="upd" class:card class:available class:failed role="group" aria-label="Updates">
@@ -54,15 +60,19 @@
     <span class="t">{title}</span>
     <span class="s" title={sub}>{sub}</span>
   </span>
-  <button
-    type="button"
-    class="btn btn-sm act {available ? 'btn-primary' : 'btn-secondary'}"
-    disabled={!app.state || app.link !== 'live' || busy}
-    aria-busy={busy || undefined}
-    onclick={() => (available ? void installUpdate() : void checkUpdates())}
-  >
-    {#if !available}<Icon name="refresh" size={14} />{/if}{action}
-  </button>
+  {#if download}
+    <a class="btn btn-sm act btn-primary" href={download} target="_blank" rel="noopener noreferrer">Download</a>
+  {:else}
+    <button
+      type="button"
+      class="btn btn-sm act {available ? 'btn-primary' : 'btn-secondary'}"
+      disabled={!app.state || app.link !== 'live' || busy}
+      aria-busy={busy || undefined}
+      onclick={() => (available ? void installUpdate() : void checkUpdates())}
+    >
+      {#if !available}<Icon name="refresh" size={14} />{/if}{action}
+    </button>
+  {/if}
 </div>
 
 <style>

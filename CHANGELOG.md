@@ -104,4 +104,6 @@ Clauto has no tagged release yet. The installer and `clauto update` follow the `
 
 ### Platforms
 - Linux, macOS and Windows, with a one-command installer, a `clauto` command, a launcher entry and a background service on each.
+- **Desktop app.** Each release comes with Clauto as an app to download and open: a Windows installer, a macOS `.dmg` for Apple silicon and Intel, and `.deb`, `.rpm` and AppImage packages for Linux on x64 and ARM. The app has everything Clauto runs on built in (no Node.js or checkout), starts with the computer, stays in the tray and updates itself from *Settings → Updates*; on macOS, until the builds are signed, the button opens the new download. Releases are built and published by GitHub Actions when a version tag is pushed (`docs/releasing.md`).
+- **Fixed.** The desktop app's server stopped at start, unable to load the terminal's screen keeper, and its terminal had no pty helper.
 - Licensed for personal use (see `LICENSE`). Third-party components are listed in `THIRD_PARTY_NOTICES.md`.

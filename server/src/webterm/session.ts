@@ -7,20 +7,21 @@ import { constants, userInfo } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Writable } from 'node:stream';
-import { createRequire } from 'node:module';
 import headless from '@xterm/headless';
+import serializeAddon from '@xterm/addon-serialize/lib/addon-serialize.js';
 import { isDir } from '../paths.ts';
 import { which } from '../platform.ts';
 import type { TerminalSession } from '../../../shared/types.ts';
 
-// The addon's typings import the browser package's, which bring the DOM's types into the server's. Load it untyped
-// and describe the part used here.
+// The addon's typings import the browser package's, which bring the DOM's types into the server's. Load its
+// CommonJS build, which has no typings (see addon-serialize.d.ts), and describe the part used here. A plain import
+// rather than require(), so the desktop app's bundle (app/build.mjs) takes the addon in.
 interface Serializer {
   serialize(o?: { scrollback?: number }): string;
   activate(terminal: unknown): void;
   dispose(): void;
 }
-const { SerializeAddon } = createRequire(import.meta.url)('@xterm/addon-serialize') as { SerializeAddon: new () => Serializer };
+const { SerializeAddon } = serializeAddon as { SerializeAddon: new () => Serializer };
 
 const HELPER = join(dirname(fileURLToPath(import.meta.url)), 'pty_helper.py');
 /** Lines kept above the screen, on the server and in a reconnecting browser. */

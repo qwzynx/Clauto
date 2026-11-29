@@ -46,7 +46,7 @@ import { WindowKicker } from './usage/kickoff.ts';
 import { computeStats } from './stats.ts';
 import { apiKeyHint, billsApi, setApiKey } from './billing.ts';
 import { repoRoot, setStartOnBoot, serviceInstalled, serviceInfo } from './service.ts';
-import { inShell, shellService, shellWidget } from './shell.ts';
+import { appUpdates, inShell, shellService, shellUpdates, shellWidget } from './shell.ts';
 import { checkForUpdates, UpdateConflict, Updates, type UpdateDriver } from './updates.ts';
 import { update } from './launcher.ts';
 import { Tailscale } from './tailscale.ts';
@@ -166,12 +166,15 @@ export function createApp(
   const widgetUrl = () => process.env.CLAUTO_WIDGET_URL || `http://localhost:${opts.port ?? 4711}/#/widget`;
   const widget = new DesktopWidget(hub, widgetUrl, () => pushState(), opts.widget ?? (inShell ? shellWidget() : electronLauncher(undefined, join(dataDir(), 'widget'))));
   const idle = () => autopilot.idle && !shipper.running && runner.activeCount === 0;
+  // The installed desktop app updates from Clauto's releases; a checkout (the installer's, or a clone) pulls.
+  const fromApp = appUpdates ? shellUpdates() : null;
   const updates = new Updates(opts.updates ?? {
-    check: () => checkForUpdates(ROOT),
+    check: () => fromApp?.check() ?? checkForUpdates(ROOT),
     install: async (progress) => {
       autopilot.drain();
       try {
-        await update(opts.port ?? 4711, { progress, stopWidget: () => widget.stop() });
+        if (fromApp) await fromApp.install(progress);
+        else await update(opts.port ?? 4711, { progress, stopWidget: () => widget.stop() });
       } catch (e) {
         autopilot.drain(false);
         if (settings().desktopWidget) void widget.sync(true);
@@ -180,10 +183,11 @@ export function createApp(
     },
     restart: async () => {
       try {
-        if (!opts.restart) throw new Error('This server cannot restart itself. Restart Clauto to load the update.');
+        if (!fromApp && !opts.restart) throw new Error('This server cannot restart itself. Restart Clauto to load the update.');
         // Let connected pages receive the restarting state before closing their streams.
         await new Promise((r) => setTimeout(r, 750));
-        await opts.restart();
+        if (fromApp) await fromApp.restart();
+        else await opts.restart!();
       } catch (e) {
         autopilot.drain(false);
         throw e;

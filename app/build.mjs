@@ -6,6 +6,7 @@ import { copyFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const at = (path) => fileURLToPath(new URL(path, import.meta.url));
+const requireBanner = { js: "import { createRequire as __clautoRequire } from 'node:module'; const require = __clautoRequire(import.meta.url);" };
 const common = { bundle: true, platform: 'node', format: 'esm', target: 'node24', logLevel: 'warning' };
 
 mkdirSync(at('build'), { recursive: true });
@@ -15,9 +16,10 @@ await Promise.all([
     entryPoints: [at('../server/src/cli.ts')],
     outfile: at('build/server.mjs'),
     // Bundled CommonJS packages (cross-spawn) still require Node's own modules.
-    banner: { js: "import { createRequire as __clautoRequire } from 'node:module'; const require = __clautoRequire(import.meta.url);" },
+    banner: requireBanner,
   }),
-  build({ ...common, entryPoints: [at('main.js')], outfile: at('build/main.mjs'), external: ['electron'] }),
+  // electron-updater (updater.js) is CommonJS too.
+  build({ ...common, entryPoints: [at('main.js')], outfile: at('build/main.mjs'), external: ['electron'], banner: requireBanner }),
 ]);
 // The widget window loads its preload from next to its code, which is now build/main.mjs.
 copyFileSync(at('../desktop/preload.cjs'), at('build/preload.cjs'));

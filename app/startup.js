@@ -38,7 +38,12 @@ export function setStartsAtLogin(on) {
  * turned off in the tray's menu, it stays off. `marker` records that it was done.
  */
 export function startAtLoginByDefault(marker) {
-  if (!app.isPackaged || existsSync(marker)) return;
+  if (!app.isPackaged) return;
+  if (existsSync(marker)) {
+    // An updated AppImage can come with a new file name (it has the version in it): the autostart entry follows it.
+    if (linux && process.env.APPIMAGE && startsAtLogin()) setStartsAtLogin(true);
+    return;
+  }
   setStartsAtLogin(true);
   mkdirSync(dirname(marker), { recursive: true });
   writeFileSync(marker, JSON.stringify({ startAtLogin: true, at: new Date().toISOString() }));
