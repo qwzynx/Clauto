@@ -7,6 +7,8 @@
 const { version, homepage } = require('../package.json');
 
 const icon = '../web/public/icon-512.png';
+/** A macOS Developer ID to sign with (docs/releasing.md); without one the app is signed ad hoc. */
+const signed = Boolean(process.env.CSC_LINK || process.env.CSC_NAME);
 
 module.exports = {
   appId: 'com.clauto.app',
@@ -43,7 +45,10 @@ module.exports = {
     icon,
     // Without an Apple Developer ID (CSC_LINK, see docs/releasing.md) the app is signed ad hoc, which Apple
     // silicon needs to run it at all. macOS then asks once before opening it.
-    identity: process.env.CSC_LINK || process.env.CSC_NAME ? undefined : '-',
+    identity: signed ? undefined : '-',
+    // Hardened runtime is for notarization, which needs the Developer ID. Signed ad hoc it would stop the app from
+    // loading Electron's own frameworks (library validation), so it only comes with a real signature.
+    hardenedRuntime: signed,
   },
 
   linux: {
