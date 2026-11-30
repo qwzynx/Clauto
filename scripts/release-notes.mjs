@@ -1,6 +1,7 @@
 // The notes of a GitHub release (.github/workflows/release.yml): which file to download, then the version's
 // section of CHANGELOG.md. `node scripts/release-notes.mjs 1.2.0` prints them; a pre-release such as 1.2.0-rc.1
-// takes 1.2.0's section, which may still be headed "Unreleased: 1.2.0".
+// takes 1.2.0's section, which may still be headed "Unreleased: 1.2.0". A beta from main (1.2.1-beta.14) takes the
+// Unreleased section when no section names its version yet.
 import { readFileSync } from 'node:fs';
 
 const version = process.argv[2];
@@ -13,7 +14,9 @@ const escaped = base.replace(/\./g, '\\.');
 const heading = new RegExp(`^## .*(^|[^\\d.])v?${escaped}(?![\\d.]*\\d)`);
 
 const lines = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8').split('\n');
-const start = lines.findIndex((l) => heading.test(l));
+const beta = /-beta\.\d+$/.test(version);
+let start = lines.findIndex((l) => heading.test(l));
+if (start < 0 && beta) start = lines.findIndex((l) => /^## Unreleased/.test(l));
 let changes = '';
 if (start >= 0) {
   const end = lines.findIndex((l, i) => i > start && l.startsWith('## '));
@@ -25,7 +28,12 @@ if (start >= 0) {
   console.error(`CHANGELOG.md has no section for ${base}: the notes only say which file to download.`);
 }
 
-const notes = `## Download
+const commit = process.env.GITHUB_SHA?.slice(0, 7);
+const intro = beta
+  ? `A beta of Clauto, built from \`main\`${commit ? ` at ${commit}` : ''}: the newest changes, tested less than a release. Installed apps get it with *Settings → About → Beta updates* turned on.\n\n`
+  : '';
+
+const notes = `${intro}## Download
 
 | System | File |
 | :-- | :-- |

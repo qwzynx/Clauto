@@ -186,7 +186,7 @@ Download it from the [latest release](https://github.com/qwzynx/Clauto/releases/
 | Fedora, RHEL, openSUSE | `Clauto-…-linux-x86_64.rpm` (`aarch64.rpm` on ARM) |
 | Any other Linux | `Clauto-…-linux-x86_64.AppImage` (needs FUSE 2: `sudo apt install libfuse2t64` on Ubuntu 24.04) |
 
-The app has everything Clauto runs on built in: no Node.js, npm or checkout to install. You still need **Claude Code** (or Codex) logged in, and **git** for autopilot. It starts with your computer, stays in the tray when its window is closed, and updates itself from *Settings → Updates* (on macOS that button opens the new download). It replaces a background service the installer below set up, using the same data.
+The app has everything Clauto runs on built in: no Node.js, npm or checkout to install. You still need **Claude Code** (or Codex) logged in, and **git** for autopilot. It starts with your computer, stays in the tray when its window is closed, and updates itself from *Settings → About* (on macOS that button opens the new download). Turn on **Beta updates** there to get betas built from the `main` branch as well: the newest changes, before they're in a release. It replaces a background service the installer below set up, using the same data.
 
 The builds aren't signed yet, so the first start asks once: on macOS, open it from *System Settings → Privacy & Security → Open Anyway*; on Windows, click *More info → Run anyway*.
 

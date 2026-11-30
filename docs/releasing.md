@@ -20,9 +20,34 @@ git push origin v1.2.0
 
 Then watch it under **Actions → Release** on GitHub. When it's green, the release is published.
 
-To try a release first, tag a **pre-release**: `v1.2.0-rc.1`, `v1.2.0-beta.2`, anything with a `-` in it. It is
-published the same way but marked *Pre-release*: it's on the Releases page, and installed apps don't offer it as an
-update. Delete it afterwards on the release's page (and the tag with `git push origin :v1.2.0-rc.1`) if you like.
+To try a release first, tag a **pre-release**: `v1.2.0-rc.1`, anything with a `-` in it. It is published the same
+way but marked *Pre-release*: it's on the Releases page, and installed apps don't offer it as an update. Delete it
+afterwards on the release's page (and the tag with `git push origin :v1.2.0-rc.1`) if you like.
+
+## Betas: updates from main
+
+Between releases, people can follow `main` in the installed app: *Settings → About → Beta updates*. The app then
+updates to whichever is newer, the latest release or the latest **beta**, a pre-release built from `main`.
+
+A beta is published in one of two ways, without a tag or a version bump from you:
+
+- **By hand:** *Actions → Release → Run workflow* on `main`, with **Publish a beta** ticked. From a terminal:
+  `gh workflow run release.yml --ref main -f beta=true`.
+- **Every night**, at 04:17 UTC, if `main` changed since the last beta. Only once the repository is public: on a
+  private one the nightly run is skipped, so it costs no Actions minutes.
+
+Its version comes from `scripts/beta-version.mjs`: the version after the last release, then `-beta.` and the number of
+commits since that release. 14 commits after v1.2.0 that's `1.2.1-beta.14` (or `1.3.0-beta.14` once package.json says
+1.3.0). So every beta is newer than the release before it and every earlier beta, and older than the next release:
+apps on the Beta channel always move forward, and onto that release when it's out. The same commit always gets the
+same version, which is how a run knows there's nothing new to publish.
+
+The workflow tags the commit itself (`v1.2.1-beta.14`), writes the notes from CHANGELOG.md's *Unreleased* section,
+and keeps the five newest betas, deleting older ones with their tags. Turning Beta updates off never downgrades: the
+app stays on its beta until a release newer than it is out.
+
+A Git checkout (the installer's, or a clone) doesn't use any of this: `clauto update` pulls the branch it's on, which
+for the installer is `main` already.
 
 ## What happens when you push a tag
 
@@ -30,9 +55,10 @@ update. Delete it afterwards on the release's page (and the tag with `git push o
 
 | Job | Runs on | What it does |
 | :-- | :-- | :-- |
+| **Version** | Linux | The version to build: the tag's, a beta's (`scripts/beta-version.mjs`), or package.json's for a plain Run workflow |
 | **Type check and tests** | Linux | `npm run check` and `npm test`, the same as on your machine |
 | **Build** (×4, at the same time) | Linux x64, Linux arm64, Windows, macOS | Sets the version from the tag, builds the web UI, bundles the server and the app (`app/build.mjs`) and packages them with [electron-builder](https://www.electron.build) (`app/electron-builder.config.cjs`) |
-| **Publish the release** | Linux | Only once all of the above passed: creates the GitHub release, attaches every file, and writes the notes from `CHANGELOG.md` (`scripts/release-notes.mjs`) |
+| **Publish the release** | Linux | Only once all of the above passed, for a tag or a beta: creates the GitHub release, attaches every file, and writes the notes from `CHANGELOG.md` (`scripts/release-notes.mjs`) |
 
 Each system builds its own installers because each one's tools only run there: a `.dmg` needs macOS, the Windows
 installer is easiest on Windows. If any job fails, nothing is published: fix it, delete the tag
@@ -51,10 +77,10 @@ What a release contains:
 
 ### How the installed app updates
 
-The app checks for updates from *Settings → Updates*, the same button a Git checkout uses. Instead of `git pull` it
+The app checks for updates from *Settings → About*, the same button a Git checkout uses. Instead of `git pull` it
 reads the newest release's `latest*.yml` (`app/updater.js`, with
 [electron-updater](https://www.electron.build/auto-update)), downloads that system's file, quits, installs it and
-starts again. Pre-releases are skipped unless the app itself is a pre-release.
+starts again. Pre-releases are skipped, betas included, unless *Beta updates* is on (see above).
 
 - **Windows, AppImage, .deb, .rpm:** fully automatic. The .deb and .rpm ask for your password to install.
 - **macOS:** Apple only lets an app replace itself when it is signed with a Developer ID (see below). Until then,
@@ -75,7 +101,7 @@ collaborators, so on anyone else's computer the update check finds nothing.
   the installers as downloads on the run's page (under *Artifacts*, for two weeks). Nothing is published.
 - **An update, end to end:** build two versions into two folders, serve the newer one's folder
   (`python3 -m http.server 8000 --directory newer/`) and start the older app with
-  `CLAUTO_UPDATE_FEED=http://localhost:8000/`. *Settings → Updates* then finds and installs the newer one.
+  `CLAUTO_UPDATE_FEED=http://localhost:8000/`. *Settings → About* then finds and installs the newer one.
 
 ## Signing (later)
 
@@ -100,4 +126,4 @@ Once macOS builds are signed, drop the `byHand` exception in `app/updater.js` so
 
 GitHub Actions is free for public repositories. A private one has a monthly allowance of minutes (2,000 on the Free
 plan), where a macOS minute counts as ten and a Windows minute as two. One release is roughly 150 to 200 of those
-minutes, most of them macOS's.
+minutes, most of them macOS's. That's also why nightly betas wait until the repository is public.

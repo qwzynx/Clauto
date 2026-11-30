@@ -168,7 +168,7 @@ export function createApp(
   const widget = new DesktopWidget(hub, widgetUrl, () => pushState(), opts.widget ?? (inShell ? shellWidget() : electronLauncher(undefined, join(dataDir(), 'widget'))));
   const idle = () => autopilot.idle && !shipper.running && runner.activeCount === 0;
   // The installed desktop app updates from Clauto's releases; a checkout (the installer's, or a clone) pulls.
-  const fromApp = appUpdates ? shellUpdates() : null;
+  const fromApp = appUpdates ? shellUpdates(() => settings().betaUpdates) : null;
   const updates = new Updates(opts.updates ?? {
     check: () => fromApp?.check() ?? checkForUpdates(ROOT),
     install: async (progress) => {
@@ -198,6 +198,8 @@ export function createApp(
     if (db.getMeta('appUpdatePending', false) !== updates.pendingInstall) db.setMeta('appUpdatePending', updates.pendingInstall);
     pushState();
   }, idle, db.getMeta('appUpdatePending', false));
+  // Settings offers the Beta channel only where updates come from releases.
+  if (fromApp) updates.status.channels = true;
 
   // --- live state push (debounced) ---
   let pushTimer: NodeJS.Timeout | null = null;
@@ -688,6 +690,8 @@ export function createApp(
     }
     db.saveSettings(next);
     forecastCache = null;
+    // Another channel has another newest version: look again, so Settings shows it.
+    if (next.betaUpdates !== prev.betaUpdates && fromApp) void updates.check();
     // Simple mode keeps autopilot off: a card it is on finishes, and nothing new starts.
     if (next.simpleMode && !prev.simpleMode && autopilot.status.enabled) autopilot.pauseAfterTask();
     // Changing the limits is what lifts a reached weekly cap.
@@ -1880,7 +1884,7 @@ function parseSettings(body: unknown, prev: Settings): Settings {
     next.retentionDays = days;
   }
   if (has(b, 'lookahead')) next.lookahead = clamp(Math.round(number(b.lookahead, 'lookahead')), 0, 3);
-  for (const k of ['perProviderLimits', 'resumeOnWeeklyReset', 'perProviderWindowStart', 'windowStartHold', 'startOnBoot', 'pacing', 'calibrate', 'escalate', 'selfCheck', 'simpleMode'] as const) if (has(b, k)) next[k] = boolField(b[k], prev[k]);
+  for (const k of ['perProviderLimits', 'resumeOnWeeklyReset', 'perProviderWindowStart', 'windowStartHold', 'startOnBoot', 'pacing', 'calibrate', 'escalate', 'selfCheck', 'simpleMode', 'betaUpdates'] as const) if (has(b, k)) next[k] = boolField(b[k], prev[k]);
 
   // A window schedule's goals: "at 08:00 have 180 minutes left", on the days listed (a date of its own lists none).
   const goal = (v: unknown, key: string, ofDate: boolean): WindowGoal => {

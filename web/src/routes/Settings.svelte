@@ -1281,6 +1281,18 @@
         </div>
         <!-- Clauto checks by itself when it starts and when the app opens; this checks again, or installs what it found. -->
         <div class="about-update"><UpdateButton card /></div>
+        <!-- Only the installed app chooses: a Git checkout follows its branch, main for the installer's. -->
+        {#if app.state!.update.channels}
+          <div class="about-beta">
+            <Toggle
+              bind:checked={s.betaUpdates}
+              label="Beta updates"
+              hint={s.betaUpdates
+                ? 'Updates to betas built from the main branch too: the newest changes, tested less than a release.'
+                : 'Off: releases only. Leaving the betas, Clauto stays on its beta until a newer release is out.'}
+            />
+          </div>
+        {/if}
         <ul class="alinks">
           <li>
             <a href="https://github.com/qwzynx/Clauto/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">
@@ -1782,6 +1794,9 @@
   /* ---- About ---- */
   .about-update {
     margin-top: 14px;
+  }
+  .about-beta {
+    margin-top: 12px;
   }
   .about-head {
     display: flex;

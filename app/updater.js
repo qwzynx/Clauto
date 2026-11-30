@@ -6,6 +6,11 @@
 // that say what the newest version is and which file to download for each system. Windows (the NSIS installer)
 // and Linux (AppImage, .deb, .rpm) download and install it themselves. macOS only lets an app replace itself when
 // it is signed with an Apple Developer ID, which Clauto's builds aren't yet, so there the update is a download link.
+//
+// Two channels, *Beta updates* in Settings: off, the newest release; on, the newest release or beta, whichever is
+// newer. Betas are pre-releases built from main (.github/workflows/release.yml), versioned so they sort between the
+// release before and the one after (scripts/beta-version.mjs). Neither channel goes back to an older version:
+// leaving the betas, the app stays on its beta until a release newer than it is out.
 import { app } from 'electron';
 import electronUpdater from 'electron-updater';
 
@@ -42,8 +47,10 @@ const plainly = (fn) => async (...args) => {
   }
 };
 
-/** The newest release for this system, and whether it is newer than this app (AppRelease in server/src/shell.ts). */
-export const check = plainly(async () => {
+/** The newest release (or beta) for this system, and whether it is newer than this app (AppRelease in server/src/shell.ts). */
+export const check = plainly(async (beta = false) => {
+  // Not autoUpdater.channel: that also allows downgrades, and looks for beta*.yml files the releases don't carry.
+  autoUpdater.allowPrerelease = beta;
   const result = await autoUpdater.checkForUpdates();
   if (!result) throw new Error('This copy of Clauto has no update information. Download the latest version from ' + RELEASES);
   const latest = result.updateInfo.version;

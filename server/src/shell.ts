@@ -23,7 +23,12 @@ export type FromShell =
   | { type: 'update-reply'; id: number; ok: false; error: string }
   | { type: 'update-progress'; message: string };
 /** What the server asks of the desktop app. */
-export type ToShell = { type: 'widget'; on: true; url: string } | { type: 'widget'; on: false } | { type: 'show' } | { type: 'update'; id: number; step: UpdateStep };
+export type ToShell =
+  | { type: 'widget'; on: true; url: string }
+  | { type: 'widget'; on: false }
+  | { type: 'show' }
+  // beta: a check that also looks at the betas built from main (Settings' betaUpdates).
+  | { type: 'update'; id: number; step: UpdateStep; beta?: boolean };
 
 interface ParentPort {
   postMessage(message: ToShell): void;
@@ -86,7 +91,7 @@ export function shellWidget(): WidgetLauncher {
  */
 export const appUpdates = inShell && process.env.CLAUTO_APP_UPDATES === '1';
 
-export function shellUpdates(): UpdateDriver {
+export function shellUpdates(beta: () => boolean): UpdateDriver {
   let next = 0;
   const waiting = new Map<number, { resolve: (r: AppRelease | undefined) => void; reject: (e: Error) => void }>();
   let progress: ((message: string) => void) | null = null;
@@ -101,7 +106,7 @@ export function shellUpdates(): UpdateDriver {
     new Promise<AppRelease | undefined>((resolve, reject) => {
       const id = ++next;
       waiting.set(id, { resolve, reject });
-      port!.postMessage({ type: 'update', id, step });
+      port!.postMessage({ type: 'update', id, step, ...(step === 'check' && { beta: beta() }) });
     });
   return {
     async check(): Promise<UpdateCheck> {

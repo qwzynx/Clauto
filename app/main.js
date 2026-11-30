@@ -142,11 +142,11 @@ function fromServer(m) {
 }
 
 /** A step of an update the server's Updates asked for (shellUpdates in server/src/shell.ts), answered with its result. */
-async function updateStep({ id, step }) {
+async function updateStep({ id, step, beta }) {
   const to = server;
   try {
     const progress = (message) => to?.postMessage({ type: 'update-progress', message });
-    const result = step === 'check' ? await updater.check() : step === 'download' ? await updater.download(progress) : updater.install();
+    const result = step === 'check' ? await updater.check(beta === true) : step === 'download' ? await updater.download(progress) : updater.install();
     to?.postMessage({ type: 'update-reply', id, ok: true, result });
   } catch (e) {
     to?.postMessage({ type: 'update-reply', id, ok: false, error: String(e?.message ?? e) });

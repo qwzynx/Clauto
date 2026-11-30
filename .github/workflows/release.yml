@@ -3,14 +3,24 @@
 #   git tag v1.2.0 && git push origin v1.2.0     a release (docs/releasing.md has the whole checklist)
 #   git tag v1.2.0-rc.1 && git push origin ...   a pre-release: on the Releases page, but not offered as an update
 #   Actions → Release → Run workflow             builds the installers without releasing them, to try packaging
+#     … with "Publish a beta" ticked             a beta of main (1.2.1-beta.14), which apps on the Beta channel get
+#   every night, once the repository is public   a beta of main, if main changed since the last one
 #
-# It runs only for those, never on an ordinary push. The version comes from the tag.
+# It runs only for those, never on an ordinary push. The version comes from the tag, or for a beta from
+# scripts/beta-version.mjs.
 name: Release
 
 on:
   push:
     tags: ['v*']
+  schedule:
+    - cron: '17 4 * * *'
   workflow_dispatch:
+    inputs:
+      beta:
+        description: Publish a beta (installed apps on the Beta channel update to it)
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -19,8 +29,43 @@ concurrency:
   group: release-${{ github.ref }}
 
 jobs:
+  version:
+    name: Version
+    # Nightly betas only once the repository is public: Actions minutes are free there, and only there can anyone
+    # else download them. A private repository's betas are one click away under Run workflow.
+    if: github.event_name != 'schedule' || !github.event.repository.private
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: v
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == schedule || "${{ inputs.beta }}" == true ]]; then
+            version=$(node scripts/beta-version.mjs)
+            if git rev-parse -q --verify "refs/tags/v$version" > /dev/null; then
+              # The same commit gets the same version: this one is out already.
+              echo "::notice::Clauto $version is already released: nothing new on $GITHUB_REF_NAME since."
+            else
+              echo "version=$version" >> "$GITHUB_OUTPUT"
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
   test:
     name: Type check and tests
+    needs: version
+    if: needs.version.outputs.version != ''
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -37,6 +82,8 @@ jobs:
 
   build:
     name: Build (${{ matrix.name }})
+    needs: version
+    if: needs.version.outputs.version != ''
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -62,11 +109,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y rpm
       - run: npm ci
       - run: npm ci --prefix app
-      # The tag is the version: v1.2.0 builds 1.2.0, whatever package.json says.
-      - name: Take the version from the tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: npm pkg set version="${GITHUB_REF_NAME#v}"
+      # The tag is the version: v1.2.0 builds 1.2.0, whatever package.json says. A beta's comes from the Version job.
+      - shell: bash
+        run: npm pkg set version="${{ needs.version.outputs.version }}"
       # Builds the web UI, bundles the server and the app, and packages them (app/electron-builder.config.cjs).
       # The release job below uploads the files, once every system has built.
       - run: npm run dist --prefix app -- ${{ matrix.args }} --publish never
@@ -87,8 +132,8 @@ jobs:
 
   release:
     name: Publish the release
-    needs: [test, build]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, test, build]
+    if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -98,16 +143,29 @@ jobs:
           merge-multiple: true
       - run: ls -la dist
       - name: Write the release notes
-        run: node scripts/release-notes.mjs "${GITHUB_REF_NAME#v}" > notes.md
+        run: node scripts/release-notes.mjs "$VERSION" > notes.md
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          prerelease=()
-          # v1.2.0-rc.1, v1.2.0-beta.2: a pre-release, which the installed app doesn't offer as an update.
-          [[ "$GITHUB_REF_NAME" == *-* ]] && prerelease=(--prerelease)
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --verify-tag \
-            --title "Clauto ${GITHUB_REF_NAME#v}" \
+          args=()
+          # v1.2.0-rc.1, v1.2.1-beta.14: a pre-release, which only apps on the Beta channel are offered (betas).
+          [[ "$VERSION" == *-* ]] && args+=(--prerelease)
+          # A tag you pushed is released as it is; a beta's tag is made here, on the commit that was built.
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then args+=(--verify-tag); else args+=(--target "$GITHUB_SHA"); fi
+          gh release create "v$VERSION" dist/* \
+            --title "Clauto $VERSION" \
             --notes-file notes.md \
-            "${prerelease[@]}"
+            "${args[@]}"
+      # Apps on the Beta channel only ever want the newest beta: keep the last five, and their tags.
+      - name: Remove older betas
+        if: contains(needs.version.outputs.version, '-beta.')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 200 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | test("^v[0-9.]+-beta\\.[0-9]+$"))] | sort_by(.createdAt) | reverse | .[5:] | .[].tagName' |
+            while read -r tag; do gh release delete "$tag" --cleanup-tag --yes; done

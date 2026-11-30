@@ -210,6 +210,7 @@ export const DEFAULT_SETTINGS: Settings = {
   desktopWidget: false,
   appWindow: 'own',
   simpleMode: false,
+  betaUpdates: false,
 };
 
 function pickLimits(s: Partial<Settings>): Partial<Settings['codexLimits']> {

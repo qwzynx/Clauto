@@ -262,6 +262,11 @@ export interface Settings extends Limits {
    * of its own that Review & push merges as usual.
    */
   simpleMode: boolean;
+  /**
+   * The installed desktop app also updates to betas: pre-releases built from main, newer than the latest release
+   * (app/updater.js). A Git checkout follows its branch whatever this says.
+   */
+  betaUpdates: boolean;
 }
 
 /** GET /api/window: how Clauto's window opens on this computer (see server/src/appWindow.ts). */
@@ -646,6 +651,8 @@ export interface UpdateStatus {
   latestVersion?: string | null;
   /** The installed desktop app on macOS, which can't replace itself unsigned: where to download the update. */
   downloadUrl?: string | null;
+  /** Updates come from releases (the installed desktop app), where Settings' betaUpdates picks the channel. */
+  channels?: boolean;
 }
 
 export interface AppState {
