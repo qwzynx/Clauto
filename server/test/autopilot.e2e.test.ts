@@ -3387,7 +3387,8 @@ test('the running card can be taken as it is, and autopilot goes on to the next 
 });
 
 test('a paused card can be skipped, and one of several waiting cards stopped on its own', async () => {
-  const f = fixture(['[edit-first] [slow] Set aside', 'Other card']);
+  // Both slow: a quick second card could finish before the pause that stops it.
+  const f = fixture(['[edit-first] [slow] Set aside', '[slow] Other card']);
   start(f);
   await until(() => working(f) && existsSync(join(f.repo, 'early.txt')), 8000, 'AI edited the tree');
   f.inst.autopilot.pause();
@@ -3411,7 +3412,7 @@ test('a paused card can be skipped, and one of several waiting cards stopped on 
   await until(() => !f.inst.autopilot.working, 8000, 'run stopped');
   const second = chainTasks(f)[1];
   assert.equal((await apiPost(f, '/autopilot/stop-task', { taskId: second.id })).status, 200);
-  assert.deepEqual(lanes(f.boardFile).Blocked, ['Other card']);
+  assert.deepEqual(lanes(f.boardFile).Blocked, ['[slow] Other card']);
   assert.equal(f.inst.autopilot.status.mode, 'paused');
 });
 
