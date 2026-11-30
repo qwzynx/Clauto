@@ -30,6 +30,7 @@
     clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2',
     bolt: 'M13 2L4 14h7l-1 8 9-12h-7z',
     board: 'M4 4h5v16H4zM10 4h5v10h-5zM16 4h4v7h-4z',
+    layout: 'M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z',
     lock: 'M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4',
     phone: 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2',
     refresh: 'M20 11a8 8 0 0 0-14.9-3M4 5v3h3M4 13a8 8 0 0 0 14.9 3M20 19v-3h-3',

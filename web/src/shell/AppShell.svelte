@@ -28,6 +28,7 @@
   import { trackSeen } from './seen.svelte.ts';
   import { focusTitleSoon, pageTitle, watchTitle } from './pagetitle.svelte.ts';
   import { NAV, activeIndex } from './nav.ts';
+  import { showsAutopilot } from '../components/cockpit/boxes.ts';
 
   let { children }: { children: Snippet } = $props();
 
@@ -53,7 +54,8 @@
     enterDir = Math.sign(o - lastOrder);
     lastOrder = o;
   });
-  const cockpitFull = $derived(page === '' && layout.sidebar);
+  // Beside the sidebar the Cockpit has no player bar when its Autopilot box is on it (simple mode has none to repeat).
+  const cockpitFull = $derived(page === '' && layout.sidebar && (!app.state || simple() || showsAutopilot(app.state)));
   const skeleton = $derived(
     page === '' ? 'dashboard' : page === 'runs' && route.parts[1] ? 'run' : page === 'projects' && route.parts[1] ? 'project' : page,
   );
@@ -144,7 +146,7 @@
   {#if layout.dock}
     <TabBar wide={!media.phone} />
   {/if}
-  <!-- Beside the sidebar the Cockpit's own Autopilot panel is the player: the bar would only repeat it. -->
+  <!-- Beside the sidebar the Cockpit's own Autopilot box is the player: the bar would only repeat it. -->
   {#if !cockpitFull}<PlayerBar bind:el={statusEl} />{/if}
   <ComposeWindow />
 

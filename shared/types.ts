@@ -11,6 +11,8 @@ export const CODEX_EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh'];
  * Settings (Settings.providers) are checked, shown or run. A new provider is an entry here and an
  * adapter on the server (see server/src/providers.ts and docs/providers.md).
  */
+import type { CockpitLayout } from './cockpit.ts';
+
 export type Provider = 'claude' | 'codex' | 'antigravity';
 export interface ProviderInfo {
   /** With the account in brackets, e.g. "Codex (ChatGPT)". */
@@ -671,6 +673,8 @@ export interface AppState {
   widget: WidgetStatus;
   /** Notifications sent to a URL (ntfy or a webhook). The address itself stays on the server. */
   urlNotify: UrlNotifyView;
+  /** The Cockpit's boxes as you arranged them; null until you do (the app then shows its own). */
+  cockpit: CockpitLayout | null;
 }
 
 export const URL_NOTIFY_FORMATS = ['ntfy', 'json'] as const;

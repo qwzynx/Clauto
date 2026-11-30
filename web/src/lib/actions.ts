@@ -4,6 +4,7 @@
  * resolves to true on success. They never throw.
  */
 import { PROVIDER_SHORT, type AutopilotEffort, type AutopilotProvider, type AutopilotStatus, type EstimateResponse, type ManualOverride, type Project, type Provider, type Settings, type WidgetStatus } from '../../../shared/types.ts';
+import type { CockpitLayout } from '../../../shared/cockpit.ts';
 import { api } from './api.ts';
 import { app, pending, toast } from './store.svelte.ts';
 import { cardPending } from './queue.svelte.ts';
@@ -175,6 +176,30 @@ export async function setSimpleMode(on: boolean): Promise<boolean> {
     return true;
   } catch (e) {
     toast('error', 'Could not change the mode', msg(e));
+    return false;
+  }
+}
+
+/** Save the Cockpit's boxes as arranged (they are the same on every device). */
+export async function saveCockpit(layout: CockpitLayout): Promise<boolean> {
+  try {
+    const saved = await api.put<CockpitLayout>('/cockpit', layout);
+    if (app.state) app.state.cockpit = saved;
+    return true;
+  } catch (e) {
+    toast('error', "Couldn't save the Cockpit", msg(e));
+    return false;
+  }
+}
+
+/** Back to the Cockpit Clauto comes with. */
+export async function resetCockpit(): Promise<boolean> {
+  try {
+    await api.del('/cockpit');
+    if (app.state) app.state.cockpit = null;
+    return true;
+  } catch (e) {
+    toast('error', "Couldn't reset the Cockpit", msg(e));
     return false;
   }
 }

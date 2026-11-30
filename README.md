@@ -39,6 +39,7 @@ Know what a prompt costs before you send it, and let autopilot work through your
 **[💻 Using Clauto](#-using-clauto)**
 - [Everyday commands](#everyday-commands)
 - [Keyboard shortcuts](#keyboard-shortcuts)
+- [Arranging the Cockpit](#arranging-the-cockpit)
 - [Prompt mode](#prompt-mode)
 - [Simple mode](#simple-mode)
 - [Projects](#projects)
@@ -311,6 +312,22 @@ Clauto checks for updates in the background whenever the server starts or you op
 </table>
 
 On macOS use <kbd>⌘</kbd> instead of <kbd>Ctrl</kbd>. Single-key shortcuts can be turned off in **Settings → Accessibility**.
+
+### Arranging the Cockpit
+
+The Cockpit is made of boxes on a grid of 12 columns. To choose what is on it and where, press **Arrange** at the top of the Cockpit, or pick *Arrange the Cockpit* in the command palette.
+
+- **Move a box** by dragging it. A box dropped onto another trades places with it where it fits. Otherwise the other box moves down, and every box floats up into any space above it.
+- **Resize a box** by dragging its bottom-right corner. It snaps to the columns and rows. Each kind of box has a smallest and a largest size, so a chart can't be squeezed until it's unreadable.
+- **Add a box** with **Add a box**. You can add:
+  - from the Cockpit: *Usage*, *One account*, *Autopilot*, *Today* and *Windows today*
+  - from your projects: *Projects*, and *Project board*, a project's full board, where you can move, add and run cards
+  - from Insights: *Key numbers*, *Usage over time*, *Estimate against actual*, *Cards per day*, *Where usage went*, *Models used* and *Where it's heading*
+- **Choose what a box shows.** A box that can show an account, a project or a period has a sliders button for choosing which one. You can have one box per account or project.
+- **Remove a box** with its ✕. **Undo** (<kbd>Ctrl</kbd> <kbd>Z</kbd>) takes back the last change, and **Reset** brings back the Cockpit as it came.
+- **With the keyboard:** focus a box and use the arrow keys to move it. <kbd>Shift</kbd> with an arrow resizes it, and <kbd>Delete</kbd> removes it.
+
+Each change is saved straight away on the Clauto server, so your computer, your phone and the app window all show the same Cockpit. In a narrow window the boxes stack in one column, in the order they read on the grid. There you can add and remove boxes, but moving and resizing needs a wider window. The Autopilot box is hidden in [simple mode](#simple-mode) and comes back in its place when you switch back.
 
 ### Prompt mode
 

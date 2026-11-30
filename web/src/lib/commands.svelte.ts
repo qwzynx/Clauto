@@ -29,6 +29,8 @@ export const shell = $state({
   ship: null as Project | null,
   /** Open the status panel with "Stop now" already asking for confirmation. */
   armStop: false,
+  /** The Cockpit's boxes are being arranged (moved, resized, added, removed). */
+  arranging: false,
 });
 
 /** Settings sections that are autopilot's alone, hidden in simple mode. */
@@ -108,6 +110,8 @@ export function buildCommands(query: string): Command[] {
   for (const p of s?.projects ?? []) add({ id: `project:${p.id}`, title: `Open project: ${p.name}`, group: 'Navigate', icon: 'folder', keywords: p.dir, run: () => go(`/projects/${p.id}`) });
   const m = query.trim().match(/^#?(\d{1,7})$/);
   if (m) add({ id: `run:${m[1]}`, title: `Open run #${m[1]}`, group: 'Navigate', icon: 'runs', run: () => go(`/runs/${m[1]}`) });
+
+  add({ id: 'cockpit:arrange', title: 'Arrange the Cockpit', group: 'Navigate', icon: 'layout', keywords: 'customize layout boxes widgets dashboard add remove resize move grid', run: () => { shell.arranging = true; go('/'); } });
 
   // Prompt
   add({ id: 'prompt:new', title: 'New prompt', group: 'Prompt', icon: 'pencil', keys: '/', keywords: 'compose write ask', run: () => void newPrompt() });

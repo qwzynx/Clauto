@@ -9,24 +9,24 @@
   import { limitsFor } from '../../../shared/limits.ts';
   import { app, providers, simple } from '../lib/store.svelte.ts';
   import { clockTime } from '../lib/format.ts';
-  import { newPrompt } from '../lib/commands.svelte.ts';
+  import { newPrompt, shell } from '../lib/commands.svelte.ts';
   import OnboardingCallout from '../components/OnboardingCallout.svelte';
-  import Instruments from '../components/cockpit/Instruments.svelte';
-  import AutopilotConsole from '../components/cockpit/AutopilotConsole.svelte';
-  import ProjectsPanel from '../components/cockpit/ProjectsPanel.svelte';
-  import TodayPanel from '../components/cockpit/TodayPanel.svelte';
+  import CockpitGrid from '../components/cockpit/CockpitGrid.svelte';
   import Icon from '../components/Icon.svelte';
+  import { tooltip } from '../lib/tooltip.ts';
   import Keys from '../shell/Keys.svelte';
   import { autopilotView } from '../shell/status.svelte.ts';
   import { layout } from '../lib/media.svelte.ts';
 
-  // The Cockpit, an instrument panel read top to bottom: a sentence on where things stand; a dial per account
-  // (can I keep going, how fast am I spending); then autopilot on its own, the projects it works through, and the day.
-  // Beside the sidebar it fits one screen: the lists scroll inside their panels, never the page.
+  // The Cockpit: a sentence on where things stand, then boxes on a grid, the ones you chose where you put them (as it
+  // comes: a dial per account, autopilot on its own, the projects it works through, and the day). "Arrange" moves,
+  // resizes, adds and removes them; the layout is kept on the server.
   const s = $derived(app.state!);
   const intro = !introduced;
   onMount(() => {
     introduced = true;
+    // Leaving the page ends arranging; what was changed is already saved.
+    return () => (shell.arranging = false);
   });
   const i = (n: number) => (intro ? `--i: ${n}` : undefined);
   const rise = intro ? 'rise' : '';
@@ -77,30 +77,28 @@
 </script>
 
 <div class="frame">
-  <div class="cockpit" class:fit={layout.sidebar}>
+  <div class="cockpit">
     <header class="head">
       <div class="hl">
         <!-- The top bar carries the greeting where there is one; beside the sidebar it sits here. -->
         {#if layout.sidebar}<div class="when">{greeting} · {date}</div>{/if}
         <h1 id="page-title" tabindex="-1">{#each brief as [t, kind], k (k)}{#if kind}<span class={kind}>{t}</span>{:else}{t}{/if}{/each}</h1>
       </div>
-      <button type="button" class="btn btn-primary np" onclick={() => void newPrompt()}><Icon name="plus" size={16} />New prompt<Keys keys="/" /></button>
+      <div class="acts">
+        {#if !shell.arranging}
+          <button type="button" class="btn btn-ghost arrange" aria-label="Arrange the Cockpit" use:tooltip={'Arrange the Cockpit: add, remove, move and resize its boxes'} onclick={() => (shell.arranging = true)}><Icon name="layout" size={16} /><span class="al">Arrange</span></button>
+        {/if}
+        <button type="button" class="btn btn-primary np" onclick={() => void newPrompt()}><Icon name="plus" size={16} />New prompt<Keys keys="/" /></button>
+      </div>
     </header>
 
     <OnboardingCallout {s} class={rise} style={i(0)} />
 
-    <div class="cluster {rise}" style={i(1)}><Instruments {s} /></div>
-
-    <div class="deck">
-      {#if !simple()}<div class="col ap {rise}" style={i(2)}><AutopilotConsole {s} /></div>{/if}
-      <div class="col pr {rise}" style={i(3)}><ProjectsPanel {s} /></div>
-      <div class="col td {rise}" style={i(4)}><TodayPanel {s} /></div>
-    </div>
+    <CockpitGrid {s} bind:editing={shell.arranging} {intro} />
   </div>
 </div>
 
 <style>
-  /* The frame is what the layout measures: one row of panels needs about 1110px. */
   .frame {
     container-type: inline-size;
     min-width: 0;
@@ -144,78 +142,29 @@
     color: var(--warning-ink);
     font-weight: 600;
   }
+  .acts {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
   .np {
     flex: none;
   }
-  .cluster {
-    flex: none;
-    min-width: 0;
-  }
-  .cluster > :global(*) {
-    height: 100%;
-  }
-  .deck {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: stretch;
-    gap: 16px;
-    min-width: 0;
-  }
-  .col {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-  }
-  .col > :global(*) {
-    flex: 1 1 auto;
-  }
-  .ap {
-    flex: 3 1 440px;
-  }
-  .pr {
-    flex: 2 1 300px;
-  }
-  .td {
-    flex: 2 1 340px;
-  }
-  /* Two rows of panels (a narrower window): each list keeps a height of its own and scrolls inside it. */
-  .pr > :global(*),
-  .td > :global(*) {
-    max-height: 560px;
-  }
-  /* Beside the sidebar, with room for one row of panels: the Cockpit is one screen tall. The cluster and the brief
-     keep their height; the row takes the rest, and the terminal, the projects and the day scroll inside their panels. */
-  @container (min-width: 1110px) {
-    .cockpit.fit {
-      min-height: calc(100dvh - 40px);
-    }
-    /* A window too short for that still gets panels that work: the page scrolls instead. */
-    .fit .deck {
-      flex: 1 1 0;
-      flex-wrap: nowrap;
-      min-height: 380px;
-    }
-    .fit .col > :global(*) {
-      flex: 1 1 0;
-      min-height: 0;
-      max-height: none;
-    }
+  .arrange {
+    color: var(--ink-2);
   }
   @media (max-width: 767.98px) {
-    .cockpit,
-    .deck {
+    .cockpit {
       gap: 12px;
     }
     h1 {
       font-size: calc(16px * var(--fs));
       line-height: calc(23px * var(--fs));
     }
-    .np {
+    .np,
+    .al {
       display: none;
-    }
-    .pr > :global(*),
-    .td > :global(*) {
-      max-height: none;
     }
   }
 </style>

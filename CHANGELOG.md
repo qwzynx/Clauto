@@ -14,6 +14,9 @@ Clauto has no tagged release yet. The installer and `clauto update` follow the `
 - **Clauto without autopilot.** *Settings → Mode → Simple mode*, also offered in the first-run checklist, is for people who prompt the AI themselves. Autopilot stays off and can't be started, and its panels, Queue, controls and settings are hidden. Usage tracking, Insights, 5-hour window schedules, usage alerts, the board, Review & push, the terminal and the widget all stay. The usage dials measure each account against its own limit instead of autopilot's budget.
 - **Run a card yourself.** In any mode, a board card can be run now with a prompt you write and the model you pick, with a live estimate. It runs on its own branch with the project's tests and a commit as you, then waits in Testing for Review & push. A running card can be paused and continued, or stopped.
 
+### Cockpit
+- **Arrange it your way.** **Arrange** puts the Cockpit's boxes on a 12-column grid, where you drag them to move and drag their corner to resize, within limits set for each kind. You can add boxes, from the usage dials and the day to one account's dials, a project's full board, today's 5-hour windows and every Insights chart, and remove the ones you don't use. Boxes that show an account, a project or a period can each be set to one. There are Undo and Reset, and the keyboard works too: arrows move a box, Shift and an arrow resize it. The layout is kept on the server, so every device shows the same Cockpit. In a narrow window the boxes stack in one column.
+
 ### Autopilot
 - **Kanban autopilot.** The top card of *This week* moves to Doing, runs headless on its own `clauto/*` branch with the project's allowlist, has to pass the test command, and is committed as you. It then goes to Testing, or to Blocked with the reason written on the card.
 - **Plain Markdown lists.** Any `.md` task list works as a board, not only Obsidian Kanban.

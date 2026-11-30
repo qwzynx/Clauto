@@ -7,6 +7,7 @@ import { VERSION } from './version.ts';
 import { homedir, networkInterfaces } from 'node:os';
 import { join, resolve, dirname, isAbsolute, parse } from 'node:path';
 import { Db, DEFAULT_PROJECT, dataDir } from './db.ts';
+import { LayoutError, parseLayout, type CockpitLayout } from '../../shared/cockpit.ts';
 import { Auth, COOKIE, HostAllowlist, csrfProblem, forwardedClient, isLoopback, isTrustedAddress } from './auth.ts';
 import { pickPath } from './pick.ts';
 import { openTerminal } from './terminal.ts';
@@ -423,6 +424,7 @@ export function createApp(
       previews: previews.list(),
       widget: widget.status,
       urlNotify: urlNotify.view(),
+      cockpit: db.getMeta<CockpitLayout | null>('cockpitLayout', null),
     };
   }
 
@@ -489,7 +491,7 @@ export function createApp(
 
   app.onError((err, c) => {
     if (err instanceof UpdateConflict) return c.json({ error: err.message }, 409);
-    if (err instanceof BadRequest) return c.json({ error: err.message }, 400);
+    if (err instanceof BadRequest || err instanceof LayoutError) return c.json({ error: err.message }, 400);
     if (err instanceof SyntaxError) return c.json({ error: 'Invalid JSON' }, 400);
     console.error('[api]', err);
     // A bug is ours to fix, not something to explain to the client. Routes that throw a plain Error mean the message.
@@ -537,6 +539,20 @@ export function createApp(
 
   // state + events
   app.get('/api/state', async (c) => c.json(await appState()));
+
+  // The Cockpit's boxes, as arranged on any device: kept here so every browser and the app show the same Cockpit.
+  app.put('/api/cockpit', async (c) => {
+    const layout = parseLayout(await c.req.json());
+    db.setMeta('cockpitLayout', layout);
+    pushState();
+    return c.json(layout);
+  });
+  // Back to the Cockpit Clauto comes with.
+  app.delete('/api/cockpit', (c) => {
+    db.setMeta('cockpitLayout', null);
+    pushState();
+    return c.json({ ok: true });
+  });
   app.get('/api/events', (c) =>
     streamSSE(c, async (stream) => {
       const send = (data: unknown) => void stream.writeSSE({ data: JSON.stringify(data) });
