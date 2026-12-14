@@ -10,6 +10,7 @@ const WS_CAPTION = 0x00c00000;
 const WS_THICKFRAME = 0x00040000;
 const WS_EX_TOPMOST = 0x00000008;
 const GW_HWNDNEXT = 2;
+const GA_ROOT = 2;
 const MONITOR_DEFAULTTONEAREST = 2;
 const CURSOR_SHOWING = 1;
 const CURSOR_SUPPRESSED = 2;
@@ -40,7 +41,8 @@ export function fillsScreen({ rect, screen, style, maximized }) {
 /**
  * The calls, bound once, or an error where koffi can't be loaded. `hwnd`s are numbers (see handleOf).
  * - `covered(self)`: a full-screen app is on the screen the window `self` is on.
- * - `cursorHidden()`: an app has hidden the cursor.
+ * - `elsewhere(self)`: the cursor isn't on `self` for the user, wherever it is: an app has hidden it, or it is on an
+ *   always-on-top window that covers `self` there.
  * - `sink(self)`: put `self` under every other always-on-top window; whether there was one under it.
  */
 export async function windowsDesktop() {
@@ -48,6 +50,7 @@ export async function windowsDesktop() {
   const user32 = koffi.load('user32.dll');
   const RECT = koffi.struct('CLAUTO_RECT', { left: 'int32', top: 'int32', right: 'int32', bottom: 'int32' });
   const MONITORINFO = koffi.struct('CLAUTO_MONITORINFO', { cbSize: 'uint32', rcMonitor: RECT, rcWork: RECT, dwFlags: 'uint32' });
+  koffi.struct('CLAUTO_POINT', { x: 'int32', y: 'int32' });
   const CURSORINFO = koffi.struct('CLAUTO_CURSORINFO', { cbSize: 'uint32', flags: 'uint32', hCursor: 'intptr', x: 'int32', y: 'int32' });
 
   const GetForegroundWindow = user32.func('intptr __stdcall GetForegroundWindow()');
@@ -60,6 +63,8 @@ export async function windowsDesktop() {
   const IsZoomed = user32.func('int __stdcall IsZoomed(intptr hwnd)');
   const MonitorFromWindow = user32.func('intptr __stdcall MonitorFromWindow(intptr hwnd, uint32 flags)');
   const GetMonitorInfoW = user32.func('int __stdcall GetMonitorInfoW(intptr monitor, _Inout_ CLAUTO_MONITORINFO *info)');
+  const WindowFromPoint = user32.func('intptr __stdcall WindowFromPoint(CLAUTO_POINT point)');
+  const GetAncestor = user32.func('intptr __stdcall GetAncestor(intptr hwnd, uint32 flags)');
   const GetCursorInfo = user32.func('int __stdcall GetCursorInfo(_Inout_ CLAUTO_CURSORINFO *info)');
   const SetWindowPos = user32.func('int __stdcall SetWindowPos(intptr hwnd, intptr after, int x, int y, int cx, int cy, uint32 flags)');
 
@@ -88,13 +93,15 @@ export async function windowsDesktop() {
       else if (full && (screenOf(full) !== here || !isFull(full))) full = 0;
       return full !== 0;
     },
-    cursorHidden() {
+    elsewhere(self) {
       const info = { cbSize: koffi.sizeof(CURSORINFO), flags: 0, hCursor: 0, x: 0, y: 0 };
       if (!GetCursorInfo(info)) return false;
-      // With touch or a pen Windows "suppresses" it, and a tap on the widget is meant.
-      if (info.flags & CURSOR_SUPPRESSED) return false;
-      // Games either turn it off or leave it on as no cursor at all.
-      return !(info.flags & CURSOR_SHOWING) || info.hCursor === 0;
+      // Games either leave it on as no cursor at all, or turn it off. With touch or a pen Windows "suppresses" it,
+      // which is neither: a tap on the widget is meant.
+      if (info.hCursor === 0 || !(info.flags & (CURSOR_SHOWING | CURSOR_SUPPRESSED))) return true;
+      // The widget is under every other always-on-top window (sink), and over all the rest.
+      const there = GetAncestor(WindowFromPoint({ x: info.x, y: info.y }), GA_ROOT);
+      return there !== 0 && there !== self && isTopmost(there);
     },
     sink(self) {
       let last = 0;

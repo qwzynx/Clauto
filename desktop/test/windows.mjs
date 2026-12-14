@@ -38,6 +38,8 @@ const IsWindowVisible = user32.func('int __stdcall IsWindowVisible(intptr h)');
 const GetWindow = user32.func('intptr __stdcall GetWindow(intptr h, uint32 c)');
 const GetWindowLongW = user32.func('int32 __stdcall GetWindowLongW(intptr h, int i)');
 const GetWindowRect = user32.func('int __stdcall GetWindowRect(intptr h, _Out_ RECT *r)');
+koffi.struct('CURSORINFO', { cbSize: 'uint32', flags: 'uint32', hCursor: 'intptr', x: 'int32', y: 'int32' });
+const GetCursorInfo = user32.func('int __stdcall GetCursorInfo(_Inout_ CURSORINFO *info)');
 const GetForegroundWindow = user32.func('intptr __stdcall GetForegroundWindow()');
 // Per monitor, as Electron is: its rectangles and the cursor's are then in the same pixels.
 SetProcessDpiAwarenessContext(-4);
@@ -87,6 +89,12 @@ function start(cmd, args, env = clean) {
   for (const s of [p.stdout, p.stderr]) s.on('data', (d) => (p.text += d));
   running.push(p);
   return p;
+}
+/** The cursor as Windows has it: 1 shown, 0 turned off, 2 suppressed (touch), and which picture. */
+function cursor() {
+  const info = { cbSize: 24, flags: 0, hCursor: 0, x: 0, y: 0 };
+  GetCursorInfo(info);
+  return `cursor ${info.flags}, picture ${info.hCursor}, at ${info.x},${info.y}`;
 }
 /** Another app's window (window.mjs), in front once this resolves. */
 let windows = 0;
@@ -189,6 +197,7 @@ try {
     shot('hover');
     await away();
     const folded = await is('folded', 1500);
+    console.log(`      ${cursor()}`);
     return `${opened} ms after the cursor stopped, folded ${folded} ms after it left`;
   });
   await check('it opens ten times out of ten', async () => {
@@ -220,7 +229,7 @@ try {
     const before = app.presses();
     await there();
     await sleep(600);
-    assert.equal(await mode(), 'folded');
+    assert.equal(await mode(), 'folded', cursor());
     await click();
     await until('the app gets the click', () => app.presses() === before + 1);
   });
@@ -248,15 +257,18 @@ try {
     await is('hover', 1500);
     shot('maximized');
   });
-  await check('a game that hides the cursor never opens it', async () => {
-    const app = await other('plain', { cursor: 'none', at: '0,0,1024,700' });
-    const before = app.presses();
-    await there();
-    await sleep(1000);
-    assert.equal(await mode(), 'folded');
-    await click();
-    await until('the game gets the click', () => app.presses() === before + 1);
-  });
+  for (const how of ['none', 'off'])
+    await check(`a game that hides the cursor (${how}) never opens it`, async () => {
+      const app = await other('plain', { cursor: how, at: '0,0,1024,700' });
+      const before = app.presses();
+      await there();
+      await sleep(1000);
+      const now = cursor();
+      assert.equal(await mode(), 'folded', now);
+      await click();
+      await until('the game gets the click', () => app.presses() === before + 1);
+      return now;
+    });
   await check('it still answers after all that', async () => {
     await there();
     await is('hover', 1500);

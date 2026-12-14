@@ -223,7 +223,7 @@ function lookForCursor() {
   const x = cursor.x - b.x;
   const y = cursor.y - b.y;
   const off = Math.max(region.x - x, x - (region.x + region.width - 1), region.y - y, y - (region.y + region.height - 1));
-  if (off <= 0 && !cursorHidden()) {
+  if (off <= 0 && !elsewhere()) {
     // Once the page has the mouse, it sees it move by itself.
     if (ignoring && !(inside && inside.x === x && inside.y === y)) win.webContents.send('widget:cursor', { x, y });
     inside = { x, y };
@@ -235,10 +235,13 @@ function lookForCursor() {
   return off < NEAR_PX;
 }
 
-/** Windows: a game that aims with the mouse hides the cursor, which still drifts to the edges: that is no one pointing here. */
-function cursorHidden() {
+/**
+ * Windows: the cursor is at the widget's place, but no one is pointing at the widget. A game that aims with the mouse
+ * hides the cursor, which still drifts to the edges; and an always-on-top window may cover the widget there.
+ */
+function elsewhere() {
   try {
-    return os?.cursorHidden() ?? false;
+    return os?.elsewhere(handleOf(win)) ?? false;
   } catch {
     return false;
   }
