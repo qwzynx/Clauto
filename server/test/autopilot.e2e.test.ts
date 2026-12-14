@@ -1023,6 +1023,11 @@ test('review readiness: externally deleted and merged task branches no longer co
   sh(f.repo, 'checkout', '-q', 'release');
   f.db.sql.prepare("INSERT INTO tasks (project_id, card_id, title, round, state, branch, created_at, updated_at) VALUES (?, 'external', 'Finished card', 1, 'testing', 'clauto/external', 1, 1)").run(p.id);
 
+  // What connected windows were told last: a push carries only the parts of the state that changed.
+  let pushed: number | undefined;
+  const off = f.inst.hub.subscribe((e) => {
+    if (e.type === 'state') pushed = e.data.boards?.find((b) => b.projectId === p.id)?.ready ?? pushed;
+  });
   const check = async (expected: number) => {
     const view = await apiGet(f, `/projects/${p.id}/changes`);
     assert.equal(view.branches.filter((b: any) => b.ready).length, expected);
@@ -1034,21 +1039,12 @@ test('review readiness: externally deleted and merged task branches no longer co
   await check(0);
   sh(f.repo, 'branch', 'clauto/external', tip);
   await check(1);
+  // Told of the branch before it is merged, or a push that was still on its way would be taken for the refresh below.
+  await until(() => pushed === 1, 15000, 'connected windows know of the branch');
   sh(f.repo, 'merge', '-q', '--no-ff', '-m', 'Merge outside Clauto', 'clauto/external');
-  const refreshed = Promise.withResolvers<number>();
-  const off = f.inst.hub.subscribe((e) => {
-    if (e.type === 'state') {
-      // A push carries only the parts of the state that changed.
-      const ready = e.data.boards?.find((b) => b.projectId === p.id)?.ready;
-      if (ready === 0) refreshed.resolve(ready);
-    }
-  });
-  try {
-    await check(0);
-    assert.equal(await refreshed.promise, 0, 'opening review refreshes the badge in connected windows');
-  } finally {
-    off();
-  }
+  await check(0);
+  await until(() => pushed === 0, 15000, 'opening review refreshes the badge in connected windows');
+  off();
   sh(f.repo, 'branch', '-d', 'clauto/external');
   sh(f.repo, 'push', '-q', 'origin', 'release');
   await check(0);
