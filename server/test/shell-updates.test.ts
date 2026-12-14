@@ -29,6 +29,7 @@ const listeners: ((e: { data: FromShell }) => void)[] = [];
 
 const { createApp } = await import('../src/app.ts');
 const { Db } = await import('../src/db.ts');
+const { followBetas } = await import('../src/shell.ts');
 const inst = createApp({ db: new Db(join(root, 'clauto.db')) });
 after(() => inst.close());
 
@@ -56,4 +57,24 @@ test('releases only by default; Beta updates checks again and offers the newest 
   assert.equal((await put({ betaUpdates: false })).status, 200);
   await until(() => inst.updates.status.state === 'current');
   assert.equal(asked.at(-1)!.beta, false);
+});
+
+test('an installed beta follows the betas, until Beta updates is switched off', () => {
+  const db = new Db(join(root, 'beta.db'));
+  const on = () => db.getSettings().betaUpdates;
+  const off = () => db.saveSettings({ ...db.getSettings(), betaUpdates: false });
+  followBetas(db, '1.0.0-beta.185');
+  assert.equal(on(), true);
+  // Your choice, kept through restarts and the next beta.
+  off();
+  followBetas(db, '1.0.0-beta.185');
+  followBetas(db, '1.0.0-beta.186');
+  assert.equal(on(), false);
+  // On a release it stays as it is; installing a beta again is choosing them again.
+  followBetas(db, '1.0.0');
+  assert.equal(on(), false);
+  followBetas(db, '1.1.0-beta.3');
+  assert.equal(on(), true);
+  followBetas(db, '1.1.0');
+  assert.equal(on(), true);
 });

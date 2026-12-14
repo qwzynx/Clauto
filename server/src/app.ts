@@ -47,7 +47,7 @@ import { WindowKicker } from './usage/kickoff.ts';
 import { computeStats } from './stats.ts';
 import { apiKeyHint, billsApi, setApiKey } from './billing.ts';
 import { repoRoot, setStartOnBoot, serviceInstalled, serviceInfo } from './service.ts';
-import { appUpdates, inShell, shellService, shellUpdates, shellWidget } from './shell.ts';
+import { appUpdates, followBetas, inShell, shellService, shellUpdates, shellWidget } from './shell.ts';
 import { checkForUpdates, UpdateConflict, Updates, type UpdateDriver } from './updates.ts';
 import { update } from './launcher.ts';
 import { Tailscale } from './tailscale.ts';
@@ -169,6 +169,7 @@ export function createApp(
   const idle = () => autopilot.idle && !shipper.running && runner.activeCount === 0;
   // The installed desktop app updates from Clauto's releases; a checkout (the installer's, or a clone) pulls.
   const fromApp = appUpdates ? shellUpdates(() => settings().betaUpdates) : null;
+  if (fromApp) followBetas(db, VERSION);
   const updates = new Updates(opts.updates ?? {
     check: () => fromApp?.check() ?? checkForUpdates(ROOT),
     install: async (progress) => {

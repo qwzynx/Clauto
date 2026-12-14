@@ -80,6 +80,34 @@ jobs:
       - run: npm run check
       - run: npm test
 
+  # The widget's dealings with the mouse and with other windows can only be tried on a real Windows desktop.
+  widget:
+    name: The desktop widget on Windows
+    needs: version
+    if: needs.version.outputs.version != ''
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm ci --prefix desktop
+      - run: node desktop/test/windows.mjs
+        env:
+          SHOTS: ${{ github.workspace }}/shots
+      # Not named clauto-…: those are the release's files.
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: widget-on-windows
+          path: shots
+          retention-days: 14
+          if-no-files-found: ignore
+
   build:
     name: Build (${{ matrix.name }})
     needs: version
@@ -115,6 +143,10 @@ jobs:
       # Builds the web UI, bundles the server and the app, and packages them (app/electron-builder.config.cjs).
       # The release job below uploads the files, once every system has built.
       - run: npm run dist --prefix app -- ${{ matrix.args }} --publish never
+      # electron-builder only warns when a file to copy isn't there, and the app would run without it unnoticed.
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: test -f app/dist/win-unpacked/resources/koffi/win32_x64/koffi.node
       - uses: actions/upload-artifact@v7
         with:
           name: clauto-${{ matrix.os }}
@@ -132,13 +164,14 @@ jobs:
 
   release:
     name: Publish the release
-    needs: [version, test, build]
+    needs: [version, test, widget, build]
     if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          pattern: clauto-*
           path: dist
           merge-multiple: true
       - run: ls -la dist
@@ -152,8 +185,15 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           args=()
-          # v1.2.0-rc.1, v1.2.1-beta.14: a pre-release, which only apps on the Beta channel are offered (betas).
-          [[ "$VERSION" == *-* ]] && args+=(--prerelease)
+          released=$(gh release list --limit 200 --json tagName --jq '[.[].tagName | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))] | length')
+          if [[ "$VERSION" == *-beta.* && "$released" == 0 ]]; then
+            # Nothing is released yet, so everyone has a beta: it is the latest release there is. Marked a pre-release,
+            # apps with Beta updates off would look for a release, find none, and stay on the beta they have.
+            args+=(--latest)
+          elif [[ "$VERSION" == *-* ]]; then
+            # v1.2.0-rc.1, v1.2.1-beta.14: a pre-release, which only apps on the Beta channel are offered (betas).
+            args+=(--prerelease)
+          fi
           # A tag you pushed is released as it is; a beta's tag is made here, on the commit that was built.
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then args+=(--verify-tag); else args+=(--target "$GITHUB_SHA"); fi
           gh release create "v$VERSION" dist/* \

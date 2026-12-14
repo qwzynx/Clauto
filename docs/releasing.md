@@ -27,7 +27,12 @@ afterwards on the release's page (and the tag with `git push origin :v1.2.0-rc.1
 ## Betas: updates from main
 
 Between releases, people can follow `main` in the installed app: *Settings → About → Beta updates*. The app then
-updates to whichever is newer, the latest release or the latest **beta**, a pre-release built from `main`.
+updates to whichever is newer, the latest release or the latest **beta**, a pre-release built from `main`. Installing
+a beta turns it on (`followBetas` in `server/src/shell.ts`); switched off after that, it stays off.
+
+**Until the first release (1.0.0)**, a beta is published as the *latest release* rather than a pre-release: everyone
+has a beta then, and an app with *Beta updates* off only looks for the latest release. Once 1.0.0 is out, the workflow
+marks betas as pre-releases by itself.
 
 A beta is published in one of two ways, without a tag or a version bump from you:
 
@@ -51,12 +56,13 @@ for the installer is `main` already.
 
 ## What happens when you push a tag
 
-[`.github/workflows/release.yml`](../.github/workflows/release.yml) runs three jobs:
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) runs these jobs:
 
 | Job | Runs on | What it does |
 | :-- | :-- | :-- |
 | **Version** | Linux | The version to build: the tag's, a beta's (`scripts/beta-version.mjs`), or package.json's for a plain Run workflow |
 | **Type check and tests** | Linux | `npm run check` and `npm test`, the same as on your machine |
+| **The desktop widget on Windows** | Windows | Points at and clicks the widget on a real desktop, with full-screen, maximized and always-on-top windows around it (`desktop/test/windows.mjs`). Screenshots are kept on the run's page |
 | **Build** (×4, at the same time) | Linux x64, Linux arm64, Windows, macOS | Sets the version from the tag, builds the web UI, bundles the server and the app (`app/build.mjs`) and packages them with [electron-builder](https://www.electron.build) (`app/electron-builder.config.cjs`) |
 | **Publish the release** | Linux | Only once all of the above passed, for a tag or a beta: creates the GitHub release, attaches every file, and writes the notes from `CHANGELOG.md` (`scripts/release-notes.mjs`) |
 

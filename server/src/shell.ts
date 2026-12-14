@@ -1,5 +1,6 @@
 // Clauto's desktop app (app/) runs this server in an Electron utility process and talks to it over the process's
 // parentPort: the app owns the windows (Clauto's own and the desktop widget), the server asks it for them.
+import type { Settings } from '../../shared/types.ts';
 import type { UpdateCheck, UpdateDriver } from './updates.ts';
 import type { WidgetLauncher } from './widget.ts';
 
@@ -90,6 +91,17 @@ export function shellWidget(): WidgetLauncher {
  * CLAUTO_APP_UPDATES when it is installed; run from a checkout (`npm start` in app/), the checkout updates as usual.
  */
 export const appUpdates = inShell && process.env.CLAUTO_APP_UPDATES === '1';
+
+/**
+ * Downloading a beta is choosing the betas: an app that only looks for releases would stay on it until one newer
+ * than it is out. So Beta updates goes on as a beta first runs here, once: switched off in Settings after that, it stays off.
+ */
+export function followBetas(db: { getMeta<T>(key: string, fallback: T): T; setMeta(key: string, value: unknown): void; getSettings(): Settings; saveSettings(s: Settings): void }, version: string) {
+  const beta = version.includes('-');
+  if (beta === db.getMeta('onBeta', false)) return;
+  db.setMeta('onBeta', beta);
+  if (beta) db.saveSettings({ ...db.getSettings(), betaUpdates: true });
+}
 
 export function shellUpdates(beta: () => boolean): UpdateDriver {
   let next = 0;

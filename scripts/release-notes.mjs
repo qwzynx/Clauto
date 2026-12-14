@@ -30,7 +30,7 @@ if (start >= 0) {
 
 const commit = process.env.GITHUB_SHA?.slice(0, 7);
 const intro = beta
-  ? `A beta of Clauto, built from \`main\`${commit ? ` at ${commit}` : ''}: the newest changes, tested less than a release. Installed apps get it with *Settings → About → Beta updates* turned on.\n\n`
+  ? `A beta of Clauto, built from \`main\`${commit ? ` at ${commit}` : ''}: the newest changes, tested less than a release. An installed Clauto updates to it from *Settings → About* (once 1.0.0 is out, with *Beta updates* turned on there).\n\n`
   : '';
 
 const notes = `${intro}## Download
