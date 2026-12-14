@@ -1,10 +1,13 @@
-// Clauto's desktop widget window: a frameless, see-through strip down one side of the screen, always on top,
-// showing the web UI's #/widget page. Used by desktop/main.js (the widget on its own, which a Clauto server starts
-// and stops: server/src/widget.ts) and by Clauto's desktop app (app/), where it is one of the app's windows.
+// Clauto's desktop widget window: a frameless, see-through strip down one side of the screen, showing the web UI's
+// #/widget page. It is above ordinary windows and under everything that wants to be above those: full-screen apps and
+// games, and always-on-top windows. Used by desktop/main.js (the widget on its own, which a Clauto server starts and
+// stops: server/src/widget.ts) and by Clauto's desktop app (app/), where it is one of the app's windows.
 import { app, BrowserWindow, ipcMain, powerMonitor, screen, shell } from 'electron';
+import { execFile } from 'node:child_process';
 import { appendFileSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { handleOf, windowsDesktop } from './windows.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -14,10 +17,24 @@ const here = dirname(fileURLToPath(import.meta.url));
  * opening, closing and sliding along the edge never move or resize the window.
  */
 const STRIP = 340;
-/** Over full-screen apps and games too; reasserted every few seconds against windows that claim the top later. */
-const LEVEL = 'screen-saver';
-const KEEP_ON_TOP_MS = 2000;
 const linux = process.platform === 'linux';
+const windows = process.platform === 'win32';
+/**
+ * Above ordinary windows and no higher: never raised again once it shows, so a window that asks to be on top later
+ * is. On Windows it is also put under the ones that were there before it (see stepAside). The lowest of Electron's levels.
+ */
+const LEVEL = 'floating';
+/**
+ * Linux: the desktops whose window manager keeps a dock (a panel, such as the widget is one) above ordinary windows and
+ * puts it under a full-screen one, whether that is an X11 window or a Wayland one, which an X11 window like this can't
+ * see. "Always on top" must not be asked for as well: GNOME and Xfce then leave it above full-screen windows. Others,
+ * the tiling ones most of all, give a dock a place of its own: there it is a toolbar that is always on top.
+ */
+const dock = linux && /gnome|unity|ubuntu|kde|xfce|cinnamon|mate|budgie|pantheon|lxqt|lxde|deepin/i.test(process.env.XDG_CURRENT_DESKTOP ?? '');
+/** Windows: a screen a full-screen app left is free once it has been for this long (one can drop out of it for a moment). */
+const FREE_MS = 500;
+/** Under other always-on-top windows, looked after this often. */
+const SINK_MS = 2000;
 /** How often the cursor is looked up (see follow): often while it moves or is within NEAR_PX of the widget, seldom otherwise. */
 const NEAR_MS = 30;
 const FAR_MS = 120;
@@ -99,10 +116,50 @@ function apply() {
 function noShape() {
   if (linux && win && !win.isDestroyed()) win.setShape([{ x: 0, y: 0, width: 1, height: 1 }]);
 }
-function onTop() {
-  if (!win || win.isDestroyed() || loose) return;
-  win.setAlwaysOnTop(true, LEVEL);
-  win.moveTop();
+
+/**
+ * Windows: step aside for a full-screen app or game on this screen, and stay under other always-on-top windows
+ * (windows.js). Hidden rather than only see-through: a game then has the screen to itself, with nothing for Windows
+ * to draw over its picture, and neither a click nor a cursor that drifts to the edge can reach the widget.
+ */
+let os = null;
+let aside = false;
+let freeSince = 0;
+let sunkAt = 0;
+function stepAside() {
+  if (!os || !win || win.isDestroyed() || loose || held) return;
+  try {
+    const hwnd = handleOf(win);
+    const now = Date.now();
+    if (os.covered(hwnd)) {
+      freeSince = 0;
+      if (aside) return;
+      aside = true;
+      inside = null;
+      interactive(false);
+      win.webContents.send('widget:cursor', null);
+      win.hide();
+      return;
+    }
+    if (aside) {
+      freeSince ||= now;
+      if (now - freeSince < FREE_MS) return;
+      aside = false;
+      // It drew nothing while it was hidden, on purpose: the watch starts over.
+      aliveAt = now;
+      beat = { hidden: false, frameAt: 0 };
+      win.showInactive();
+      sunkAt = 0;
+    }
+    if (now - sunkAt < SINK_MS) return;
+    sunkAt = now;
+    os.sink(hwnd);
+  } catch (e) {
+    log(`the other windows can't be read: ${e?.message ?? e}`);
+    os = null;
+    if (aside) win.showInactive();
+    aside = false;
+  }
 }
 
 const sameOrigin = (to) => {
@@ -139,6 +196,7 @@ let held = false;
 let cursorTimer = null;
 function follow() {
   clearTimeout(cursorTimer);
+  stepAside();
   const moved = noteCursor();
   cursorTimer = setTimeout(follow, !linux && (lookForCursor() || moved) ? NEAR_MS : FAR_MS);
 }
@@ -159,13 +217,13 @@ function noteCursor() {
 }
 /** Whether the cursor is close enough to the widget to look again soon. */
 function lookForCursor() {
-  if (!win || win.isDestroyed() || !region) return false;
+  if (!win || win.isDestroyed() || !region || aside) return false;
   if (loose || held) return true;
   const b = win.getBounds();
   const x = cursor.x - b.x;
   const y = cursor.y - b.y;
   const off = Math.max(region.x - x, x - (region.x + region.width - 1), region.y - y, y - (region.y + region.height - 1));
-  if (off <= 0) {
+  if (off <= 0 && !cursorHidden()) {
     // Once the page has the mouse, it sees it move by itself.
     if (ignoring && !(inside && inside.x === x && inside.y === y)) win.webContents.send('widget:cursor', { x, y });
     inside = { x, y };
@@ -175,6 +233,15 @@ function lookForCursor() {
     win.webContents.send('widget:cursor', null);
   }
   return off < NEAR_PX;
+}
+
+/** Windows: a game that aims with the mouse hides the cursor, which still drifts to the edges: that is no one pointing here. */
+function cursorHidden() {
+  try {
+    return os?.cursorHidden() ?? false;
+  } catch {
+    return false;
+  }
 }
 
 let logged = { line: '', at: 0 };
@@ -221,7 +288,7 @@ async function watch() {
   // This clock itself stood still (the computer was busy or asleep), and the page with it: give it time to say so again.
   const late = now - watchedAt > 3 * WATCH_MS;
   watchedAt = now;
-  if (late) {
+  if (late || aside) {
     aliveAt = now;
     if (beat.frameAt) beat.frameAt = now;
     return;
@@ -253,7 +320,43 @@ async function watch() {
   }
 }
 
-/** The window's clocks (keep on top, watch the page; follow has its own), running only while there is a window. */
+/**
+ * Whether anyone is at the computer, told to the page as it changes (widget:away) while it wants to know: with nobody
+ * there it takes itself off an OLED screen. Electron knows how long the mouse and keyboard were left alone, except under Wayland,
+ * where it only hears of X11 windows: GNOME is asked itself there, and elsewhere someone is taken to be there.
+ */
+const AWAY_MS = 3 * 60_000;
+const AWAY_LOOK_MS = 1000;
+/** GNOME is asked by starting a program: less often, and not before they could have been away long enough. */
+const AWAY_ASK_MS = 2000;
+const wayland = linux && !!process.env.WAYLAND_DISPLAY;
+const gnome = wayland && /gnome|unity|ubuntu/i.test(process.env.XDG_CURRENT_DESKTOP ?? '');
+let away = false;
+let wanted = false;
+let looking = false;
+let askAgainAt = 0;
+const idleMs = () => {
+  if (!wayland) return powerMonitor.getSystemIdleTime() * 1000;
+  if (!gnome) return 0;
+  const args = ['call', '--session', '--dest', 'org.gnome.Mutter.IdleMonitor', '--object-path', '/org/gnome/Mutter/IdleMonitor/Core', '--method', 'org.gnome.Mutter.IdleMonitor.GetIdletime'];
+  return new Promise((res) => execFile('gdbus', args, { timeout: 3000 }, (err, out) => res(err ? 0 : Number(/uint64 (\d+)/.exec(out)?.[1] ?? 0))));
+};
+async function lookForSomeone() {
+  if (!wanted || looking || !win || win.isDestroyed() || Date.now() < askAgainAt) return;
+  looking = true;
+  try {
+    const idle = await idleMs();
+    const now = idle >= AWAY_MS;
+    askAgainAt = wayland ? Date.now() + (now ? AWAY_ASK_MS : Math.max(AWAY_MS - idle, AWAY_ASK_MS)) : 0;
+    if (now === away || !wanted) return;
+    away = now;
+    if (win && !win.isDestroyed()) win.webContents.send('widget:away', away);
+  } finally {
+    looking = false;
+  }
+}
+
+/** The window's clocks (watch the page, look whether anyone is there; follow has its own), running only while there is a window. */
 let timers = [];
 function stopClocks() {
   for (const t of timers) clearInterval(t);
@@ -268,15 +371,15 @@ function create() {
     transparent: true,
     backgroundColor: '#00000000',
     hasShadow: false,
-    alwaysOnTop: true,
+    alwaysOnTop: !dock,
     skipTaskbar: true,
     // Never takes the focus, so clicking it doesn't pull you out of a game or what you are typing in. On Linux
     // (X11) a window made unfocusable from the start loses its always-on-top: it is made so once it shows.
     focusable: linux,
     // Kept out of Alt+Tab and the taskbar. On Linux skipTaskbar alone doesn't reach the window manager (it is asked
     // before the window is mapped), so GNOME listed the widget as a window of its own in Alt+Tab, the dash and the
-    // overview; a toolbar window is left out of those from the start.
-    ...(process.platform === 'win32' || linux ? { type: 'toolbar' } : {}),
+    // overview; a toolbar or dock window is left out of those from the start.
+    ...(dock ? { type: 'dock' } : windows || linux ? { type: 'toolbar' } : {}),
     resizable: false,
     minimizable: false,
     maximizable: false,
@@ -293,10 +396,13 @@ function create() {
       backgroundThrottling: false,
     },
   });
-  win.setAlwaysOnTop(true, LEVEL);
+  if (!dock) win.setAlwaysOnTop(true, LEVEL);
   noShape();
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+  // macOS: on every desktop, but not over a full-screen app, which has one of its own.
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: false, skipTransformProcessType: true });
   interactive(false);
+  aside = false;
+  sunkAt = 0;
   win.once('ready-to-show', () => {
     win.showInactive();
     if (linux) win.setFocusable(false);
@@ -344,6 +450,8 @@ function create() {
     region = null;
     inside = null;
     held = false;
+    wanted = false;
+    away = false;
     // Carried around loose as it reloads, nothing would bring it back to the edge.
     if (loose) {
       loose = false;
@@ -358,7 +466,7 @@ function create() {
   });
   stopClocks();
   watchedAt = Date.now();
-  timers = [setInterval(onTop, KEEP_ON_TOP_MS), setInterval(() => void watch(), WATCH_MS)];
+  timers = [setInterval(() => void watch(), WATCH_MS), setInterval(() => void lookForSomeone(), AWAY_LOOK_MS)];
   follow();
   void win.loadURL(url);
 }
@@ -370,6 +478,12 @@ const handle = (channel, fn) =>
     return fn(...args);
   });
 handle('widget:layout', layout);
+handle('widget:away', (on) => {
+  wanted = on === true;
+  if (!wanted) away = false;
+  askAgainAt = 0;
+  return away;
+});
 handle('widget:interactive', (on) => interactive(on === true));
 // Whether the cursor has only just come to where it is (noteCursor).
 handle('widget:came', () => {
@@ -425,17 +539,22 @@ handle('widget:dock', (x, y) => {
   loose = false;
   const b = bounds();
   win.setBounds(b);
-  onTop();
   return { ...layout(), x: b.x, y: b.y };
 });
 handle('widget:open', () => onOpen());
 
 let started = false;
-/** Once, after the app is ready: follow the screens, keep the window on top and watch the page. */
+/** Once, after the app is ready: follow the screens and watch the page. */
 function setup() {
   if (started) return;
   started = true;
   load();
+  if (windows) {
+    windowsDesktop().then(
+      (d) => (os = d),
+      (e) => log(`it can't step aside for full-screen apps: ${String(e?.message ?? e).split('\n')[0]}`),
+    );
+  }
   for (const ev of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(ev, apply);
   // The graphics process restarting, or the computer waking, can leave a see-through window showing an old
   // picture: draw the page afresh.

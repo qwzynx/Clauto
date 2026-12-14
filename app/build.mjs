@@ -19,7 +19,8 @@ await Promise.all([
     banner: requireBanner,
   }),
   // electron-updater (updater.js) is CommonJS too.
-  build({ ...common, entryPoints: [at('main.js')], outfile: at('build/main.mjs'), external: ['electron'], banner: requireBanner }),
+  // The widget's code (desktop/) is built without its own node_modules: koffi, which it uses on Windows, is the app's.
+  build({ ...common, entryPoints: [at('entry.js')], outfile: at('build/main.mjs'), external: ['electron'], banner: requireBanner, nodePaths: [at('node_modules')] }),
 ]);
 // The widget window loads its preload from next to its code, which is now build/main.mjs.
 copyFileSync(at('../desktop/preload.cjs'), at('build/preload.cjs'));

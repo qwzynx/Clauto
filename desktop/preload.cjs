@@ -23,6 +23,16 @@ contextBridge.exposeInMainWorld('clautoWidget', {
     ipcRenderer.on('widget:cursor', on);
     return () => ipcRenderer.removeListener('widget:cursor', on);
   },
+  /** Whether nobody has touched the mouse or keyboard for a few minutes; `fn` is called with it now and as it changes. Returns a function that stops the calls. */
+  onAway: (fn) => {
+    const on = (_e, away) => fn(away === true);
+    ipcRenderer.on('widget:away', on);
+    ipcRenderer.invoke('widget:away', true).then((away) => fn(away === true), () => {});
+    return () => {
+      ipcRenderer.removeListener('widget:away', on);
+      void ipcRenderer.invoke('widget:away', false);
+    };
+  },
   /** Linux: whether the cursor moved just now, as far as X knows; false: the mouse event that says it came is an echo (widget.js). */
   came: () => ipcRenderer.invoke('widget:came'),
   /** A button went down on the widget (true) or was let go: until then it keeps the mouse, wherever it is dragged. */

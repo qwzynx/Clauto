@@ -1884,7 +1884,7 @@ function parseSettings(body: unknown, prev: Settings): Settings {
     next.retentionDays = days;
   }
   if (has(b, 'lookahead')) next.lookahead = clamp(Math.round(number(b.lookahead, 'lookahead')), 0, 3);
-  for (const k of ['perProviderLimits', 'resumeOnWeeklyReset', 'perProviderWindowStart', 'windowStartHold', 'startOnBoot', 'pacing', 'calibrate', 'escalate', 'selfCheck', 'simpleMode', 'betaUpdates'] as const) if (has(b, k)) next[k] = boolField(b[k], prev[k]);
+  for (const k of ['perProviderLimits', 'resumeOnWeeklyReset', 'perProviderWindowStart', 'windowStartHold', 'startOnBoot', 'pacing', 'calibrate', 'escalate', 'selfCheck', 'simpleMode', 'betaUpdates', 'widgetOled'] as const) if (has(b, k)) next[k] = boolField(b[k], prev[k]);
 
   // A window schedule's goals: "at 08:00 have 180 minutes left", on the days listed (a date of its own lists none).
   const goal = (v: unknown, key: string, ofDate: boolean): WindowGoal => {

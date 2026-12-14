@@ -208,6 +208,7 @@ export const DEFAULT_SETTINGS: Settings = {
   escalate: true,
   selfCheck: true,
   desktopWidget: false,
+  widgetOled: false,
   appWindow: 'own',
   simpleMode: false,
   betaUpdates: false,

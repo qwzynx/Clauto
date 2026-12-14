@@ -192,14 +192,16 @@ export const desktopDir = () => join(repoRoot(), 'desktop');
 /**
  * Whether what is installed in desktop/node_modules differs from desktop/package-lock.json, going by the
  * record npm keeps of what it installed: an update that changed the widget's runtime, or an install that
- * was cut short. Nothing installed at all is not stale: the widget installs it when it is turned on.
+ * was cut short. Nothing installed at all is not stale: the widget installs it when it is turned on. What the
+ * lock file lists for other systems only (koffi has a package for each) is never installed here.
  */
 export function desktopStale(dir = desktopDir()): boolean {
   if (!existsSync(join(dir, 'node_modules'))) return false;
   try {
-    const want: Record<string, { version?: string }> = JSON.parse(readFileSync(join(dir, 'package-lock.json'), 'utf8')).packages ?? {};
+    const want: Record<string, { version?: string; os?: string[]; cpu?: string[] }> = JSON.parse(readFileSync(join(dir, 'package-lock.json'), 'utf8')).packages ?? {};
     const have: Record<string, { version?: string }> = JSON.parse(readFileSync(join(dir, 'node_modules/.package-lock.json'), 'utf8')).packages ?? {};
-    return Object.keys(want).some((k) => k !== '' && have[k]?.version !== want[k].version) || Object.keys(have).some((k) => !(k in want));
+    const here = (p: { os?: string[]; cpu?: string[] }) => (!p.os || p.os.includes(process.platform)) && (!p.cpu || p.cpu.includes(process.arch));
+    return Object.keys(want).some((k) => k !== '' && here(want[k]) && have[k]?.version !== want[k].version) || Object.keys(have).some((k) => !(k in want));
   } catch {
     return true;
   }

@@ -1,5 +1,5 @@
 // Clauto's desktop app. It runs the Clauto server (server/src/cli.ts, bundled by build.mjs) in a utility process
-// and keeps it running, shows Clauto in its own window and the desktop widget (desktop/widget.js) as another, and
+// and keeps it running, shows Clauto in its own window and the desktop widget (widget.js) as another, and
 // stays in the tray when its window is closed, so phones and the widget keep reaching the server.
 // The server asks for the windows over the utility process's message port (server/src/shell.ts).
 import { app, Menu, Tray, dialog, nativeImage, session, utilityProcess } from 'electron';
@@ -7,9 +7,9 @@ import { appendFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mainWindow, ensureActivationToken } from '../desktop/window.js';
-import { hideWidget, showWidget } from '../desktop/widget.js';
 import { oldService, setStartsAtLogin, startAtLoginByDefault, startsAtLogin } from './startup.js';
 import * as updater from './updater.js';
+import { hideWidget, showWidget } from './widget.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 /** Run from the repository (`npm start` in app/) rather than installed. */
@@ -136,7 +136,12 @@ function startServer() {
 /** What the server asks for (ToShell in server/src/shell.ts). */
 function fromServer(m) {
   if (m?.type === 'show') showWindow();
-  else if (m?.type === 'widget' && m.on && sameOrigin(m.url)) showWidget(m.url, { ready: () => server?.postMessage({ type: 'widget-ready' }), open: showWindow });
+  else if (m?.type === 'widget' && m.on && sameOrigin(m.url))
+    void showWidget(m.url, {
+      ready: () => server?.postMessage({ type: 'widget-ready' }),
+      open: showWindow,
+      exit: (code, output) => server?.postMessage({ type: 'widget-exit', code, output }),
+    });
   else if (m?.type === 'widget' && !m.on) hideWidget();
   else if (m?.type === 'update') void updateStep(m);
 }

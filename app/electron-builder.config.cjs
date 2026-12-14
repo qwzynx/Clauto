@@ -19,7 +19,7 @@ module.exports = {
   directories: { output: 'dist' },
   // One naming scheme for every download: Clauto-1.0.0-linux-x86_64.AppImage, Clauto-1.0.0-win-x64.exe, ...
   artifactName: 'Clauto-${version}-${os}-${arch}.${ext}',
-  // Everything the app runs is bundled into build/: no node_modules, native or otherwise, to install or rebuild.
+  // Everything the app runs is bundled into build/: no node_modules to install or rebuild.
   npmRebuild: false,
   files: ['package.json', 'build/main.mjs', 'build/preload.cjs'],
   extraResources: [
@@ -35,7 +35,13 @@ module.exports = {
   // (`--publish never` here), so this only writes app-update.yml into the app and the latest*.yml files beside it.
   publish: { provider: 'github', owner: 'qwzynx', repo: 'Clauto', releaseType: 'release' },
 
-  win: { target: 'nsis', icon },
+  win: {
+    target: 'nsis',
+    icon,
+    // The native half of koffi, which the widget asks Windows about full-screen apps with (desktop/windows.js). koffi
+    // looks for it in the app's resources.
+    extraResources: [{ from: 'node_modules/@koromix/koffi-win32-x64/win32_x64', to: 'koffi/win32_x64', filter: ['koffi.node'] }],
+  },
   nsis: { oneClick: true, perMachine: false },
 
   mac: {

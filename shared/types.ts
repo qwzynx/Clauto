@@ -251,6 +251,8 @@ export interface Settings extends Limits {
   selfCheck: boolean;
   /** Show the window's rate left as a small always-on-top widget on this computer's desktop (see server/src/widget.ts). */
   desktopWidget: boolean;
+  /** The desktop widget spares an OLED screen: black, dimmed while nobody uses it, and gone while nobody is there. */
+  widgetOled: boolean;
   /**
    * Where Clauto opens on this computer: 'own' is a window of its own (the desktop runtime the widget uses, once
    * that is installed), 'browser' an app window of Chrome, Edge, Brave or Chromium. Either way there is only one.

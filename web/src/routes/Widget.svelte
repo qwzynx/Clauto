@@ -17,6 +17,8 @@
     onCursor?(fn: (at: { x: number; y: number } | null) => void): () => void;
     /** Linux: false when the cursor, as X knows it, has not moved of late, so a mouse event is no sign that it came. */
     came?(): Promise<boolean | null>;
+    /** Whether nobody has been at the computer for a few minutes: called with it now and as it changes. */
+    onAway?(fn: (away: boolean) => void): () => void;
     /** A press on the widget keeps the mouse until it is let go. */
     hold?(on: boolean): Promise<void>;
     alive?(beat: { hidden: boolean; frameAt: number; waiting?: boolean }): Promise<void>;
@@ -43,8 +45,10 @@
   import { nextStart, scheduleFor, windowEndsAt } from '../../../shared/windowPlan.ts';
   import type { Provider } from '../../../shared/types.ts';
   import { dur } from '../lib/motion.svelte.ts';
+  import { effectiveTheme } from '../lib/prefs.svelte.ts';
   import { autopilotView } from '../shell/status.svelte.ts';
   import { Morph, around, type Rect } from '../components/widget/morph.ts';
+  import { ORBIT_MS, REACH, REACH_OLED, orbit } from '../components/widget/orbit.ts';
   import { Rest } from '../components/widget/rest.ts';
   import { PACE, paceOf, verdict, type PaceView } from '../components/widget/pace.ts';
   import StatusDot from '../ui/StatusDot.svelte';
@@ -107,6 +111,8 @@
   const FOLD_MS = 200;
   /** A step asked for with the pointer that has not been drawn by then: the window is told (desktop/widget.js). */
   const DRAWN_MS = 1500;
+  /** Sparing an OLED screen, it dims once it has been folded and left alone for this long. */
+  const DIM_MS = 60_000;
 
   const live = $derived(app.connected && !!app.state);
   // The pace (with its date arithmetic) moves by the minute; only the countdown text below ticks every second.
@@ -142,6 +148,35 @@
   let near = $state(false);
   let box = $state<HTMLElement>();
 
+  // Never long in quite the same place (components/widget/orbit.ts), and with "Protect an OLED screen" on (Settings):
+  // black, dimmed while it is left alone, and gone while nobody is at the computer.
+  const oled = $derived(app.state?.settings.widgetOled === true);
+  let steps = $state(Math.floor(Date.now() / ORBIT_MS));
+  const drift = $derived(orbit(steps, oled ? REACH_OLED : REACH));
+  /** Against the edge it stays attached to it: what it moves inwards by is added to its width there. */
+  const pad = $derived(loose ? 0 : drift.x);
+  let dimmed = $state(false);
+  let away = $state(false);
+  onMount(() => {
+    // Only while nobody uses it: it never moves under the pointer.
+    const t = setInterval(() => idle && !hidden && steps++, ORBIT_MS);
+    return () => clearInterval(t);
+  });
+  $effect(() => {
+    dimmed = false;
+    // Back at the computer, it is bright again for a while.
+    if (!oled || !idle || away) return;
+    const t = setTimeout(() => (dimmed = true), DIM_MS);
+    return () => clearTimeout(t);
+  });
+  $effect(() => {
+    away = false;
+    if (oled) return bridge?.onAway?.((a) => (away = a));
+  });
+  $effect(() => {
+    document.documentElement.dataset.theme = oled ? 'dark' : effectiveTheme();
+  });
+
   const mode = $derived<Mode>(open ?? (hovering && !dragging && !loose ? 'hover' : 'folded'));
   const opened = $derived(mode === 'minimal' || mode === 'detailed');
   const shown = $derived(mode !== 'folded');
@@ -157,7 +192,7 @@
   );
   // Where the folded widget is, and which way it opens from there: down, keeping its top where it is, unless the
   // room below is short and there is more above; then up, keeping its bottom. Taller than the room, it scrolls.
-  const foldTop = $derived(Math.min(Math.max(cy - FOLD_H / 2, 8), Math.max(8, H - FOLD_H - 8)));
+  const foldTop = $derived(Math.min(Math.max(cy + drift.y - FOLD_H / 2, 8), Math.max(8, H - FOLD_H - 8)));
   const below = $derived(H - 8 - foldTop);
   const above = $derived(foldTop + FOLD_H - 8);
   const dir = $derived<'down' | 'up'>(below >= ROOM_DOWN || below >= above ? 'down' : 'up');
@@ -317,18 +352,27 @@
       return;
     }
     const over = !!at && !!document.elementFromPoint(at.x, at.y)?.closest('.wg-hit');
-    near = over;
     if (over) {
       stay();
-      if (open || hovering) setInteractive(true);
-      else if (on && rest.over(on.x, on.y)) {
+      if (open || hovering) {
+        near = true;
+        setInteractive(true);
+        return;
+      }
+      const sure = () => {
+        rest.sure();
+        near = rest.here;
+      };
+      if (on && rest.over(on.x, on.y)) {
         // Looked up, it is here. Told by an event, it is too once a first one has been seen to leave; until then
         // the window knows whether the cursor really moved here (rest.ts).
         if (lookedUp || seenLeaving || !bridge?.came) rest.sure();
-        else void bridge.came().then((yes) => yes !== false && rest.sure(), () => rest.sure());
+        else void bridge.came().then((yes) => yes !== false && sure(), sure);
       }
+      near = rest.here;
       return;
     }
+    near = false;
     rest.cancel();
     setInteractive(false);
     // Counted from when it left, however much it moves around outside.
@@ -645,8 +689,8 @@
   {/if}
 {/snippet}
 
-<div class="wg-strip wg-{edge}" class:wg-browser={!bridge} class:wg-idle={idle} class:wg-hidden={hidden || !placed} bind:clientWidth={W} bind:clientHeight={H}>
-  <div class="wg-box wg-hit wg-{dir}" class:wg-loose={loose} bind:this={box} style="{edge}: {inset}px; {anchor}; width: {boxW}px">
+<div class="wg-strip wg-{edge}" class:wg-browser={!bridge} class:wg-idle={idle} class:wg-oled={oled} class:wg-dimmed={dimmed} class:wg-away={away && !near} class:wg-hidden={hidden || !placed} bind:clientWidth={W} bind:clientHeight={H}>
+  <div class="wg-box wg-hit wg-{dir}" class:wg-loose={loose} bind:this={box} style="{edge}: {inset}px; {anchor}; width: {boxW + pad}px; padding-{edge}: {pad}px">
     <div class="wg-in wg-m-{mode}" class:wg-tight={opened && n >= 3} style="width: {boxW - (loose ? 2 : 1)}px">
       <!-- Opened: a strip down the outer side, the widget's whole height, folds it back. -->
       {#if opened}
@@ -876,6 +920,23 @@
   /* Folded and left alone it steps back a little, until the pointer comes near. */
   .wg-idle .wg-box {
     opacity: 0.85;
+  }
+  /* Sparing an OLED screen: black is a pixel that is off, so only what it says is lit. */
+  .wg-oled {
+    --surface-1: #000;
+    --surface-2: #000;
+    --line: #1a1d23;
+  }
+  .wg-oled .wg-box {
+    box-shadow: none;
+  }
+  .wg-dimmed .wg-box {
+    opacity: 0.45;
+    transition-duration: 2s;
+  }
+  .wg-away .wg-box {
+    opacity: 0;
+    transition-duration: 2s;
   }
   .wg-in {
     display: flex;

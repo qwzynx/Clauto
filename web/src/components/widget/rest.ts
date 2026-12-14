@@ -51,6 +51,11 @@ export class Rest {
     this.timer = setTimeout(this.look, Math.max(0, this.since + REST_MS - this.now()));
   }
 
+  /** It is over the widget, and did come here. */
+  get here(): boolean {
+    return this.there && this.path.length > 0;
+  }
+
   /** It left, or was pressed: the wait is over. */
   cancel() {
     clearTimeout(this.timer);

@@ -5,12 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DesktopWidget, desktopStale, installRuntime, installingRuntime, type WidgetHandlers, type WidgetLauncher } from '../src/widget.ts';
 import { desktopSession } from '../src/platform.ts';
+// @ts-expect-error desktop/ is plain JavaScript
+import { fillsScreen } from '../../desktop/windows.js';
+import { REACH_IN, REACH_OLED, orbit } from '../../web/src/components/widget/orbit.ts';
 import { REST_MS, Rest, SURE_MS } from '../../web/src/components/widget/rest.ts';
 import type { Hub } from '../src/hub.ts';
 
-const lock = (packages: Record<string, { version: string }>) => JSON.stringify({ lockfileVersion: 3, packages: { '': {}, ...packages } });
+const lock = (packages: Record<string, { version: string; os?: string[] }>) => JSON.stringify({ lockfileVersion: 3, packages: { '': {}, ...packages } });
 
-function desktop(want: Record<string, { version: string }>, have?: Record<string, { version: string }> | null) {
+function desktop(want: Record<string, { version: string; os?: string[] }>, have?: Record<string, { version: string }> | null) {
   const dir = mkdtempSync(join(tmpdir(), 'clauto-desktop-'));
   writeFileSync(join(dir, 'package-lock.json'), lock(want));
   if (have !== undefined) {
@@ -30,6 +33,9 @@ test("the widget's runtime is reinstalled by an update only when it changed or a
   assert.equal(desktopStale(desktop(want, { ...want, 'node_modules/old': { version: '1.0.0' } })), true);
   // A folder npm didn't finish (no record of what it installed).
   assert.equal(desktopStale(desktop(want, null)), true);
+  // A package for another system is in the lock file and never installed; one for this system has to be there.
+  assert.equal(desktopStale(desktop({ ...want, 'node_modules/native': { version: '1.0.0', os: ['not-this-one'] } }, { ...want })), false);
+  assert.equal(desktopStale(desktop({ ...want, 'node_modules/native': { version: '1.0.0', os: [process.platform] } }, { ...want })), true);
 });
 
 /** A launcher whose processes are driven by the test. */
@@ -246,6 +252,7 @@ test('a first mouse event alone, which X can make up, does not open the widget',
   p.rest.over(10, 10);
   p.pass(1000);
   assert.equal(p.opened(), 0);
+  assert.equal(p.rest.here, false);
   // It moves on: it is there.
   p.rest.over(11, 10);
   p.pass(1);
@@ -256,4 +263,35 @@ test('a first mouse event alone, which X can make up, does not open the widget',
   p.rest.sure();
   p.pass(1000);
   assert.equal(p.opened(), 1);
+});
+
+test('on Windows the widget steps aside for a full-screen app, not for a maximized window', () => {
+  const screen = { left: 0, top: 0, right: 2560, bottom: 1440 };
+  const POPUP = 0x80000000 | 0;
+  const WINDOW = 0x00cf0000;
+  // A borderless game, or a browser playing a video full-screen.
+  assert.equal(fillsScreen({ rect: screen, screen, style: POPUP, maximized: false }), true);
+  // Maximized, a window reaches a little past the screen it is on when no taskbar takes room there.
+  assert.equal(fillsScreen({ rect: { left: -8, top: -8, right: 2568, bottom: 1448 }, screen, style: WINDOW, maximized: true }), false);
+  assert.equal(fillsScreen({ rect: { left: -8, top: -8, right: 2568, bottom: 1400 }, screen, style: WINDOW, maximized: true }), false);
+  // On the screen beside it, or in a window.
+  assert.equal(fillsScreen({ rect: { left: 2560, top: 0, right: 5120, bottom: 1440 }, screen, style: POPUP, maximized: false }), false);
+  assert.equal(fillsScreen({ rect: { left: 100, top: 100, right: 1380, bottom: 820 }, screen, style: WINDOW, maximized: false }), false);
+});
+
+test('the widget wanders a pixel at a time and never far, resting on no row for long', () => {
+  const rows = new Map<number, number>();
+  const columns = new Set<number>();
+  const n = 4000;
+  for (let i = 0; i < n; i++) {
+    const a = orbit(i, REACH_OLED);
+    const b = orbit(i + 1, REACH_OLED);
+    assert.ok(Math.abs(a.y) <= REACH_OLED && a.x >= 0 && a.x <= REACH_IN, `step ${i}`);
+    assert.ok(Math.abs(a.y - b.y) <= 1 && Math.abs(a.x - b.x) <= 1, `step ${i}`);
+    rows.set(a.y, (rows.get(a.y) ?? 0) + 1);
+    columns.add(a.x);
+  }
+  assert.equal(rows.size, 2 * REACH_OLED + 1);
+  assert.equal(columns.size, REACH_IN + 1);
+  assert.ok(Math.max(...rows.values()) <= (n / (2 * REACH_OLED)) * 1.1);
 });

@@ -1152,6 +1152,11 @@
             {/if}
             <p class="note">Opening Clauto again always brings this one window forward.</p>
           </div>
+          <Toggle
+            bind:checked={s.widgetOled}
+            label="Protect an OLED screen"
+            hint="Keeps the desktop widget from burning in: black instead of grey, dimmed a minute after you last used it, and gone while you're away from the computer."
+          />
         {/if}
       </Section>
 

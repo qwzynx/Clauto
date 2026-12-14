@@ -151,7 +151,7 @@ Everything runs locally: **one Node process, one SQLite file**, and the `claude`
 | ⏰ **5-hour window schedule** | Say what you want of each day, like 3 hours left when you get to work and a new window when you get home. Clauto starts each window when your goals need it, and *Plan my day* finds the times that fit the most windows into your hours. |
 | 💾 **Crash-safe** | Every step is written to SQLite before it happens. After a restart an interrupted task resumes its saved CLI session. |
 | 🧪 **Try before merge** | **Run** starts the app from any branch, and **Try it** from a card's branch, in a separate worktree, so your checkout isn't touched. |
-| ⏱️ **Desktop widget** | An always-on-top bar on the edge of your screen shows, per provider, whether you're under-using, using well or over-using your week. |
+| ⏱️ **Desktop widget** | A small bar on the edge of your screen shows, per provider, whether you're under-using, using well or over-using your week. |
 | 📱 **Phone-ready PWA** | Use it from your phone over your LAN with a PIN, or over Tailscale without one. |
 
 ---
@@ -186,7 +186,7 @@ Download it from the [latest release](https://github.com/qwzynx/Clauto/releases/
 | Fedora, RHEL, openSUSE | `Clauto-…-linux-x86_64.rpm` (`aarch64.rpm` on ARM) |
 | Any other Linux | `Clauto-…-linux-x86_64.AppImage` (needs FUSE 2: `sudo apt install libfuse2t64` on Ubuntu 24.04) |
 
-The app has everything Clauto runs on built in: no Node.js, npm or checkout to install. You still need **Claude Code** (or Codex) logged in, and **git** for autopilot. It starts with your computer, stays in the tray when its window is closed, and updates itself from *Settings → About* (on macOS that button opens the new download). Turn on **Beta updates** there to get betas built from the `main` branch as well: the newest changes, before they're in a release. It replaces a background service the installer below set up, using the same data.
+The app has everything Clauto runs on built in: no Node.js, npm or checkout to install. You still need **Claude Code** (or Codex) logged in, and **git** for autopilot. It starts with your computer, stays in the tray when its window is closed, and updates itself from *Settings → About* (on macOS that button opens the new download). **Beta updates** there adds betas built from the `main` branch: the newest changes, before they're in a release. It is on if what you installed is a beta. It replaces a background service the installer below set up, using the same data.
 
 The builds aren't signed yet, so the first start asks once: on macOS, open it from *System Settings → Privacy & Security → Open Anyway*; on Windows, click *More info → Run anyway*.
 
@@ -463,7 +463,15 @@ Folded it stays small, a thin bar per provider. Each step grows out of the one b
 
 The widget opens downwards, with the details button at the bottom; placed low on the screen, it opens upwards with the button at the top. Click the fold strip and it folds at once; move the pointer away and it folds a little over half a second later. Drag it along the edge to move it up or down; drag it away from the edge to carry it to the other side of the screen, where it flows back into the edge.
 
-The widget never takes the focus, so clicking it doesn't pull you out of a game or what you're typing in, and the mouse goes straight through everywhere around it. It stays above other windows, full-screen apps and games in borderless or windowed mode included. A game in exclusive full-screen mode draws over every window on the screen, so switch such a game to borderless to keep the widget in view.
+The widget never takes the focus, so clicking it doesn't pull you out of what you're typing in, and the mouse goes straight through everywhere around it. It stays above ordinary windows, maximized ones included, and steps aside for the rest:
+
+- **Full-screen apps, videos and games** cover it, borderless ones too, and get every click; it is back when they close or leave full screen.
+- **Apps that keep themselves on top** stay above it.
+- **Games that aim with the mouse** keep it, in a window too: while the game hides the cursor (Windows) or holds it (Linux), the widget doesn't react.
+
+On Linux this works on GNOME, KDE Plasma, Xfce, Cinnamon, MATE and the like. Tiling window managers such as Sway or i3 give such a window a place of its own among the tiles, so there it stays always on top, full-screen apps included.
+
+**On an OLED screen**, turn on *Settings → Running 24/7 → Protect an OLED screen*: the widget turns black, dims after a minute without you pointing at it, and goes out while nobody has used the computer for three minutes (on Linux under Wayland, only GNOME tells it so). On every screen it also wanders by a pixel a minute, so no part of it stays on the same pixels.
 
 The widget is off by default. The first time you turn it on, Clauto downloads its desktop runtime ([Electron](https://www.electronjs.org), about 100 MB, once) into `desktop/node_modules`. After that it runs whenever Clauto runs, even with the Clauto window closed, until you switch it off on the dashboard or with *Turn off* in the widget. It appears on the computer Clauto runs on, so the switch isn't shown on a phone. On Linux, where Clauto's service can start before you sign in, the widget appears once your desktop is up. If the dashboard keeps saying there is no desktop session while you are signed in, run `systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY`; the widget follows within seconds.
 
