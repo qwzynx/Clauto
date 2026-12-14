@@ -16,6 +16,43 @@ export function npmEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv 
   return { ...env, [key]: [dirname(process.execPath), env[key]].filter(Boolean).join(delimiter) };
 }
 
+/** What a program needs to open a window on a Linux desktop. */
+const SESSION_VARS = ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_SESSION_TYPE', 'XDG_CURRENT_DESKTOP'];
+
+/** The environment of systemd's user manager, which desktops add their display to as they start; empty without systemd. */
+async function systemdEnv(): Promise<string> {
+  return new Promise((r) => execFile('systemctl', ['--user', 'show-environment'], { encoding: 'utf8', timeout: 5000 }, (_err, out) => r(String(out ?? ''))));
+}
+
+/** Whether the display `env` names is there: its socket goes with the desktop, while the variables can outlive it. */
+function displayUp(env: NodeJS.ProcessEnv): boolean {
+  const { DISPLAY: x, WAYLAND_DISPLAY: wl, XDG_RUNTIME_DIR: run } = env;
+  if (wl && existsSync(wl.startsWith('/') ? wl : join(run ?? '', wl))) return true;
+  const local = /^:(\d+)/.exec(x ?? '');
+  return local ? existsSync(`/tmp/.X11-unix/X${local[1]}`) : !!x;
+}
+
+/**
+ * Whether there is a desktop session to open a window in, with `env` brought up to date for it. On Linux Clauto's
+ * service can start with the computer, before anyone has signed in, so it has no display of its own; and one it was
+ * started with is gone once you sign out and in again. Asked each time, systemd has the current one.
+ */
+export function desktopSession(env: NodeJS.ProcessEnv = process.env, ask = systemdEnv, up = displayUp): boolean | Promise<boolean> {
+  if (isWin || isMac) return true;
+  // Not a service: the display it was started from is the one to use.
+  if ((env.DISPLAY || env.WAYLAND_DISPLAY) && !env.INVOCATION_ID) return true;
+  return ask().then((out) => {
+    const told = new Map(out.split('\n').map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+    if (told.get('DISPLAY') || told.get('WAYLAND_DISPLAY'))
+      for (const k of SESSION_VARS) {
+        const v = told.get(k);
+        if (v) env[k] = v;
+        else delete env[k];
+      }
+    return !!(env.DISPLAY || env.WAYLAND_DISPLAY) && up(env);
+  });
+}
+
 /** Full path of a command on PATH (trying PATHEXT on Windows), or null. */
 export function which(cmd: string, path = process.env.PATH ?? ''): string | null {
   const exts = isWin && !extname(cmd) ? (process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean) : [''];

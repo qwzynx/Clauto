@@ -13,8 +13,25 @@ contextBridge.exposeInMainWorld('clautoWidget', {
   },
   /** Whether the mouse reaches the page (over the widget) or goes through to what is under it. */
   setInteractive: (on) => ipcRenderer.invoke('widget:interactive', on === true),
-  /** Said every second while the page runs, with whether it is hidden and when it last drew a frame; a page that goes quiet or stops drawing is reloaded. */
-  alive: (s) => ipcRenderer.invoke('widget:alive', { hidden: s?.hidden === true, frameAt: Number(s?.frameAt) || 0 }),
+  /**
+   * Windows and macOS: called with where the cursor is over the widget ({ x, y }, window coordinates) while the mouse
+   * goes through, and with null once it has left. Returns a function that stops the calls. On Linux the page sees the
+   * mouse by itself.
+   */
+  onCursor: (fn) => {
+    const on = (_e, at) => fn(at);
+    ipcRenderer.on('widget:cursor', on);
+    return () => ipcRenderer.removeListener('widget:cursor', on);
+  },
+  /** Linux: whether the cursor moved just now, as far as X knows; false: the mouse event that says it came is an echo (widget.js). */
+  came: () => ipcRenderer.invoke('widget:came'),
+  /** A button went down on the widget (true) or was let go: until then it keeps the mouse, wherever it is dragged. */
+  hold: (on) => ipcRenderer.invoke('widget:hold', on === true),
+  /**
+   * Said every second while the page runs, with whether it is hidden, when it last drew a frame, and whether a step
+   * someone asked for is waiting to be drawn; a page that goes quiet or stops drawing is reloaded.
+   */
+  alive: (s) => ipcRenderer.invoke('widget:alive', { hidden: s?.hidden === true, frameAt: Number(s?.frameAt) || 0, waiting: s?.waiting === true }),
   /** The rectangle the mouse reaches: on Linux the window takes its shape, as it can't pass the rest through by itself. */
   setRegion: (r) => ipcRenderer.invoke('widget:region', r && { x: Number(r.x), y: Number(r.y), width: Number(r.width), height: Number(r.height) }),
   /** Slid along the edge: remember how far down (0..1). */

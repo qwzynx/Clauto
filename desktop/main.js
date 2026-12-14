@@ -90,7 +90,8 @@ if (windowMode) {
   });
   app.on('window-all-closed', () => app.quit());
 
-  // The server stops this app when it exits, but a crash on Windows leaves children running: go once it is gone.
+  // The server stops this app when it exits, but a crash on Windows leaves children running: go once it is gone,
+  // soon, as the next server's widget can't start while this one is still there.
   if (parent > 0) {
     setInterval(() => {
       try {
@@ -98,6 +99,6 @@ if (windowMode) {
       } catch (e) {
         if (e.code === 'ESRCH') app.quit();
       }
-    }, 10_000);
+    }, 2000);
   }
 }

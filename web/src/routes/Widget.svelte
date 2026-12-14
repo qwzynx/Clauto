@@ -12,8 +12,14 @@
     /** Newer windows return a function that stops listening; older ones return nothing. */
     onLayout(fn: (l: Layout) => void): void | (() => void);
     setInteractive(on: boolean): Promise<void>;
-    /** Missing in a widget window started before it was added. */
-    alive?(beat: { hidden: boolean; frameAt: number }): Promise<void>;
+    // The optional ones are missing in a widget window started before they were added.
+    /** Windows and macOS: where the cursor is over the widget while the mouse goes through, and null once it has left. */
+    onCursor?(fn: (at: { x: number; y: number } | null) => void): () => void;
+    /** Linux: false when the cursor, as X knows it, has not moved of late, so a mouse event is no sign that it came. */
+    came?(): Promise<boolean | null>;
+    /** A press on the widget keeps the mouse until it is let go. */
+    hold?(on: boolean): Promise<void>;
+    alive?(beat: { hidden: boolean; frameAt: number; waiting?: boolean }): Promise<void>;
     setRegion(r: { x: number; y: number; width: number; height: number }): Promise<void>;
     place(ratio: number): Promise<void>;
     moveTo(x: number, y: number): Promise<void>;
@@ -28,7 +34,7 @@
 </script>
 
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { app, pending, providers } from '../lib/store.svelte.ts';
   import { refreshAllUsage, setDesktopWidget } from '../lib/actions.ts';
   import { api } from '../lib/api.ts';
@@ -38,7 +44,8 @@
   import type { Provider } from '../../../shared/types.ts';
   import { dur } from '../lib/motion.svelte.ts';
   import { autopilotView } from '../shell/status.svelte.ts';
-  import { easeOut, easeOutBack } from '../components/widget/shape.ts';
+  import { Morph, around, type Rect } from '../components/widget/morph.ts';
+  import { Rest } from '../components/widget/rest.ts';
   import { PACE, paceOf, verdict, type PaceView } from '../components/widget/pace.ts';
   import StatusDot from '../ui/StatusDot.svelte';
   import Icon from '../components/Icon.svelte';
@@ -49,8 +56,8 @@
   // account's own colour tinted yellow (plan going unused), green (used well) or red (running out before the reset),
   // and a lamp in the worst of those colours.
   //
-  // It is one layout at every step, growing rather than changing pages: the same bars get bigger and words unroll
-  // around them.
+  // It is one widget at every step, growing rather than changing pages: the same bars get bigger and words appear
+  // around them (components/widget/morph.ts).
   //   pointed at   each account's 5-hour bar joins its week bar, with the numbers, the verdict and the countdowns;
   //   clicked      the two bars grow, with the words for each under it; a strip down the outer side folds it;
   //   details      under them, the week day by day, where it is heading and what autopilot does about it.
@@ -68,7 +75,8 @@
     minimal: { week: 16, win: 12, h: 124, gap: 10 },
     detailed: { week: 16, win: 12, h: 124, gap: 10 },
   };
-  /** The opened widths, by how many accounts there are (the strip is 340px wide). */
+  /** How wide each step is, by how many accounts there are (the strip is 340px wide); pointed at, the numbers just fit. */
+  const HOVER_W = [176, 224, 310];
   const MINIMAL_W = [308, 308, 336];
   const DETAILED_W = [308, 336, 336];
   /** The folded box's height, give or take: where it sits is worked out from it. */
@@ -79,19 +87,26 @@
   const LOOSEN = 60;
   /** How far from the edge it floats while loose. */
   const LOOSE_GAP = 14;
-  /** Gone from under the pointer this long, the opened widget folds. */
-  const LINGER_MS = 1400;
+  /** Gone from under the pointer this long, the opened widget folds; it stays a moment, so a slip off it loses nothing. */
+  const LINGER_MS = 600;
+  /** The same when it was the widget that moved away: it got smaller under a pointer that stayed. */
+  const LINGER_SHRUNK_MS = 1500;
+  /** And only pointed at, so it doesn't flicker at its border. */
+  const HOVER_OUT_MS = 120;
   /**
-   * The folded widget answers the mouse only once it rests on it this long, within REST_PX. A pointer passing
-   * over it, such as the cursor flashing at the screen's edge while turning fast in a full-screen game, never
-   * opens the hover step or takes a click from the game.
+   * On Linux a sign that the pointer left can go missing: for certain under Wayland when it came in one leap and never
+   * moved over the widget. So only pointed at, it folds when the pointer has not stirred for long, and soon when it
+   * has not stirred at all since it came. The next move brings it back.
    */
-  const REST_MS = 350;
-  const REST_PX = 6;
+  const STILL_MS = 30_000;
+  const LEAP_MS = 2500;
   /** How close its middle may come to the screen's top or bottom. */
   const HALF = 80;
-  /** How long a step takes to grow (the --dur-4 token). */
-  const GROW_MS = 320;
+  /** How long a step takes to grow, and to fold back. */
+  const GROW_MS = 240;
+  const FOLD_MS = 200;
+  /** A step asked for with the pointer that has not been drawn by then: the window is told (desktop/widget.js). */
+  const DRAWN_MS = 1500;
 
   const live = $derived(app.connected && !!app.state);
   // The pace (with its date arithmetic) moves by the minute; only the countdown text below ticks every second.
@@ -110,6 +125,7 @@
   let H = $state(typeof window !== 'undefined' ? window.innerHeight : 800);
   let edge = $state<Edge>('right');
   let placed = $state(false);
+  let linux = false;
   /** The folded widget's middle, px from the strip's top. */
   let cy = $state(0);
   /** Where that is as a share of the strip's height: it is what is kept, so a new height can work cy out again. */
@@ -122,7 +138,9 @@
   let dragging = $state(false);
   /** For the frame the window jumps to the other side, so nothing flashes in between. */
   let hidden = $state(false);
-  let boxH = $state(FOLD_H);
+  /** The pointer is over it, whether or not it has rested there yet. */
+  let near = $state(false);
+  let box = $state<HTMLElement>();
 
   const mode = $derived<Mode>(open ?? (hovering && !dragging && !loose ? 'hover' : 'folded'));
   const opened = $derived(mode === 'minimal' || mode === 'detailed');
@@ -132,7 +150,7 @@
     mode === 'folded'
       ? Math.max(50, n * BARS.folded.week + (n - 1) * 8 + 24)
       : mode === 'hover'
-        ? Math.max(176, n * 62 + 20)
+        ? HOVER_W[n - 1]
         : mode === 'minimal'
           ? MINIMAL_W[n - 1]
           : DETAILED_W[n - 1],
@@ -145,7 +163,6 @@
   const dir = $derived<'down' | 'up'>(below >= ROOM_DOWN || below >= above ? 'down' : 'up');
   const room = $derived(Math.max(FOLD_H, dir === 'down' ? below : above));
   const anchor = $derived(dir === 'down' ? `top: ${foldTop}px` : `bottom: ${H - foldTop - FOLD_H}px`);
-  const top = $derived(dir === 'down' ? foldTop : foldTop + FOLD_H - boxH);
   const clampCy = (y: number) => Math.min(Math.max(y, Math.min(HALF, H / 2)), Math.max(Math.min(HALF, H / 2), H - HALF));
 
   onMount(() => {
@@ -156,24 +173,32 @@
       if (!l || (l.edge !== 'left' && l.edge !== 'right') || !Number.isFinite(l.ratio)) return;
       edge = l.edge;
       ratio = l.ratio;
+      linux = l.platform === 'linux';
       cy = clampCy(l.ratio * H);
       placed = true;
     };
     let off: void | (() => void);
+    let offCursor: (() => void) | undefined;
     if (bridge) {
       bridge.layout().then(place, () => {});
       off = bridge.onLayout((l) => {
-        collapse();
+        fold();
         place(l);
+        // The window may have lost its shape to the new screen.
+        sentRegion = null;
+        settle();
       });
+      offCursor = bridge.onCursor?.((at) => point(at, true));
     } else {
       place({ edge: 'right', ratio: 0.3, platform: '' });
     }
     return () => {
       document.documentElement.classList.remove('widget-mode');
       if (typeof off === 'function') off();
-      clearTimeout(regionTimer);
-      cancelAnimationFrame(regionFrame);
+      offCursor?.();
+      rest.cancel();
+      clearTimeout(leaving);
+      morph?.stop();
     };
   });
   // A new resolution or monitor changes the window's height after the layout message may have arrived: the place
@@ -199,39 +224,56 @@
   let newBuild = $state(false);
   onMount(() => watchBuild(() => (newBuild = true)));
   $effect(() => {
-    if (newBuild && idle && !dragging && !loose) reloadFresh();
+    if (newBuild && idle) reloadFresh();
   });
 
-  // ---- motion: the steps grow with CSS transitions; coming loose and flowing back are tweened here ----
-  let snapId = 0;
-  function snapTo(ms: number, ease: (x: number) => number, step: (k: number) => void) {
-    return new Promise<void>((done) => {
-      const me = ++snapId;
-      const d = dur(ms);
-      if (!d) {
-        step(1);
-        return done();
-      }
-      const t0 = performance.now();
-      const tick = (now: number) => {
-        if (me !== snapId) return done();
-        const x = Math.min(1, (now - t0) / d);
-        step(ease(x));
-        if (x < 1) requestAnimationFrame(tick);
-        else done();
-      };
-      requestAnimationFrame(tick);
+  // ---- motion: each step is laid out at once, and what is seen moves there (components/widget/morph.ts) ----
+  let morph: Morph | null = null;
+  /** The steps it grows or folds between: another one, or another number of accounts. */
+  const step = $derived(`${mode} ${n} ${live}`);
+  $effect.pre(() => {
+    void step;
+    untrack(() => morph?.before());
+  });
+  $effect(() => {
+    void step;
+    untrack(() => {
+      if (!box) return;
+      morph ??= new Morph(box);
+      morph.play(dur(shown ? GROW_MS : FOLD_MS), cover, settle);
+      if (shown) awaitFrame();
     });
+  });
+  /** A frame, or a moment when none is drawn: what waits for it must go on either way. */
+  const frame = () =>
+    new Promise<void>((r) => {
+      requestAnimationFrame(() => r());
+      setTimeout(r, 100);
+    });
+  /** Glide sideways to where it is from `px` further away from the edge. */
+  async function slideFrom(px: number, ms: number) {
+    if (!box || !dur(ms) || Math.abs(px) < 1) return;
+    const a = box.animate([{ transform: `translateX(${edge === 'right' ? -px : px}px)` }, { transform: 'none' }], { duration: ms, easing: 'cubic-bezier(0.2, 0.9, 0.3, 1)' });
+    await new Promise((r) => setTimeout(r, ms));
+    a.cancel();
   }
-  const frame = () => new Promise((r) => requestAnimationFrame(() => r(undefined)));
 
+  /** When it last got smaller by a click, maybe from under the pointer. */
+  let shrunkAt = 0;
   function expand(to: 'minimal' | 'detailed') {
-    clearTimeout(linger);
+    stay();
+    if (open === 'detailed' && to === 'minimal') shrunkAt = Date.now();
     open = to;
   }
-  function collapse() {
-    clearTimeout(linger);
+  /** Back to the edge at once, past the step for pointing at it. */
+  function fold() {
+    stay();
+    rest.cancel();
     open = null;
+    hovering = false;
+    near = false;
+    stirred = 0;
+    setInteractive(false);
   }
 
   // ---- the mouse: through the strip, except over the widget ----
@@ -241,97 +283,132 @@
     interactive = on;
     void bridge?.setInteractive(on);
   }
-  let linger: ReturnType<typeof setTimeout> | undefined;
-  let resting: ReturnType<typeof setTimeout> | undefined;
-  let restAt: { x: number; y: number } | null = null;
-  function unrest() {
-    clearTimeout(resting);
-    resting = undefined;
-    restAt = null;
+  let leaving: ReturnType<typeof setTimeout> | undefined;
+  function stay() {
+    clearTimeout(leaving);
+    leaving = undefined;
   }
-  function track(e: MouseEvent) {
+  interface Spot {
+    x: number;
+    y: number;
+  }
+  /** Where on the screen the pointer was last seen while the widget was on its way back to the edge. */
+  let landing: (Spot & { lookedUp: boolean }) | null = null;
+  // The folded widget answers the mouse only once it has come to rest on it, never to one passing over it.
+  const rest = new Rest(() => {
+    hovering = true;
+    setInteractive(true);
+  });
+  /**
+   * Where the pointer is in the window, or null once it has left: from the page's own mouse events, and on Windows
+   * and macOS also from the window, which looks up the cursor while the mouse goes through. `on`: on the screen.
+   */
+  function point(at: Spot | null, lookedUp = false, on = at && { x: window.screenX + at.x, y: window.screenY + at.y }) {
+    // The window lets go of the mouse by itself as it leaves.
+    if (!at) interactive = false;
     if (press) return;
-    const over = !!(document.elementFromPoint(e.clientX, e.clientY) as Element | null)?.closest('.wg-hit');
-    if (!over) {
-      unrest();
+    if (loose) {
+      // On its way back to the edge it answers nothing. A pointer waiting for it there is looked at as it lands,
+      // since one that lies still says nothing more.
+      landing = on && { ...on, lookedUp };
+      rest.cancel();
+      near = false;
       hovering = false;
-      setInteractive(false);
-    } else if (open || hovering) {
-      setInteractive(true);
-    } else if (!restAt || Math.hypot(e.screenX - restAt.x, e.screenY - restAt.y) > REST_PX) {
-      // Still moving: the wait starts again from here.
-      restAt = { x: e.screenX, y: e.screenY };
-      clearTimeout(resting);
-      resting = setTimeout(() => {
-        resting = undefined;
-        restAt = null;
-        hovering = true;
-        setInteractive(true);
-      }, REST_MS);
-    }
-    if (!open) return;
-    clearTimeout(linger);
-    if (!over) linger = setTimeout(collapse, LINGER_MS);
-  }
-  function left() {
-    if (press) return;
-    unrest();
-    hovering = false;
-    setInteractive(false);
-    if (open) {
-      clearTimeout(linger);
-      linger = setTimeout(collapse, LINGER_MS);
-    }
-  }
-
-  // Where the widget is in the window. Linux can't pass the mouse through a window by itself: the window takes
-  // its shape instead. Elsewhere the window watches for the mouse coming over it (desktop/main.js). While the box
-  // grows or shrinks the shape covers both sizes, so neither is cut off halfway.
-  type Rect = { x: number; y: number; width: number; height: number };
-  let lastRegion: Rect | null = null;
-  let sentRegion: Rect | null = null;
-  /** Everything the box covered since it last rested: sent while it moves, so neither size is cut off. */
-  let cover: Rect | null = null;
-  let regionTimer: ReturnType<typeof setTimeout> | undefined;
-  let regionFrame = 0;
-  const same = (a: Rect | null, b: Rect) => !!a && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
-  function sendRegion(r: Rect) {
-    if (!bridge || same(sentRegion, r)) return;
-    sentRegion = r;
-    void bridge.setRegion(r).catch(() => {});
-  }
-  $effect(() => {
-    if (!placed || !bridge) return;
-    const x = edge === 'right' ? W - inset - boxW : inset;
-    const r: Rect = { x: x - 8, y: top - 8, width: boxW + 16, height: boxH + 16 };
-    const prev = lastRegion;
-    lastRegion = r;
-    if (!prev) {
-      sendRegion(r);
       return;
     }
-    const c0 = cover ?? prev;
-    const x0 = Math.min(c0.x, r.x);
-    const y0 = Math.min(c0.y, r.y);
-    cover = { x: x0, y: y0, width: Math.max(c0.x + c0.width, r.x + r.width) - x0, height: Math.max(c0.y + c0.height, r.y + r.height) - y0 };
-    // Every frame of the growth lands here: send the covering shape at most once a frame, and the final one when it stops.
-    if (!regionFrame)
-      regionFrame = requestAnimationFrame(() => {
-        regionFrame = 0;
-        if (cover) sendRegion(cover);
-      });
-    clearTimeout(regionTimer);
-    regionTimer = setTimeout(() => {
-      cancelAnimationFrame(regionFrame);
-      regionFrame = 0;
-      cover = null;
-      sendRegion(r);
-    }, dur(GROW_MS) + 60);
+    const over = !!at && !!document.elementFromPoint(at.x, at.y)?.closest('.wg-hit');
+    near = over;
+    if (over) {
+      stay();
+      if (open || hovering) setInteractive(true);
+      else if (on && rest.over(on.x, on.y)) {
+        // Looked up, it is here. Told by an event, it is too once a first one has been seen to leave; until then
+        // the window knows whether the cursor really moved here (rest.ts).
+        if (lookedUp || seenLeaving || !bridge?.came) rest.sure();
+        else void bridge.came().then((yes) => yes !== false && rest.sure(), () => rest.sure());
+      }
+      return;
+    }
+    rest.cancel();
+    setInteractive(false);
+    // Counted from when it left, however much it moves around outside.
+    if (leaving !== undefined || (!open && !hovering)) return;
+    const slipped = Date.now() - shrunkAt < FOLD_MS + 200;
+    leaving = setTimeout(fold, !open ? HOVER_OUT_MS : slipped ? LINGER_SHRUNK_MS : LINGER_MS);
+  }
+  let still: ReturnType<typeof setTimeout> | undefined;
+  /** How many times the pointer was seen to move since it came over the window. */
+  let stirred = 0;
+  function watchStill() {
+    clearTimeout(still);
+    if (linux && mode === 'hover') still = setTimeout(fold, stirred > 1 ? STILL_MS : LEAP_MS);
+  }
+  $effect(() => {
+    void mode;
+    untrack(watchStill);
+    return () => clearTimeout(still);
+  });
+  function track(e: MouseEvent) {
+    stirred++;
+    watchStill();
+    // Its release never came (the screen was locked, another window took the mouse): it is over all the same.
+    if (press && !(e.buttons & 1)) void release(press);
+    point({ x: e.clientX, y: e.clientY }, false, { x: e.screenX, y: e.screenY });
+  }
+  /** It was told that the pointer left, so X has it right: only a page that just started is told of one that isn't there. */
+  let seenLeaving = false;
+  function left() {
+    stirred = 0;
+    seenLeaving = true;
+    if (!press) point(null);
+  }
+
+  // Where the widget is in the window. Linux can't pass the mouse through a window by itself: the window takes its
+  // shape instead, and draws nothing outside it. Elsewhere the window looks for the cursor there (desktop/widget.js).
+  // Sent once as a step starts, for all it covers on the way, and once as it ends: not for every frame between.
+  let sentRegion: Rect | null = null;
+  function sendRegion(r: Rect) {
+    if (!bridge || !placed) return;
+    const m = { x: Math.floor(r.x) - 8, y: Math.floor(r.y) - 8, width: Math.ceil(r.width) + 17, height: Math.ceil(r.height) + 17 };
+    const s = sentRegion;
+    if (s && s.x === m.x && s.y === m.y && s.width === m.width && s.height === m.height) return;
+    sentRegion = m;
+    void bridge.setRegion(m).catch(() => (sentRegion = null));
+  }
+  /** Where it rests, whatever is still moving on the screen. */
+  const resting = (b: HTMLElement): Rect => ({ x: b.offsetLeft, y: b.offsetTop, width: b.offsetWidth, height: b.offsetHeight });
+  function cover(r: Rect) {
+    // Carried loose, it has the whole strip. Slid along the edge, it can be anywhere down the side.
+    if (!loose) sendRegion(dragging ? { ...r, y: 0, height: H } : r);
+  }
+  function settle() {
+    if (box && (dragging || !morph?.moving)) cover(resting(box));
+  }
+  // Moved, or its words changed its size.
+  $effect(() => {
+    void [placed, anchor, edge, inset, dragging, loose, W, H];
+    untrack(settle);
+  });
+  $effect(() => {
+    if (!box) return;
+    const ro = new ResizeObserver(() => settle());
+    ro.observe(box);
+    return () => ro.disconnect();
   });
 
   // Every second while the page runs: a window whose page has stopped (hung, broken by an error, or drawing no
   // frames) reloads it. A frame asked for each second says when the last one was drawn.
   let frameAt = 0;
+  let awaited: ReturnType<typeof setTimeout> | undefined;
+  /** Someone is pointing at it: a step that isn't drawn soon is a picture that froze. */
+  function awaitFrame() {
+    clearTimeout(awaited);
+    awaited = setTimeout(() => void bridge?.alive?.({ hidden: document.hidden, frameAt, waiting: true }), DRAWN_MS);
+    requestAnimationFrame(() => {
+      frameAt = Date.now();
+      clearTimeout(awaited);
+    });
+  }
   $effect(() => {
     void app.now;
     requestAnimationFrame(() => (frameAt = Date.now()));
@@ -339,7 +416,19 @@
   });
 
   // ---- dragging: along the edge it slides; away from it, it comes loose and joins the side it is let go nearer ----
-  let press: { id: number; sx: number; sy: number; gx: number; gy: number; moved: boolean; loose: boolean } | null = null;
+  interface Press {
+    id: number;
+    /** Where it went down, and where it was last, on the screen. */
+    sx: number;
+    sy: number;
+    x: number;
+    y: number;
+    gx: number;
+    gy: number;
+    moved: boolean;
+    loose: boolean;
+  }
+  let press: Press | null = null;
   let dragged = false;
   let raf = 0;
   /** The box's middle across, where the pointer holds it while it is loose. */
@@ -350,12 +439,16 @@
     if (open || e.button !== 0) return;
     // A drag with no click after it must not swallow this press's click.
     dragged = false;
-    press = { id: e.pointerId, sx: e.screenX, sy: e.screenY, gx: e.clientX - middleX(), gy: e.clientY - cy, moved: false, loose: false };
+    rest.cancel();
+    void bridge?.hold?.(true);
+    press = { id: e.pointerId, sx: e.screenX, sy: e.screenY, x: e.screenX, y: e.screenY, gx: e.clientX - middleX(), gy: e.clientY - cy, moved: false, loose: false };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
   function move(e: PointerEvent) {
     const p = press;
     if (!p || e.pointerId !== p.id) return;
+    p.x = e.screenX;
+    p.y = e.screenY;
     if (!p.moved && Math.hypot(e.screenX - p.sx, e.screenY - p.sy) < 4) return;
     p.moved = true;
     dragging = true;
@@ -363,10 +456,13 @@
     if (!p.loose && bridge && fromEdge > boxW + LOOSEN) {
       p.loose = true;
       loose = true;
+      hovering = false;
       // Loose, it hangs from the pointer by its middle.
       p.gx = 0;
-      const i0 = inset;
-      void snapTo(180, easeOut, (k) => (inset = i0 + (LOOSE_GAP - i0) * k));
+      // The whole strip moves from here on, and nothing outside it has to be reached.
+      sendRegion({ x: 0, y: 0, width: W, height: H });
+      inset = LOOSE_GAP;
+      void slideFrom(-LOOSE_GAP, 160);
     }
     if (p.loose && bridge) {
       // The box keeps its place in the window, and the window follows the pointer.
@@ -378,11 +474,20 @@
       cy = clampCy(e.clientY - p.gy);
     }
   }
-  async function up(e: PointerEvent) {
+  function up(e: PointerEvent) {
     const p = press;
     if (!p || e.pointerId !== p.id) return;
+    // One that was cut short says nothing of where: it is let go where it was last.
+    if (e.type === 'pointerup') {
+      p.x = e.screenX;
+      p.y = e.screenY;
+    }
+    void release(p);
+  }
+  async function release(p: Press) {
     press = null;
     dragging = false;
+    void bridge?.hold?.(false);
     if (!p.moved) return;
     // The click that ends a drag comes right after the release; if none does, forget the drag.
     dragged = true;
@@ -395,8 +500,9 @@
       return;
     }
     // Where its middle was let go, on the screen; the window then jumps to that side's edge.
-    const sx = e.screenX - p.gx;
-    const sy = e.screenY - p.gy;
+    const sx = p.x - p.gx;
+    const sy = p.y - p.gy;
+    landing = null;
     hidden = true;
     try {
       await frame();
@@ -409,17 +515,28 @@
         const half = boxW / 2;
         from = Math.min(Math.max(res.edge === 'right' ? res.x + W - sx - half : sx - half - res.x, 0), W - boxW);
       }
-      inset = from;
+      inset = 0;
+      await tick();
       await frame();
+      if (box) sendRegion(around(resting(box), { ...resting(box), x: edge === 'right' ? W - boxW - from : from }));
       hidden = false;
       // It flows back into the edge from where it was let go.
-      await snapTo(520, (x) => easeOutBack(x, 1.2), (k) => (inset = Math.max(0, from * (1 - k))));
+      await slideFrom(from, 300);
     } finally {
       // Whatever went wrong, the widget must not stay invisible or loose.
       hidden = false;
-      inset = 0;
-      loose = false;
+      await land();
     }
+  }
+  async function land() {
+    // Caught on its way, it is carried again.
+    if (press?.loose) return;
+    inset = 0;
+    loose = false;
+    await tick();
+    const l = landing;
+    landing = null;
+    if (l) point({ x: l.x - window.screenX, y: l.y - window.screenY }, l.lookedUp, l);
   }
   function click() {
     if (dragged) {
@@ -431,7 +548,7 @@
   function key(e: KeyboardEvent) {
     if (e.key === 'Escape' && open) {
       e.preventDefault();
-      collapse();
+      fold();
     }
   }
 
@@ -476,7 +593,7 @@
   );
   /** Opened, each column says its own state, so beside Open Clauto the verdict only needs a few words. */
   const headText = $derived(n === 1 || v.state === 'unknown' ? PACE[v.state].label : v.state === 'good' ? 'All used well' : v.short);
-  const idle = $derived(mode === 'folded' && !hovering && !press);
+  const idle = $derived(mode === 'folded' && !near && !dragging && !loose);
   /** The details arrow points out of the widget, away from the edge and the way it opens; back in, it points home. */
   const arrowFlip = $derived(`scale(${edge === 'right' ? -1 : 1}, ${dir === 'down' ? -1 : 1})`);
   const arrowBack = $derived(mode === 'detailed');
@@ -512,193 +629,191 @@
 <svelte:window onkeydown={key} onmousemove={track} onmouseout={(e) => !e.relatedTarget && left()} />
 
 <!-- Opened by pointing at it or more: a button the width of the widget, out to the details and back. -->
+<!-- data-k names what a step shares with the next, so it moves there; data-shape is stretched on the way (morph.ts). -->
 {#snippet detailsBar()}
-  <div class="wg-rv" class:wg-on={shown}>
-    <div>
-      <button
-        type="button"
-        class="wg-details"
-        tabindex={shown ? 0 : -1}
-        aria-hidden={!shown}
-        aria-label={arrowBack ? 'Fewer details' : 'Show the details'}
-        onclick={() => expand(mode === 'detailed' ? 'minimal' : 'detailed')}
-      >
+  {#if shown}
+    <button type="button" class="wg-details" aria-label={arrowBack ? 'Fewer details' : 'Show the details'} onclick={() => expand(mode === 'detailed' ? 'minimal' : 'detailed')}>
+      <span class="wg-details-back" data-k="details-back" data-shape></span>
+      <span class="wg-details-text" data-k="details-{arrowBack}">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="transform: {arrowFlip}" aria-hidden="true">
           <path d="M18.5 13A7.5 7.5 0 1 1 11 5.5" />
           {#if arrowBack}<path d="M20 4l-8 8" /><path d="M12 6.5V12h5.5" />{:else}<path d="M11 13l9-9" /><path d="M14.5 4H20v5.5" />{/if}
         </svg>
         <span>{arrowBack ? 'Fewer details' : 'Details'}</span>
-      </button>
-    </div>
-  </div>
+      </span>
+    </button>
+  {/if}
 {/snippet}
 
 <div class="wg-strip wg-{edge}" class:wg-browser={!bridge} class:wg-idle={idle} class:wg-hidden={hidden || !placed} bind:clientWidth={W} bind:clientHeight={H}>
-  <div
-    class="wg-box wg-hit wg-{dir} wg-m-{mode}"
-    class:wg-loose={loose}
-    style="{edge}: {inset}px; {anchor}; width: {boxW}px"
-    bind:offsetHeight={boxH}
-  >
-    {#if pip}<span class="wg-pip wg-pip-{pip}" aria-hidden="true"></span>{/if}
+  <div class="wg-box wg-hit wg-{dir}" class:wg-loose={loose} bind:this={box} style="{edge}: {inset}px; {anchor}; width: {boxW}px">
+    <div class="wg-in wg-m-{mode}" class:wg-tight={opened && n >= 3} style="width: {boxW - (loose ? 2 : 1)}px">
+      <!-- Opened: a strip down the outer side, the widget's whole height, folds it back. -->
+      {#if opened}
+        <button type="button" class="wg-rail" data-k="rail" aria-label="Fold the widget" title="Fold" onclick={fold}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d={edge === 'right' ? 'M9 6l6 6-6 6' : 'M15 6l-6 6 6 6'} />
+          </svg>
+        </button>
+      {/if}
 
-    <!-- Opened: a strip down the outer side, the widget's whole height, folds it back. -->
-    <button type="button" class="wg-rail" class:wg-on={opened} tabindex={opened ? 0 : -1} aria-hidden={!opened} aria-label="Fold the widget" title="Fold" onclick={collapse}>
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d={edge === 'right' ? 'M9 6l6 6-6 6' : 'M15 6l-6 6 6 6'} />
-      </svg>
-    </button>
+      <div class="wg-body" style="max-height: {room}px">
+        {#if dir === 'up'}{@render detailsBar()}{/if}
 
-    <div class="wg-body" style="max-height: {room}px">
-      {#if dir === 'up'}{@render detailsBar()}{/if}
-
-      <div class="wg-core">
-        <!-- The verdict: folded a lamp, then the lamp with its words, and opened Open Clauto beside it. -->
-        <div class="wg-head">
-          <span class="wg-verdict wg-s-{live ? v.state : 'unknown'}">
-            <span class="wg-lamp" aria-hidden="true">{live ? PACE[v.state].glyph : '·'}</span>
-            <span class="wg-rh" class:wg-on={shown}><span class="wg-verdict-text">{live ? (opened ? headText : v.text) : status}</span></span>
-          </span>
-          <span class="wg-rh wg-open-wrap" class:wg-on={opened}>
-            <span class="wg-actions">
-              <button
-                type="button"
-                class="wg-refresh"
-                class:wg-failed={refreshFailed}
-                tabindex={opened ? 0 : -1}
-                aria-hidden={!opened}
-                aria-label={refreshLabel}
-                title={refreshLabel}
-                aria-busy={pending.usage || undefined}
-                disabled={pending.usage || !live}
-                onclick={refreshAll}
-              >
-                <span class:wg-spin={pending.usage}><Icon name="refresh" size={14} /></span>
-              </button>
-              <button type="button" class="wg-open" tabindex={opened ? 0 : -1} aria-hidden={!opened} onclick={openApp}>Open Clauto<Icon name="external" size={11} /></button>
+        <div class="wg-core">
+          <!-- The verdict: folded a lamp, then the lamp with its words, and opened Open Clauto beside it. -->
+          <div class="wg-head">
+            <span class="wg-verdict wg-s-{live ? v.state : 'unknown'}">
+              {#if shown}<span class="wg-pill" data-k="pill" data-shape></span>{/if}
+              <span class="wg-lamp" data-k="lamp" data-shape aria-hidden="true">{live ? PACE[v.state].glyph : '·'}</span>
+              {#if shown}
+                {@const words = live ? (opened ? headText : v.text) : status}
+                <span class="wg-verdict-text" data-k="verdict-{words}">{words}</span>
+              {/if}
             </span>
-          </span>
-        </div>
+            {#if opened}
+              <span class="wg-actions">
+                <button
+                  type="button"
+                  class="wg-refresh"
+                  class:wg-failed={refreshFailed}
+                  data-k="refresh"
+                  aria-label={refreshLabel}
+                  title={refreshLabel}
+                  aria-busy={pending.usage || undefined}
+                  disabled={pending.usage || !live}
+                  onclick={refreshAll}
+                >
+                  <span class:wg-spin={pending.usage}><Icon name="refresh" size={14} /></span>
+                </button>
+                <button type="button" class="wg-open" data-k="open" onclick={openApp}>Open Clauto<Icon name="external" size={11} /></button>
+              </span>
+            {/if}
+          </div>
 
-        <div class="wg-cols" style="gap: {mode === 'folded' ? 8 : 4}px">
-          {#each views as x (x.p)}
-            <div class="wg-pc wg-tint wg-p-{x.p} wg-s-{x.state}">
-              <div class="wg-rv" class:wg-on={shown}>
-                <div><span class="wg-pname"><span class="wg-sq" aria-hidden="true"></span>{x.name}</span></div>
-              </div>
-              <div class="wg-rv" class:wg-on={opened}>
-                <div><span class="wg-state">{PACE[x.state].glyph} {PACE[x.state].label}</span></div>
-              </div>
+          <div class="wg-cols" style="gap: {mode === 'folded' ? 8 : n >= 3 ? 0 : 4}px">
+            {#each views as x (x.p)}
+              <div class="wg-pc wg-tint wg-p-{x.p} wg-s-{x.state}">
+                {#if shown}<span class="wg-pname" data-k="{x.p}-name"><span class="wg-sq" aria-hidden="true"></span>{x.name}</span>{/if}
+                {#if opened}<span class="wg-state" data-k="{x.p}-state">{PACE[x.state].glyph} {PACE[x.state].label}</span>{/if}
 
-              <div class="wg-pair">
-                <!-- The week: how well it is being used. -->
-                <div class="wg-stack">
-                  <div class="wg-rv" class:wg-on={shown}><div><span class="wg-val tabular">{whole(x.used)}</span></div></div>
-                  <span class="wg-bar" style="width: {bars.week}px; height: {bars.h}px" aria-hidden="true">
-                    {#if x.state !== 'unknown'}
-                      <span class="wg-pre" class:wg-whole={x.post === 0 && x.gap === 0} style="height: {x.pre}%"></span>
-                      {#if x.post > 0}<span class="wg-post" style="bottom: {x.tick}%; height: {x.post}%"></span>{/if}
-                      {#if x.gap > 0}<span class="wg-gap" style="bottom: {x.fill}%; height: {x.gap}%"></span>{/if}
-                      {#if x.expected !== null}<span class="wg-tick" style="bottom: {x.tick}%"></span>{/if}
+                <div class="wg-pair">
+                  <!-- The week: how well it is being used. -->
+                  <div class="wg-stack">
+                    {#if shown}<span class="wg-val tabular" data-k="{x.p}-val">{whole(x.used)}</span>{/if}
+                    <span class="wg-bar" data-k="{x.p}-bar" data-shape style="width: {bars.week}px; height: {bars.h}px" aria-hidden="true">
+                      {#if x.state !== 'unknown'}
+                        <span class="wg-pre" class:wg-whole={x.post === 0 && x.gap === 0} style="height: {x.pre}%"></span>
+                        {#if x.post > 0}<span class="wg-post" style="bottom: {x.tick}%; height: {x.post}%"></span>{/if}
+                        {#if x.gap > 0}<span class="wg-gap" style="bottom: {x.fill}%; height: {x.gap}%"></span>{/if}
+                        {#if x.expected !== null}<span class="wg-tick" style="bottom: {x.tick}%"></span>{/if}
+                      {/if}
+                    </span>
+                    {#if opened}
+                      <div class="wg-cap" data-k="{x.p}-cap">
+                        <span class="wg-cap-name">Week</span>
+                        <span class="tabular">exp. {whole(x.expected)}</span>
+                        <span class="tabular">↻ {cd(x.resetsAt)}</span>
+                      </div>
                     {/if}
-                  </span>
-                  <div class="wg-rv" class:wg-on={opened}>
-                    <div class="wg-cap">
-                      <span class="wg-cap-name">Week</span>
-                      <span class="tabular">exp. {whole(x.expected)}</span>
-                      <span class="tabular">↻ {cd(x.resetsAt)}</span>
-                    </div>
                   </div>
-                </div>
-                <!-- Beside it, the 5-hour window, in the usage blue, with autopilot's budget marked. -->
-                <div class="wg-stack" style="margin-inline-start: {bars.gap}px">
-                  <div class="wg-rv" class:wg-on={shown}><div><span class="wg-val wg-val-win tabular">{whole(x.window.used)}</span></div></div>
-                  <span class="wg-bar wg-win" class:wg-win-over={x.window.used !== null && x.window.used >= x.window.budget} style="width: {bars.win}px; height: {bars.h}px" aria-hidden="true">
-                    <span class="wg-win-fill" style="height: {windowFill(x)}%"></span>
-                    {#if x.window.budget < 100}<span class="wg-win-budget" style="bottom: {x.window.budget}%"></span>{/if}
-                  </span>
-                  <div class="wg-rv" class:wg-on={shown}>
-                    <div class="wg-cap">
-                      <span class="wg-rv" class:wg-on={opened}><span><span class="wg-cap-name">{windowName(x)}</span></span></span>
-                      <strong class="tabular">{windowLeft(x)}</strong>
+                  <!-- Beside it, the 5-hour window, in the usage blue, with autopilot's budget marked. -->
+                  {#if shown}
+                    <div class="wg-stack" style="margin-inline-start: {opened && n >= 3 ? 4 : bars.gap}px">
+                      <span class="wg-val wg-val-win tabular" data-k="{x.p}-win-val">{whole(x.window.used)}</span>
+                      <span
+                        class="wg-bar wg-win"
+                        class:wg-win-over={x.window.used !== null && x.window.used >= x.window.budget}
+                        data-k="{x.p}-win"
+                        data-shape
+                        style="width: {bars.win}px; height: {bars.h}px"
+                        aria-hidden="true"
+                      >
+                        <span class="wg-win-fill" style="height: {windowFill(x)}%"></span>
+                        {#if x.window.budget < 100}<span class="wg-win-budget" style="bottom: {x.window.budget}%"></span>{/if}
+                      </span>
+                      <div class="wg-cap">
+                        {#if opened}<span class="wg-cap-name" data-k="{x.p}-win-name">{windowName(x)}</span>{/if}
+                        <strong class="tabular" data-k="{x.p}-win-left">{windowLeft(x)}</strong>
+                      </div>
                     </div>
-                  </div>
-                </div>
-              </div>
-              <span class="wg-stripe" aria-hidden="true"></span>
-
-              <!-- The details: the week day by day, where it is heading, and what autopilot does about it. -->
-              <div class="wg-rv" class:wg-on={mode === 'detailed'}>
-                <div class="wg-more">
-                  {#if x.state === 'unknown'}
-                    <p class="wg-note">{x.note}</p>
-                  {:else}
-                    {#if x.days.length}
-                      <span class="wg-eyebrow">Day by day</span>
-                      <span class="wg-days" role="img" aria-label="{x.name}'s use each day this week, against an even share of the cap">
-                        <span class="wg-share" style="bottom: {x.dayShare}%"></span>
-                        {#each x.days as d, i (i)}
-                          <span class="wg-day">
-                            {#if d.aheadH > 0}<span class="wg-day-ahead" style="height: {d.aheadH}%"></span>{/if}
-                            <span class="wg-day-used" class:wg-past={d.past} style="height: {d.usedH}%"></span>
-                          </span>
-                        {/each}
-                      </span>
-                      <span class="wg-day-labels" aria-hidden="true">
-                        {#each x.days as d, i (i)}<span class:wg-today={d.today}>{d.label}</span>{/each}
-                      </span>
-                    {/if}
-                    {#if x.projected !== null}<span class="wg-at-reset tabular">→ <b>{whole(x.projected)}</b> at the reset</span>{/if}
-                    <p class="wg-note">{x.note}</p>
-                    {#if x.pacing}<p class="wg-pacing">{x.pacing}</p>{/if}
                   {/if}
                 </div>
+                {#if !shown}<span class="wg-stripe" data-k="{x.p}-stripe" aria-hidden="true"></span>{/if}
+
+                <!-- The details: the week day by day, where it is heading, and what autopilot does about it. -->
+                {#if mode === 'detailed'}
+                  <div class="wg-more" data-k="{x.p}-more">
+                    {#if x.state === 'unknown'}
+                      <p class="wg-note">{x.note}</p>
+                    {:else}
+                      {#if x.days.length}
+                        <span class="wg-eyebrow">Day by day</span>
+                        <span class="wg-days" role="img" aria-label="{x.name}'s use each day this week, against an even share of the cap">
+                          <span class="wg-share" style="bottom: {x.dayShare}%"></span>
+                          {#each x.days as d, i (i)}
+                            <span class="wg-day">
+                              {#if d.aheadH > 0}<span class="wg-day-ahead" style="height: {d.aheadH}%"></span>{/if}
+                              <span class="wg-day-used" class:wg-past={d.past} style="height: {d.usedH}%"></span>
+                            </span>
+                          {/each}
+                        </span>
+                        <span class="wg-day-labels" aria-hidden="true">
+                          {#each x.days as d, i (i)}<span class:wg-today={d.today}>{d.label}</span>{/each}
+                        </span>
+                      {/if}
+                      {#if x.projected !== null}<span class="wg-at-reset tabular">→ <b>{whole(x.projected)}</b> at the reset</span>{/if}
+                      <p class="wg-note">{x.note}</p>
+                      {#if x.pacing}<p class="wg-pacing">{x.pacing}</p>{/if}
+                    {/if}
+                  </div>
+                {/if}
               </div>
-            </div>
-          {:else}
-            <div class="wg-pc"><span class="wg-bar wg-unknown" style="width: {bars.week}px; height: {bars.h}px"></span></div>
-          {/each}
-        </div>
+            {:else}
+              <div class="wg-pc"><span class="wg-bar wg-unknown" data-k="none-bar" data-shape style="width: {bars.week}px; height: {bars.h}px"></span></div>
+            {/each}
+          </div>
 
-        <!-- The next weekly reset: tight folded, in words when pointed at; opened, each account has its own. -->
-        <div class="wg-rv" class:wg-on={!opened}>
-          <div class="wg-week tabular">{#if shown}week ↻ {until(nearest)}{:else}{live ? tight(nearest) : '…'}{/if}</div>
-        </div>
+          <!-- The next weekly reset: tight folded, in words when pointed at; opened, each account has its own. -->
+          {#if !opened}
+            <div class="wg-week tabular" data-k="week-{shown}">{#if shown}week ↻ {until(nearest)}{:else}{live ? tight(nearest) : '…'}{/if}</div>
+          {/if}
 
-        <!-- Folded or pointed at, the whole of it is one button: click to open, drag to move. -->
-        {#if !opened}
-          <button
-            type="button"
-            class="wg-cover"
-            aria-label="{summary}. Show details"
-            onpointerdown={down}
-            onpointermove={move}
-            onpointerup={up}
-            onpointercancel={up}
-            onlostpointercapture={up}
-            onclick={click}
-          ></button>
-        {/if}
-      </div>
-
-      {#if dir === 'down'}{@render detailsBar()}{/if}
-
-      <div class="wg-rv" class:wg-on={mode === 'detailed'}>
-        <div class="wg-meta">
-          <StatusDot tone={app.connected ? 'good' : 'warning'} size="sm" />{app.connected ? 'Live' : 'Reconnecting'}
-          {#if bridge}
-            <span aria-hidden="true">·</span>
-            <button type="button" class="wg-quiet" tabindex={mode === 'detailed' ? 0 : -1} onclick={() => void setDesktopWidget(false)} title="Turn the desktop widget off (turn it back on from Clauto's sidebar)">Turn off</button>
+          <!-- Folded or pointed at, the whole of it is one button: click to open, drag to move. -->
+          {#if !opened}
+            <button
+              type="button"
+              class="wg-cover"
+              aria-label="{summary}. Show details"
+              onpointerdown={down}
+              onpointermove={move}
+              onpointerup={up}
+              onpointercancel={up}
+              onlostpointercapture={up}
+              onclick={click}
+            ></button>
           {/if}
         </div>
+
+        {#if dir === 'down'}{@render detailsBar()}{/if}
+
+        {#if mode === 'detailed'}
+          <div class="wg-meta" data-k="meta">
+            <StatusDot tone={app.connected ? 'good' : 'warning'} size="sm" />{app.connected ? 'Live' : 'Reconnecting'}
+            {#if bridge}
+              <span aria-hidden="true">·</span>
+              <button type="button" class="wg-quiet" onclick={() => void setDesktopWidget(false)} title="Turn the desktop widget off (turn it back on from Clauto's sidebar)">Turn off</button>
+            {/if}
+          </div>
+        {/if}
       </div>
     </div>
+    {#if pip}<span class="wg-pip wg-pip-{pip}" aria-hidden="true"></span>{/if}
   </div>
 </div>
 
 <style>
   .wg-strip {
-    --grow: var(--dur-4, 320ms);
     --ease: cubic-bezier(0.22, 0.9, 0.24, 1);
     position: fixed;
     inset: 0;
@@ -721,8 +836,9 @@
     pointer-events: auto;
   }
 
-  /* The widget: a flat box against the edge, like the app's panels, rounded only on the side away from it.
-     Its height follows what it shows, which grows and shrinks in step with its width. */
+  /* The widget: a flat box against the edge, like the app's panels, rounded only on the side away from it. Its size
+     is what it holds; from one step to the next its outline moves there (components/widget/morph.ts), uncovering
+     what is already laid out inside it, held at the corner the widget grows from. */
   .wg-box {
     position: absolute;
     display: flex;
@@ -734,17 +850,22 @@
       0 8px 18px rgb(0 0 0 / 0.22),
       0 1px 2px rgb(0 0 0 / 0.14);
     transition:
-      width var(--grow) var(--ease),
       border-radius var(--dur-2, 160ms),
-      opacity var(--dur-3, 220ms) var(--ease);
+      opacity var(--dur-2, 160ms) var(--ease);
+  }
+  .wg-up {
+    align-items: flex-end;
+  }
+  .wg-down {
+    align-items: flex-start;
   }
   .wg-right .wg-box {
-    flex-direction: row;
+    justify-content: flex-end;
     border-right-width: 0;
     border-radius: 10px 0 0 10px;
   }
   .wg-left .wg-box {
-    flex-direction: row-reverse;
+    justify-content: flex-start;
     border-left-width: 0;
     border-radius: 0 10px 10px 0;
   }
@@ -756,6 +877,38 @@
   .wg-idle .wg-box {
     opacity: 0.85;
   }
+  .wg-in {
+    display: flex;
+    flex: none;
+  }
+  .wg-left .wg-in {
+    flex-direction: row-reverse;
+  }
+  /* While it moves, parts come from outside where they will be; the outline alone cuts them off. */
+  .wg-box:global(.wg-moving) .wg-body {
+    overflow: visible;
+  }
+  .wg-box:global(.wg-moving) [data-k] {
+    transform-origin: center;
+    will-change: transform, opacity;
+  }
+  /* What the step before had and this one doesn't, fading out where it was. */
+  .wg-in:global(.wg-ghost) {
+    position: absolute;
+    pointer-events: none;
+  }
+  .wg-up .wg-in:global(.wg-ghost) {
+    bottom: 0;
+  }
+  .wg-down .wg-in:global(.wg-ghost) {
+    top: 0;
+  }
+  .wg-right .wg-in:global(.wg-ghost) {
+    right: 0;
+  }
+  .wg-left .wg-in:global(.wg-ghost) {
+    left: 0;
+  }
   .wg-body {
     display: flex;
     flex-direction: column;
@@ -765,67 +918,6 @@
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
-  }
-
-  /* Unrolling: what a step adds opens to its own height (or width) and fades in; leaving, it fades as it closes. */
-  .wg-rv {
-    display: grid;
-    grid-template-rows: 0fr;
-    min-width: 0;
-    opacity: 0;
-    transition:
-      grid-template-rows var(--grow) var(--ease),
-      opacity var(--dur-2, 160ms) var(--ease);
-  }
-  .wg-rv.wg-on {
-    grid-template-rows: 1fr;
-    opacity: 1;
-    transition:
-      grid-template-rows var(--grow) var(--ease),
-      opacity var(--dur-3, 220ms) var(--ease) calc(var(--grow) * 0.3);
-  }
-  .wg-rv > * {
-    min-height: 0;
-    overflow: hidden;
-    transition:
-      padding var(--grow) var(--ease),
-      margin var(--grow) var(--ease);
-  }
-  /* Its spacing closes with it, or the folded widget would keep the room it takes when open. */
-  .wg-rv:not(.wg-on) > * {
-    margin-top: 0;
-    margin-bottom: 0;
-    padding-top: 0;
-    padding-bottom: 0;
-    border-top-width: 0;
-  }
-  /* Closed, it takes no width either, so the folded widget is only as wide as its bars. */
-  .wg-rv:not(.wg-on) {
-    width: 0;
-  }
-  .wg-rh {
-    display: inline-grid;
-    grid-template-columns: 0fr;
-    opacity: 0;
-    transition:
-      grid-template-columns var(--grow) var(--ease),
-      opacity var(--dur-2, 160ms) var(--ease);
-  }
-  .wg-rh.wg-on {
-    grid-template-columns: 1fr;
-    opacity: 1;
-    transition:
-      grid-template-columns var(--grow) var(--ease),
-      opacity var(--dur-3, 220ms) var(--ease) calc(var(--grow) * 0.3);
-  }
-  .wg-rh > * {
-    min-width: 0;
-    overflow: hidden;
-    transition: padding var(--grow) var(--ease);
-  }
-  .wg-rh:not(.wg-on) > * {
-    padding-left: 0;
-    padding-right: 0;
   }
 
   /* Each account's colour, and each state's. The bar is the account's colour, a third of the way to the state's. */
@@ -861,17 +953,13 @@
     place-items: center;
     flex: none;
     align-self: stretch;
-    width: 0;
+    width: 24px;
     padding: 0;
     border: 0;
     background: var(--surface-2);
     color: var(--ink-3);
-    opacity: 0;
     cursor: pointer;
-    pointer-events: none;
     transition:
-      width var(--grow) var(--ease),
-      opacity var(--dur-2, 160ms),
       background-color var(--dur-2, 160ms),
       color var(--dur-2, 160ms);
   }
@@ -880,11 +968,6 @@
   }
   .wg-left .wg-rail {
     border-left: 1px solid var(--line-subtle);
-  }
-  .wg-rail.wg-on {
-    width: 24px;
-    opacity: 1;
-    pointer-events: auto;
   }
   .wg-rail:hover {
     background: var(--hover);
@@ -897,7 +980,6 @@
     flex-direction: column;
     align-items: center;
     padding: 10px 6px 9px;
-    transition: padding var(--grow) var(--ease);
   }
   .wg-m-hover .wg-core {
     padding: 11px 10px 9px;
@@ -935,28 +1017,27 @@
     margin-bottom: 4px;
   }
   .wg-verdict {
+    position: relative;
     display: inline-flex;
     align-items: center;
     min-width: 0;
-    padding: 0;
-    border-radius: var(--r-full, 999px);
-    background: transparent;
-    box-shadow: inset 0 0 0 1px transparent;
     color: var(--s);
     font-size: calc(12px * var(--fs, 1));
     font-weight: 700;
     white-space: nowrap;
-    transition:
-      padding var(--grow) var(--ease),
-      background-color var(--grow),
-      box-shadow var(--grow);
   }
-  .wg-box:not(.wg-m-folded) .wg-verdict {
+  .wg-in:not(.wg-m-folded) .wg-verdict {
     padding: 3px 4px 3px 3px;
+  }
+  .wg-pill {
+    position: absolute;
+    inset: 0;
+    border-radius: var(--r-full, 999px);
     background: color-mix(in oklab, var(--s) 14%, transparent);
     box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--s) 45%, transparent);
   }
   .wg-lamp {
+    position: relative;
     display: grid;
     place-items: center;
     flex: none;
@@ -971,29 +1052,19 @@
     font-weight: 800;
   }
   .wg-verdict-text {
+    position: relative;
     display: block;
+    min-width: 0;
     padding: 0 6px 0 6px;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  /* Closed, Open Clauto takes neither width nor its height from the head. */
-  .wg-open-wrap {
-    flex: none;
-    max-height: 16px;
-    transition:
-      grid-template-columns var(--grow) var(--ease),
-      opacity var(--dur-2, 160ms) var(--ease),
-      max-height var(--grow) var(--ease),
-      margin var(--grow) var(--ease);
-  }
-  .wg-open-wrap.wg-on {
-    max-height: 28px;
-    margin-left: 8px;
-  }
   .wg-actions {
     display: inline-flex;
+    flex: none;
     align-items: center;
     gap: 6px;
+    margin-left: 8px;
   }
   .wg-refresh {
     display: grid;
@@ -1059,7 +1130,6 @@
     display: flex;
     justify-content: center;
     align-items: flex-start;
-    transition: gap var(--grow) var(--ease);
   }
   .wg-pc {
     display: flex;
@@ -1112,7 +1182,6 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    transition: margin var(--grow) var(--ease);
   }
   .wg-val {
     display: block;
@@ -1148,6 +1217,16 @@
     color: var(--ink-2);
     font-weight: 600;
   }
+  /* Three accounts side by side only just fit: closer together, with smaller words under the bars. */
+  .wg-tight .wg-cols {
+    margin-inline: -6px;
+  }
+  .wg-tight .wg-cap {
+    font-size: calc(9.5px * var(--fs, 1));
+  }
+  .wg-tight .wg-cap strong {
+    font-size: calc(10.5px * var(--fs, 1));
+  }
   .wg-stripe {
     display: block;
     align-self: center;
@@ -1156,9 +1235,6 @@
     margin-top: 4px;
     border-radius: 1px;
     background: var(--c);
-  }
-  .wg-box:not(.wg-m-folded) .wg-stripe {
-    display: none;
   }
 
   /* The week's bar. */
@@ -1169,10 +1245,6 @@
     border-radius: 3px;
     background: color-mix(in oklab, var(--s) 13%, transparent);
     box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--s) 45%, transparent);
-    transition:
-      width var(--grow) var(--ease),
-      height var(--grow) var(--ease),
-      opacity var(--dur-2, 160ms);
   }
   .wg-s-unknown .wg-bar:not(.wg-win),
   .wg-bar.wg-unknown {
@@ -1224,9 +1296,6 @@
   .wg-bar.wg-win {
     background: var(--usage-track);
     box-shadow: none;
-  }
-  .wg-m-folded .wg-win {
-    opacity: 0;
   }
   .wg-win-fill {
     bottom: 0;
@@ -1354,33 +1423,43 @@
 
   /* The details button: the widget's whole width, at the end it opens towards. */
   .wg-details {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex: none;
     width: 100%;
     height: 42px;
     padding: 0 12px;
     border: 0;
-    border-top: 1px solid var(--line);
-    background: var(--surface-2);
+    background: none;
     color: var(--ink-1);
     font: inherit;
     font-size: calc(12px * var(--fs, 1));
     font-weight: 650;
     cursor: pointer;
+  }
+  .wg-details-back {
+    position: absolute;
+    inset: 0;
+    border-top: 1px solid var(--line);
+    background: var(--surface-2);
     transition: background-color var(--dur-2, 160ms);
   }
-  .wg-up .wg-details {
+  .wg-up .wg-details-back {
     border-top: 0;
     border-bottom: 1px solid var(--line);
   }
-  .wg-details:hover {
+  .wg-details:hover .wg-details-back {
     background: var(--hover);
+  }
+  .wg-details-text {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
   }
   .wg-details svg {
     flex: none;
-    transition: transform var(--dur-2, 160ms);
   }
 
   .wg-meta {
@@ -1424,6 +1503,15 @@
   }
   .wg-pip-work {
     background: var(--usage);
+  }
+  /* A ring that fades in and out around it: opacity alone, which costs nothing to keep going all day. */
+  .wg-pip-work::after {
+    content: '';
+    position: absolute;
+    inset: -5px;
+    border-radius: 50%;
+    background: color-mix(in oklab, var(--usage) 28%, transparent);
+    opacity: 0;
     animation: wg-breathe 2.4s var(--ease-in-out, ease-in-out) infinite;
   }
   .wg-pip-paused {
@@ -1431,13 +1519,11 @@
   }
   @keyframes wg-breathe {
     50% {
-      box-shadow:
-        0 0 0 2px var(--surface-1),
-        0 0 0 5px color-mix(in oklab, var(--usage) 28%, transparent);
+      opacity: 1;
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    .wg-pip-work {
+    .wg-pip-work::after {
       animation: none;
     }
   }

@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { WidgetStatus } from '../../shared/types.ts';
 import type { Hub } from './hub.ts';
-import { isMac, isWin, killPid, killTree, npmEnv, trackChild } from './platform.ts';
+import { desktopSession, isWin, killPid, killTree, npmEnv, trackChild } from './platform.ts';
 import { repoRoot } from './service.ts';
 
 const TAIL = 2000;
@@ -23,8 +23,8 @@ export interface WidgetHandlers {
 
 /** Installs and starts the widget's window; the tests stand in a fake for it. */
 export interface WidgetLauncher {
-  /** Why it can't be shown on this computer at all, or null. */
-  problem(): string | null;
+  /** Why it can't be shown on this computer right now, or null. It is asked again until it can. */
+  problem(): string | null | Promise<string | null>;
   installed(): boolean;
   install(): Promise<void>;
   start(url: string, on: WidgetHandlers): { stop(): void };
@@ -36,8 +36,16 @@ export interface RestartPolicy {
   /** Given up after this many exits within `windowMs`. */
   maxExits: number;
   windowMs: number;
+  /** How often a widget that can't be shown yet (no one has signed in to the desktop) is tried again. */
+  problemMs?: number;
+  /** When another widget was already there: tried again after this long, a few times (see HELD_TRIES). */
+  heldMs?: number;
 }
 const DEFAULT_RESTARTS: RestartPolicy = { backoffMs: [2000, 10_000, 30_000], maxExits: 3, windowMs: 10 * 60_000 };
+const PROBLEM_MS = 10_000;
+/** One left behind by a server that was killed goes within a few seconds (desktop/main.js). */
+const HELD_MS = 5000;
+const HELD_TRIES = 4;
 /** An install that has not finished by then is stuck (a download that hangs), and is ended. */
 const INSTALL_TIMEOUT_MS = 10 * 60_000;
 
@@ -57,6 +65,8 @@ export class DesktopWidget {
   /** When it stopped by itself lately, and the restart that is waiting for its turn. */
   private exits: number[] = [];
   private restartTimer: NodeJS.Timeout | null = null;
+  /** Starts in a row that found another widget already there. */
+  private held = 0;
 
   constructor(hub: Hub, url: () => string, changed: () => void, launcher: WidgetLauncher = electronLauncher(), restarts: RestartPolicy = DEFAULT_RESTARTS) {
     this.hub = hub;
@@ -77,8 +87,29 @@ export class DesktopWidget {
       this.stop();
       return this.status;
     }
-    const problem = this.launcher.problem();
-    if (problem) return this.fail(problem);
+    return this.begin(gen);
+  }
+
+  /** Try it again after `ms`, unless it was turned off or on meanwhile. */
+  private again(gen: number, ms: number) {
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null;
+      if (gen === this.gen && !this.proc) void this.begin(gen);
+    }, ms);
+  }
+
+  /** Install it if it isn't, and start it; while there is nowhere to show it, keep trying. */
+  private async begin(gen: number): Promise<WidgetStatus> {
+    let problem = this.launcher.problem();
+    if (problem instanceof Promise) {
+      if (this.status.state === 'off') this.set('starting');
+      problem = await problem;
+      if (gen !== this.gen) return this.status;
+    }
+    if (problem) {
+      this.again(gen, this.restarts.problemMs ?? PROBLEM_MS);
+      return this.fail(problem);
+    }
     if (!this.launcher.installed()) {
       this.set('installing');
       try {
@@ -100,22 +131,24 @@ export class DesktopWidget {
       proc = this.launcher.start(this.url(), {
         ready: () => {
           shown = true;
+          this.held = 0;
           if (proc && this.proc === proc) this.set('running');
         },
         exit: (code, output) => {
           if (!proc || this.proc !== proc) return; // stopped on purpose
           this.proc = null;
           // Another widget already holds the single-instance lock: it shows the widget, there is nothing to start.
-          if (code === 0 && !shown) return void this.set('running');
+          // Unless it was left behind by a server that was killed: then it goes in a moment, and this one is needed.
+          if (code === 0 && !shown) {
+            if (this.held++ < HELD_TRIES) this.again(gen, this.restarts.heldMs ?? HELD_MS);
+            return void this.set('running');
+          }
           const now = Date.now();
           this.exits = [...this.exits.filter((t) => now - t < this.restarts.windowMs), now];
           if (this.exits.length < this.restarts.maxExits) {
             const wait = this.restarts.backoffMs[Math.min(this.exits.length - 1, this.restarts.backoffMs.length - 1)] ?? 0;
             this.set('starting');
-            this.restartTimer = setTimeout(() => {
-              this.restartTimer = null;
-              if (gen === this.gen && !this.proc) this.launch(gen);
-            }, wait);
+            this.again(gen, wait);
             return;
           }
           const why = `The desktop widget stopped${code === null ? '' : ` (exit code ${code})`}.${output ? `\n\n${tail(output)}` : ''}`;
@@ -135,6 +168,7 @@ export class DesktopWidget {
     this.proc = null;
     this.gen++;
     this.exits = [];
+    this.held = 0;
     if (this.restartTimer) clearTimeout(this.restartTimer);
     this.restartTimer = null;
     proc?.stop();
@@ -142,6 +176,7 @@ export class DesktopWidget {
   }
 
   private set(state: WidgetStatus['state'], error: string | null = null) {
+    if (this.status.state === state && this.status.error === error) return;
     this.status = { state, error };
     this.changed();
   }
@@ -266,12 +301,16 @@ export function installRuntime(dir: string, o: InstallOptions = {}): Promise<voi
 /** Whether the desktop runtime is being installed right now (by the widget or for Clauto's window). */
 export const installingRuntime = (dir = desktopDir()) => installs.has(dir);
 
+const NO_DESKTOP =
+  'There is no desktop session on this computer yet, so there is nowhere to show the widget. It appears by itself once you sign in. If you are signed in, your desktop has not told systemd its display: run systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY in a terminal there.';
+
 /** The real thing: Electron from desktop/node_modules, installed with npm on first use. */
 export function electronLauncher(dir = desktopDir(), dataDir?: string): WidgetLauncher {
   return {
     problem() {
-      if (isWin || isMac || process.env.DISPLAY || process.env.WAYLAND_DISPLAY) return null;
-      return 'Clauto is running without a desktop session (no DISPLAY or WAYLAND_DISPLAY), so there is nowhere to show the widget. Start Clauto from your desktop, or pass the display to its service: systemctl --user import-environment DISPLAY WAYLAND_DISPLAY, then restart Clauto.';
+      const why = (there: boolean) => (there ? null : NO_DESKTOP);
+      const there = desktopSession();
+      return there instanceof Promise ? there.then(why) : why(there);
     },
     installed: () => electronPath(dir) !== null,
     install: () => installRuntime(dir),

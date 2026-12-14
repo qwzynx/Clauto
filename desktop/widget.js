@@ -18,15 +18,21 @@ const STRIP = 340;
 const LEVEL = 'screen-saver';
 const KEEP_ON_TOP_MS = 2000;
 const linux = process.platform === 'linux';
-/** How often the mouse's place is checked against the widget, to bring the mouse back to a widget that lost it (see rearm). */
-const CURSOR_MS = 250;
-const REARM_GAP_MS = 2000;
-/** The page says it is alive every second; checked every WATCH_MS, a page quiet for STUCK_MS is reloaded if stuck. */
-const WATCH_MS = 10_000;
-const STUCK_MS = 30_000;
+/** How often the cursor is looked up (see follow): often while it moves or is within NEAR_PX of the widget, seldom otherwise. */
+const NEAR_MS = 30;
+const FAR_MS = 120;
+const NEAR_PX = 240;
+/** Linux: moved within this long, the cursor did come to the widget (see noteCursor). */
+const CAME_MS = 3 * FAR_MS;
+/** The page says it is alive every second; checked every WATCH_MS, a page quiet for STUCK_MS is asked, and given HUNG_MS to answer. */
+const WATCH_MS = 2000;
+const STUCK_MS = 8000;
+const HUNG_MS = 4000;
 /** Drawing no frame this long while it says it is alive, the page is reloaded; not more often than REDRAW_GAP_MS. */
-const FRAMES_MS = 20_000;
-const REDRAW_GAP_MS = 2 * 60_000;
+const FRAMES_MS = 12_000;
+const REDRAW_GAP_MS = 60_000;
+/** The same for a page that draws nothing while someone points at it, which is worth a reload sooner. */
+const WAITING_GAP_MS = 10_000;
 /** What the page reported going wrong, kept next to its saved place to find out later why it stopped. */
 const LOG_MAX = 256 * 1024;
 
@@ -111,39 +117,71 @@ const sameOrigin = (to) => {
 let ignoring = true;
 /** Whether the mouse reaches the page here or goes through to what is under it. */
 function interactive(on) {
-  if (!win) return;
+  if (!win || win.isDestroyed()) return;
   ignoring = !on;
-  // Linux can't forward the mouse while ignoring it; there the page sets the window's shape instead.
-  if (!linux) win.setIgnoreMouseEvents(!on, { forward: true });
+  // On Linux the window has the widget's shape instead, and the mouse goes through everywhere else by itself.
+  if (!linux) win.setIgnoreMouseEvents(!on);
 }
 
 /**
- * While the mouse goes through, the page still sees it move only because Electron watches the mouse with a
- * system hook (on Windows), and Windows drops such a hook without a word when this app is slow to answer it
- * once (a busy moment, the computer waking up). The page would never see the mouse again: no hover, no click,
- * no drag, stuck showing whatever it showed. So when the mouse comes over the widget while it still goes
- * through, the hook is set again: turning the passing-through off and on puts in a new one.
+ * Windows and macOS: where the cursor is, looked up here and told to the page while it is over the widget
+ * (widget:cursor), and once more, as null, when it has left. The page then asks for the mouse (widget:interactive);
+ * it is let go of here, so a busy or stuck page never keeps the mouse from what is under the strip.
+ *
+ * Electron can forward the mouse to a window that lets it through, but on Windows it does so with a system-wide
+ * hook, which Windows drops without a word when this app is slow to answer it, and which a reloaded page can lose:
+ * the widget then never saw the mouse again, and stood there frozen. Asking where the cursor is can't be lost.
  */
 let region = null;
-let over = false;
-let rearmedAt = 0;
-function rearm() {
-  if (!win || win.isDestroyed() || linux || loose) return;
-  const b = win.getBounds();
+let inside = null;
+/** A button is down on the widget: it keeps the mouse wherever the drag goes. */
+let held = false;
+let cursorTimer = null;
+function follow() {
+  clearTimeout(cursorTimer);
+  const moved = noteCursor();
+  cursorTimer = setTimeout(follow, !linux && (lookForCursor() || moved) ? NEAR_MS : FAR_MS);
+}
+/**
+ * Where the cursor is, and since when. On Linux that is only where this window's own mouse events last had it, which
+ * is enough for what it is needed for there: telling whether such an event is true. Under Wayland, X only knows the
+ * cursor while it is over an X11 window, and takes it to be where it left the last one. When the widget appears, or
+ * takes another shape, at that place, X says the cursor entered it, and never that it left. A cursor that did come
+ * has only just moved there (widget:came).
+ */
+let cursor = { x: NaN, y: NaN, since: 0 };
+/** Look it up; whether it moved since the last time. */
+function noteCursor() {
   const p = screen.getCursorScreenPoint();
-  const x = p.x - b.x;
-  const y = p.y - b.y;
-  const now = region ? x >= region.x && y >= region.y && x < region.x + region.width && y < region.y + region.height : false;
-  const entered = now && !over;
-  over = now;
-  if (!now || !ignoring) return;
-  if (!entered && Date.now() - rearmedAt < REARM_GAP_MS) return;
-  rearmedAt = Date.now();
-  win.setIgnoreMouseEvents(false);
-  win.setIgnoreMouseEvents(true, { forward: true });
+  if (p.x === cursor.x && p.y === cursor.y) return false;
+  cursor = { x: p.x, y: p.y, since: Date.now() };
+  return true;
+}
+/** Whether the cursor is close enough to the widget to look again soon. */
+function lookForCursor() {
+  if (!win || win.isDestroyed() || !region) return false;
+  if (loose || held) return true;
+  const b = win.getBounds();
+  const x = cursor.x - b.x;
+  const y = cursor.y - b.y;
+  const off = Math.max(region.x - x, x - (region.x + region.width - 1), region.y - y, y - (region.y + region.height - 1));
+  if (off <= 0) {
+    // Once the page has the mouse, it sees it move by itself.
+    if (ignoring && !(inside && inside.x === x && inside.y === y)) win.webContents.send('widget:cursor', { x, y });
+    inside = { x, y };
+  } else if (inside || !ignoring) {
+    inside = null;
+    interactive(false);
+    win.webContents.send('widget:cursor', null);
+  }
+  return off < NEAR_PX;
 }
 
+let logged = { line: '', at: 0 };
 function log(line) {
+  // An error that comes back every second is worth one line a minute.
+  if (line === logged.line && Date.now() - logged.at < 60_000) return;
+  logged = { line, at: Date.now() };
   try {
     const file = join(app.getPath('userData'), 'widget.log');
     let size = 0;
@@ -168,6 +206,7 @@ let beat = { hidden: false, frameAt: 0 };
 let watching = false;
 let checking = false;
 let reloadedAt = 0;
+let watchedAt = 0;
 function reload(why) {
   if (!win || win.isDestroyed()) return;
   log(`reloading: ${why}`);
@@ -179,8 +218,16 @@ function reload(why) {
 async function watch() {
   if (!win || win.isDestroyed() || !watching || checking) return;
   const now = Date.now();
+  // This clock itself stood still (the computer was busy or asleep), and the page with it: give it time to say so again.
+  const late = now - watchedAt > 3 * WATCH_MS;
+  watchedAt = now;
+  if (late) {
+    aliveAt = now;
+    if (beat.frameAt) beat.frameAt = now;
+    return;
+  }
   const present = powerMonitor.getSystemIdleState(60) === 'active';
-  // Shown on the screen but drawing nothing (or taken for hidden): at most every couple of minutes, in case reloading doesn't help.
+  // Shown on the screen but drawing nothing (or taken for hidden): at most once a minute, in case reloading doesn't help.
   if (now - aliveAt < STUCK_MS) {
     if (present && now - reloadedAt > REDRAW_GAP_MS && (beat.hidden || (beat.frameAt && now - beat.frameAt > FRAMES_MS)))
       reload(beat.hidden ? 'the page took itself for hidden' : `no frame drawn for ${Math.round((now - beat.frameAt) / 1000)}s`);
@@ -189,9 +236,11 @@ async function watch() {
   checking = true;
   try {
     const wc = win.webContents;
-    const hidden = await Promise.race([wc.executeJavaScript('document.hidden', true), new Promise((r) => setTimeout(() => r('hung'), 5000))]);
+    const hidden = await Promise.race([wc.executeJavaScript('document.hidden', true), new Promise((r) => setTimeout(() => r('hung'), HUNG_MS))]);
     if (hidden === 'hung') {
       log('the page stopped answering');
+      // Before this clock's next turn, which would take the page that replaces it for the one that hung.
+      watching = false;
       // Gone, it is loaded again (render-process-gone).
       wc.forcefullyCrashRenderer();
     } else if (hidden !== true) reload('the page stopped drawing');
@@ -204,8 +253,13 @@ async function watch() {
   }
 }
 
-/** The window's three clocks (keep on top, watch the mouse, watch the page), running only while there is a window. */
+/** The window's clocks (keep on top, watch the page; follow has its own), running only while there is a window. */
 let timers = [];
+function stopClocks() {
+  for (const t of timers) clearInterval(t);
+  timers = [];
+  clearTimeout(cursorTimer);
+}
 function create() {
   win = new BrowserWindow({
     ...bounds(),
@@ -265,14 +319,21 @@ function create() {
   wc.on('render-process-gone', (_e, d) => {
     log(`the page's process ended: ${d?.reason ?? 'unknown'}`);
     watching = false;
+    // Until it is back there is no widget to point at, and nothing that would let go of the mouse.
+    region = null;
+    interactive(false);
     setTimeout(() => win?.loadURL(url), 1000);
   });
   wc.on('unresponsive', () => {
     log('the page is not responding');
+    watching = false;
     wc.forcefullyCrashRenderer();
   });
   wc.on('console-message', (e) => {
-    if (e.level === 'error') log(`page error: ${e.message}${e.sourceId ? ` (${e.sourceId}:${e.lineNumber})` : ''}`);
+    if (e.level !== 'error') return;
+    log(`page error: ${e.message}${e.sourceId ? ` (${e.sourceId}:${e.lineNumber})` : ''}`);
+    // An error nothing caught can leave part of the page standing still while the rest runs on: start it afresh.
+    if (/^Uncaught (?!\(in promise\))/.test(e.message) && Date.now() - reloadedAt > REDRAW_GAP_MS) reload('its script failed');
   });
   // A page that reloads starts with the mouse going through again, and is watched once it says it is alive.
   wc.on('did-start-loading', () => {
@@ -281,15 +342,24 @@ function create() {
     watching = false;
     beat = { hidden: false, frameAt: 0 };
     region = null;
+    inside = null;
+    held = false;
+    // Carried around loose as it reloads, nothing would bring it back to the edge.
+    if (loose) {
+      loose = false;
+      win?.setBounds(bounds());
+    }
   });
   const w = win;
   w.on('closed', () => {
     if (win !== w) return;
     win = null;
-    for (const t of timers) clearInterval(t);
+    stopClocks();
   });
-  for (const t of timers) clearInterval(t);
-  timers = [setInterval(onTop, KEEP_ON_TOP_MS), setInterval(rearm, CURSOR_MS), setInterval(() => void watch(), WATCH_MS)];
+  stopClocks();
+  watchedAt = Date.now();
+  timers = [setInterval(onTop, KEEP_ON_TOP_MS), setInterval(() => void watch(), WATCH_MS)];
+  follow();
   void win.loadURL(url);
 }
 
@@ -301,13 +371,26 @@ const handle = (channel, fn) =>
   });
 handle('widget:layout', layout);
 handle('widget:interactive', (on) => interactive(on === true));
+// Whether the cursor has only just come to where it is (noteCursor).
+handle('widget:came', () => {
+  if (!linux) return true;
+  noteCursor();
+  return Date.now() - cursor.since < CAME_MS;
+});
+// A press on the widget, until it is let go.
+handle('widget:hold', (on) => {
+  held = on === true;
+  if (held) interactive(true);
+});
 handle('widget:alive', (b) => {
   aliveAt = Date.now();
   watching = true;
   beat = { hidden: b?.hidden === true, frameAt: Number.isFinite(b?.frameAt) ? b.frameAt : 0 };
+  // Someone is pointing at it and nothing moves on the screen: no need to wait for the watch.
+  if (b?.waiting === true && Date.now() - reloadedAt > WAITING_GAP_MS) reload('nothing was drawn while it was pointed at');
 });
 // The part of the strip the mouse reaches, in window coordinates: on Linux the window's shape, elsewhere where
-// the mouse is watched for (rearm).
+// the cursor is looked for (follow).
 handle('widget:region', (r) => {
   if (!r || ![r.x, r.y, r.width, r.height].every(Number.isFinite)) return;
   if (!linux) {
@@ -360,6 +443,8 @@ function setup() {
     if (d.type === 'GPU') reload(`the graphics process ended: ${d.reason}`);
   });
   powerMonitor.on('resume', () => reload('the computer woke up'));
+  // Behind the lock screen nothing was drawn; what comes back may be an old picture.
+  powerMonitor.on('unlock-screen', () => win?.webContents.invalidate());
 }
 
 /**
@@ -377,8 +462,8 @@ export function showWidget(to, { ready = () => {}, open } = {}) {
 }
 
 export function hideWidget() {
-  for (const t of timers) clearInterval(t);
-  timers = [];
+  stopClocks();
+  loose = false;
   win?.destroy();
   win = null;
 }

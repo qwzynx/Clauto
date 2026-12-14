@@ -1,9 +1,11 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DesktopWidget, desktopStale, installRuntime, installingRuntime, type WidgetHandlers, type WidgetLauncher } from '../src/widget.ts';
+import { desktopSession } from '../src/platform.ts';
+import { REST_MS, Rest, SURE_MS } from '../../web/src/components/widget/rest.ts';
 import type { Hub } from '../src/hub.ts';
 
 const lock = (packages: Record<string, { version: string }>) => JSON.stringify({ lockfileVersion: 3, packages: { '': {}, ...packages } });
@@ -31,10 +33,10 @@ test("the widget's runtime is reinstalled by an update only when it changed or a
 });
 
 /** A launcher whose processes are driven by the test. */
-function fake(installed = true, install: () => Promise<void> = async () => {}) {
+function fake(installed = true, install: () => Promise<void> = async () => {}, problem: WidgetLauncher['problem'] = () => null) {
   const runs: WidgetHandlers[] = [];
   const launcher: WidgetLauncher = {
-    problem: () => null,
+    problem,
     installed: () => installed,
     install,
     start: (_url, on) => {
@@ -44,7 +46,7 @@ function fake(installed = true, install: () => Promise<void> = async () => {}) {
   };
   const sent: { level?: string; title?: string }[] = [];
   const hub = { send: (e: { level?: string; title?: string }) => sent.push(e) } as unknown as Hub;
-  const widget = new DesktopWidget(hub, () => 'http://localhost:4711/#/widget', () => {}, launcher, { backoffMs: [5, 10], maxExits: 3, windowMs: 60_000 });
+  const widget = new DesktopWidget(hub, () => 'http://localhost:4711/#/widget', () => {}, launcher, { backoffMs: [5, 10], maxExits: 3, windowMs: 60_000, problemMs: 10, heldMs: 60 });
   return { runs, widget, sent };
 }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -117,4 +119,141 @@ test('turning the widget on again while a restart waits starts it at once', asyn
   runs[0].exit(1, '');
   await widget.sync(true);
   assert.equal(runs.length, 2);
+});
+
+test('without a desktop session the widget waits for one instead of giving up', async () => {
+  // As at boot: the service is up before anyone has signed in.
+  let there = false;
+  const { runs, widget, sent } = fake(true, undefined, async () => (there ? null : 'no desktop yet'));
+  await widget.sync(true);
+  assert.equal(widget.status.state, 'error');
+  assert.equal(widget.status.error, 'no desktop yet');
+  await wait(40);
+  assert.equal(runs.length, 0);
+  there = true;
+  await wait(40);
+  assert.equal(runs.length, 1);
+  assert.equal(widget.status.state, 'starting');
+  assert.equal(sent.length, 0);
+});
+
+test('a widget waiting for the desktop session stops waiting once it is turned off', async () => {
+  let there = false;
+  const { runs, widget } = fake(true, undefined, async () => (there ? null : 'no desktop yet'));
+  await widget.sync(true);
+  await widget.sync(false);
+  there = true;
+  await wait(40);
+  assert.equal(runs.length, 0);
+  assert.equal(widget.status.state, 'off');
+});
+
+test('a widget that found another one there is started again, in case that one was left behind and has gone', async () => {
+  const { runs, widget, sent } = fake();
+  await widget.sync(true);
+  runs[0].exit(0, '');
+  await wait(90);
+  assert.equal(runs.length, 2);
+  runs[1].ready();
+  assert.equal(widget.status.state, 'running');
+  // One that really stays is left alone after a few tries.
+  const other = fake();
+  await other.widget.sync(true);
+  for (let i = 0; i < 5; i++) {
+    other.runs[i].exit(0, '');
+    await wait(80);
+  }
+  assert.equal(other.runs.length, 5);
+  assert.equal(other.widget.status.state, 'running');
+  assert.equal(sent.length + other.sent.length, 0);
+});
+
+const linuxOnly = { skip: process.platform !== 'linux' };
+test('the display comes from systemd for a service, and from its own environment otherwise', linuxOnly, async () => {
+  const up = () => true;
+  const told = 'PATH=/usr/bin\nDISPLAY=:1\nWAYLAND_DISPLAY=wayland-0\nXAUTHORITY=/run/user/1000/.auth.NEW\n';
+  // Started at boot, with no display.
+  const boot: NodeJS.ProcessEnv = { INVOCATION_ID: 'x' };
+  assert.equal(await desktopSession(boot, async () => 'PATH=/usr/bin\n', up), false);
+  assert.equal(await desktopSession(boot, async () => told, up), true);
+  assert.deepEqual([boot.DISPLAY, boot.WAYLAND_DISPLAY, boot.XAUTHORITY], [':1', 'wayland-0', '/run/user/1000/.auth.NEW']);
+  // Signed out and in again: what it was started with is out of date.
+  const again: NodeJS.ProcessEnv = { INVOCATION_ID: 'x', DISPLAY: ':0', XAUTHORITY: '/run/user/1000/.auth.OLD', PATH: '/bin' };
+  assert.equal(await desktopSession(again, async () => told, up), true);
+  assert.deepEqual([again.DISPLAY, again.XAUTHORITY, again.PATH], [':1', '/run/user/1000/.auth.NEW', '/bin']);
+  // Signed out, with the variables left behind.
+  assert.equal(await desktopSession(again, async () => told, () => false), false);
+  // Started from a terminal: its display stands, and no one is asked.
+  const own: NodeJS.ProcessEnv = { DISPLAY: ':7' };
+  assert.equal(await desktopSession(own, () => assert.fail('asked'), up), true);
+  assert.equal(own.DISPLAY, ':7');
+});
+
+// ---- when a pointer over the folded widget opens it (web/src/components/widget/rest.ts) ----
+
+/** A pointer whose moves and clock the test drives. */
+function pointer(t: TestContext) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 1000;
+  let opened = 0;
+  const rest = new Rest(() => opened++, () => now);
+  const pass = (ms: number) => {
+    for (let i = 0; i < ms; i++) {
+      now++;
+      t.mock.timers.tick(1);
+    }
+  };
+  return { rest, pass, opened: () => opened };
+}
+
+test('a pointer that comes to the widget opens it at once, still or still slowing down', (t) => {
+  const p = pointer(t);
+  assert.equal(p.rest.over(10, 10), true);
+  p.rest.sure();
+  p.pass(REST_MS - 1);
+  assert.equal(p.opened(), 0);
+  p.pass(1);
+  assert.equal(p.opened(), 1);
+  // Slowing down, never quite still: no need to wait for that.
+  for (const x of [10, 22, 31, 37, 41, 44, 46, 47]) {
+    p.rest.over(x, 10);
+    p.pass(12);
+  }
+  assert.equal(p.opened(), 2);
+});
+
+test('a pointer that passes over the widget does not open it', (t) => {
+  const p = pointer(t);
+  for (let y = 0; y < 150; y += 15) {
+    p.rest.over(10, y);
+    p.pass(10);
+  }
+  p.rest.cancel();
+  p.pass(500);
+  assert.equal(p.opened(), 0);
+  // Staying over it for long, it means it, however fast it moves.
+  for (let i = 0; i * 10 <= SURE_MS + 20; i++) {
+    p.rest.over(i % 2 ? 10 : 50, 10);
+    p.pass(10);
+  }
+  assert.equal(p.opened(), 1);
+});
+
+test('a first mouse event alone, which X can make up, does not open the widget', (t) => {
+  const p = pointer(t);
+  p.rest.over(10, 10);
+  p.pass(1000);
+  p.rest.over(10, 10);
+  p.pass(1000);
+  assert.equal(p.opened(), 0);
+  // It moves on: it is there.
+  p.rest.over(11, 10);
+  p.pass(1);
+  assert.equal(p.opened(), 1);
+  // Confirmed only after it has left: too late.
+  p.rest.over(10, 10);
+  p.rest.cancel();
+  p.rest.sure();
+  p.pass(1000);
+  assert.equal(p.opened(), 1);
 });
