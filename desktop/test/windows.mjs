@@ -40,6 +40,7 @@ const GetWindowLongW = user32.func('int32 __stdcall GetWindowLongW(intptr h, int
 const GetWindowRect = user32.func('int __stdcall GetWindowRect(intptr h, _Out_ RECT *r)');
 koffi.struct('CURSORINFO', { cbSize: 'uint32', flags: 'uint32', hCursor: 'intptr', x: 'int32', y: 'int32' });
 const GetCursorInfo = user32.func('int __stdcall GetCursorInfo(_Inout_ CURSORINFO *info)');
+const SystemParametersInfoW = user32.func('int __stdcall SystemParametersInfoW(uint32 action, uint32 param, _Inout_ uint8 *value, uint32 save)');
 const GetForegroundWindow = user32.func('intptr __stdcall GetForegroundWindow()');
 // Per monitor, as Electron is: its rectangles and the cursor's are then in the same pixels.
 SetProcessDpiAwarenessContext(-4);
@@ -90,11 +91,34 @@ function start(cmd, args, env = clean) {
   running.push(p);
   return p;
 }
-/** The cursor as Windows has it: 1 shown, 0 turned off, 2 suppressed (touch), and which picture. */
-function cursor() {
+/** The cursor as Windows has it: 1 shown, 0 turned off, 2 suppressed (touch, or no mouse), and which picture. */
+function cursorInfo() {
   const info = { cbSize: 24, flags: 0, hCursor: 0, x: 0, y: 0 };
   GetCursorInfo(info);
-  return `cursor ${info.flags}, picture ${info.hCursor}, at ${info.x},${info.y}`;
+  return info;
+}
+function cursor() {
+  const { flags, hCursor, x, y } = cursorInfo();
+  return `cursor ${flags}, picture ${hCursor}, at ${x},${y}`;
+}
+/**
+ * A computer without a mouse, such as the workflow's, has no cursor for a game to hide. With Mouse Keys on, Windows
+ * shows one. Until the test ends: nothing is written to the settings. Returns what puts it back.
+ */
+async function needCursor() {
+  if (!(cursorInfo().flags & 2)) return () => {};
+  const size = 28;
+  const before = Buffer.alloc(size);
+  before.writeUInt32LE(size, 0);
+  SystemParametersInfoW(0x0036, size, before, 0);
+  const on = Buffer.from(before);
+  on.writeUInt32LE(before.readUInt32LE(4) | 1 | 2, 4);
+  SystemParametersInfoW(0x0037, size, on, 0);
+  for (let i = 0; i < 20 && cursorInfo().flags & 2; i++) {
+    mouse_event(0x0001, i % 2 ? 3 : -3, 0, 0, 0);
+    await sleep(100);
+  }
+  return () => SystemParametersInfoW(0x0037, size, before, 0);
 }
 /** Another app's window (window.mjs), in front once this resolves. */
 let windows = 0;
@@ -154,7 +178,10 @@ async function check(name, fn) {
 }
 
 let failed = true;
+let putBack = () => {};
 try {
+  putBack = await needCursor();
+  console.log(cursor());
   // Someone else's always-on-top window that was there first.
   const first = start(electron, [join(here, 'window.mjs'), '--kind=top', '--title=first', `--data=${join(dir, 'first')}`, '--at=40,40,200,120']);
   await until('the first window shows', () => first.text.includes('shown'), 60_000);
@@ -264,6 +291,7 @@ try {
       await there();
       await sleep(1000);
       const now = cursor();
+      assert.ok(!(cursorInfo().flags & 2), `this computer shows no cursor to hide: ${now}`);
       assert.equal(await mode(), 'folded', now);
       await click();
       await until('the game gets the click', () => app.presses() === before + 1);
@@ -285,6 +313,7 @@ try {
   console.log(`FAIL  ${e.stack}`);
   shot('stopped');
 } finally {
+  putBack();
   for (const p of running) if (p.exitCode === null) spawn('taskkill', ['/pid', String(p.pid), '/T', '/F'], { stdio: 'ignore' });
   await sleep(1500);
 }

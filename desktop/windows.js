@@ -96,9 +96,10 @@ export async function windowsDesktop() {
     elsewhere(self) {
       const info = { cbSize: koffi.sizeof(CURSORINFO), flags: 0, hCursor: 0, x: 0, y: 0 };
       if (!GetCursorInfo(info)) return false;
-      // Games either leave it on as no cursor at all, or turn it off. With touch or a pen Windows "suppresses" it,
-      // which is neither: a tap on the widget is meant.
-      if (info.hCursor === 0 || !(info.flags & (CURSOR_SHOWING | CURSOR_SUPPRESSED))) return true;
+      // Games turn it off, or leave it on as no cursor at all. With touch or a pen, or no mouse, Windows "suppresses"
+      // it, whatever the app wants: that says nothing, and a tap on the widget is meant.
+      const hidden = !(info.flags & CURSOR_SHOWING) || info.hCursor === 0;
+      if (hidden && !(info.flags & CURSOR_SUPPRESSED)) return true;
       // The widget is under every other always-on-top window (sink), and over all the rest.
       const there = GetAncestor(WindowFromPoint({ x: info.x, y: info.y }), GA_ROOT);
       return there !== 0 && there !== self && isTopmost(there);
