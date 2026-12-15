@@ -21,6 +21,8 @@
     onAway?(fn: (away: boolean) => void): () => void;
     /** A press on the widget keeps the mouse until it is let go. */
     hold?(on: boolean): Promise<void>;
+    /** A click on the widget went missing (`lost`), or only its end did (components/widget/press.ts). */
+    missed?(why: string, lost: boolean): Promise<void>;
     alive?(beat: { hidden: boolean; frameAt: number; waiting?: boolean }): Promise<void>;
     setRegion(r: { x: number; y: number; width: number; height: number }): Promise<void>;
     place(ratio: number): Promise<void>;
@@ -50,6 +52,7 @@
   import { Morph, around, type Rect } from '../components/widget/morph.ts';
   import { ORBIT_MS, REACH, REACH_OLED, orbit } from '../components/widget/orbit.ts';
   import { Rest } from '../components/widget/rest.ts';
+  import { CLICK_DUE_MS, Presses } from '../components/widget/press.ts';
   import { PACE, paceOf, verdict, type PaceView } from '../components/widget/pace.ts';
   import StatusDot from '../ui/StatusDot.svelte';
   import Icon from '../components/Icon.svelte';
@@ -340,7 +343,10 @@
    */
   function point(at: Spot | null, lookedUp = false, on = at && { x: window.screenX + at.x, y: window.screenY + at.y }) {
     // The window lets go of the mouse by itself as it leaves.
-    if (!at) interactive = false;
+    if (!at) {
+      interactive = false;
+      presses.left();
+    }
     if (press) return;
     if (loose) {
       // On its way back to the edge it answers nothing. A pointer waiting for it there is looked at as it lands,
@@ -397,6 +403,7 @@
     watchStill();
     // Its release never came (the screen was locked, another window took the mouse): it is over all the same.
     if (press && !(e.buttons & 1)) void release(press);
+    if (presses.moved(e.buttons, onFace(e))) missedClick('the button was held down on it, and no press came');
     point({ x: e.clientX, y: e.clientY }, false, { x: e.screenX, y: e.screenY });
   }
   /** It was told that the pointer left, so X has it right: only a page that just started is told of one that isn't there. */
@@ -404,6 +411,7 @@
   function left() {
     stirred = 0;
     seenLeaving = true;
+    presses.left();
     if (!press) point(null);
   }
 
@@ -525,6 +533,11 @@
     if (e.type === 'pointerup') {
       p.x = e.screenX;
       p.y = e.screenY;
+      // It came up where it went down: a click, whether or not the browser says so (components/widget/press.ts).
+      if (!p.moved) {
+        clearTimeout(clickDue);
+        clickDue = setTimeout(() => missedClick('a press came up, and no click followed', false), CLICK_DUE_MS);
+      }
     }
     void release(p);
   }
@@ -583,11 +596,28 @@
     if (l) point({ x: l.x - window.screenX, y: l.y - window.screenY }, l.lookedUp, l);
   }
   function click() {
+    clearTimeout(clickDue);
+    clickDue = undefined;
     if (dragged) {
       dragged = false;
       return;
     }
     expand('minimal');
+  }
+
+  // Clicks that never reached the page whole (components/widget/press.ts): what arrived of one opens the widget all
+  // the same, and the window is told, which makes itself anew if that keeps happening.
+  const presses = new Presses();
+  let clickDue: ReturnType<typeof setTimeout> | undefined;
+  /** Over the widget's face: the button that covers it folded or pointed at. */
+  const onFace = (e: Event) => !open && e.target instanceof Element && !!e.target.closest('.wg-cover');
+  function missedClick(why: string, lost = true) {
+    clickDue = undefined;
+    void bridge?.missed?.(why, lost)?.catch?.(() => {});
+    if (!open && !loose) expand('minimal');
+  }
+  function released(e: PointerEvent) {
+    if (presses.released(e.button === 0, onFace(e))) missedClick('the button came up on it, and no press came');
   }
   function key(e: KeyboardEvent) {
     if (e.key === 'Escape' && open) {
@@ -670,7 +700,7 @@
   }
 </script>
 
-<svelte:window onkeydown={key} onmousemove={track} onmouseout={(e) => !e.relatedTarget && left()} />
+<svelte:window onkeydown={key} onmousemove={track} onmouseout={(e) => !e.relatedTarget && left()} onpointerdowncapture={() => presses.pressed()} onpointerup={released} />
 
 <!-- Opened by pointing at it or more: a button the width of the widget, out to the details and back. -->
 <!-- data-k names what a step shares with the next, so it moves there; data-shape is stretched on the way (morph.ts). -->

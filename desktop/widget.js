@@ -52,6 +52,12 @@ const REDRAW_GAP_MS = 60_000;
 const WAITING_GAP_MS = 10_000;
 /** What the page reported going wrong, kept next to its saved place to find out later why it stopped. */
 const LOG_MAX = 256 * 1024;
+/**
+ * Clicks that went missing on their way to the page (widget:missed): a second within MISSED_MS, and the window is made
+ * anew, as turning the widget off and on did; not again for ANEW_GAP_MS, in case that doesn't help.
+ */
+const MISSED_MS = 2 * 60_000;
+const ANEW_GAP_MS = 10 * 60_000;
 
 // Windows: Chromium stops drawing a window it takes to be covered by others, and its guess goes wrong for a
 // see-through window that lets the mouse through: the widget kept running but its picture froze, and with no
@@ -413,6 +419,9 @@ function create() {
   });
 
   const wc = win.webContents;
+  // A window made anew (anew) leaves this one behind: what is said of it no longer counts.
+  const w = win;
+  const mine = () => win === w;
   // Only Clauto's own page; links elsewhere go nowhere, and Clauto's own open in the browser.
   wc.on('will-navigate', (e, to) => {
     if (!sameOrigin(to)) e.preventDefault();
@@ -423,9 +432,10 @@ function create() {
   });
   // The server restarting (an update, a crash): try again until it answers.
   wc.on('did-fail-load', (_e, code, _desc, _url, mainFrame) => {
-    if (mainFrame && code !== -3) setTimeout(() => win?.loadURL(url), 3000);
+    if (mainFrame && code !== -3) setTimeout(() => mine() && win?.loadURL(url), 3000);
   });
   wc.on('render-process-gone', (_e, d) => {
+    if (!mine()) return;
     log(`the page's process ended: ${d?.reason ?? 'unknown'}`);
     watching = false;
     // Until it is back there is no widget to point at, and nothing that would let go of the mouse.
@@ -434,18 +444,20 @@ function create() {
     setTimeout(() => win?.loadURL(url), 1000);
   });
   wc.on('unresponsive', () => {
+    if (!mine()) return;
     log('the page is not responding');
     watching = false;
     wc.forcefullyCrashRenderer();
   });
   wc.on('console-message', (e) => {
-    if (e.level !== 'error') return;
+    if (e.level !== 'error' || !mine()) return;
     log(`page error: ${e.message}${e.sourceId ? ` (${e.sourceId}:${e.lineNumber})` : ''}`);
     // An error nothing caught can leave part of the page standing still while the rest runs on: start it afresh.
     if (/^Uncaught (?!\(in promise\))/.test(e.message) && Date.now() - reloadedAt > REDRAW_GAP_MS) reload('its script failed');
   });
   // A page that reloads starts with the mouse going through again, and is watched once it says it is alive.
   wc.on('did-start-loading', () => {
+    if (!mine()) return;
     interactive(false);
     noShape();
     watching = false;
@@ -461,9 +473,8 @@ function create() {
       win?.setBounds(bounds());
     }
   });
-  const w = win;
   w.on('closed', () => {
-    if (win !== w) return;
+    if (!mine()) return;
     win = null;
     stopClocks();
   });
@@ -498,6 +509,23 @@ handle('widget:came', () => {
 handle('widget:hold', (on) => {
   held = on === true;
   if (held) interactive(true);
+});
+// A click that never reached the page whole (web/src/components/widget/press.ts). The page has already opened the
+// widget; a window that keeps losing them is made anew.
+let missedAt = 0;
+let anewAt = 0;
+handle('widget:missed', (why, lost) => {
+  log(`a click went missing: ${String(why).slice(0, 200)}`);
+  if (lost !== true) return;
+  const now = Date.now();
+  const again = now - missedAt < MISSED_MS;
+  missedAt = now;
+  if (!again || now - anewAt < ANEW_GAP_MS) return;
+  anewAt = now;
+  missedAt = 0;
+  log('making the window anew: clicks keep going missing');
+  // Once this call is answered: the page asking is in the window that goes.
+  setTimeout(anew, 0);
 });
 handle('widget:alive', (b) => {
   aliveAt = Date.now();
@@ -581,6 +609,18 @@ export function showWidget(to, { ready = () => {}, open } = {}) {
   onOpen = open ?? (() => void shell.openExternal(`${origin}/`));
   if (win) void win.loadURL(url);
   else create();
+}
+
+/**
+ * A new window in place of this one, as turning the widget off and on gives: made before this one goes, as with no
+ * window at all the app would quit.
+ */
+function anew() {
+  const old = win;
+  if (!old || old.isDestroyed()) return;
+  loose = false;
+  create();
+  old.destroy();
 }
 
 export function hideWidget() {

@@ -37,6 +37,8 @@ contextBridge.exposeInMainWorld('clautoWidget', {
   came: () => ipcRenderer.invoke('widget:came'),
   /** A button went down on the widget (true) or was let go: until then it keeps the mouse, wherever it is dragged. */
   hold: (on) => ipcRenderer.invoke('widget:hold', on === true),
+  /** A click on the widget never reached the page (`lost`), or only its end did: kept in the log, and a window that keeps losing them is made anew. */
+  missed: (why, lost) => ipcRenderer.invoke('widget:missed', String(why).slice(0, 200), lost === true),
   /**
    * Said every second while the page runs, with whether it is hidden, when it last drew a frame, and whether a step
    * someone asked for is waiting to be drawn; a page that goes quiet or stops drawing is reloaded.

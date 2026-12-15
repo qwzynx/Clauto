@@ -9,6 +9,7 @@ import { desktopSession } from '../src/platform.ts';
 import { fillsScreen } from '../../desktop/windows.js';
 import { REACH_IN, REACH_OLED, orbit } from '../../web/src/components/widget/orbit.ts';
 import { REST_MS, Rest, SURE_MS } from '../../web/src/components/widget/rest.ts';
+import { Presses } from '../../web/src/components/widget/press.ts';
 import type { Hub } from '../src/hub.ts';
 
 const lock = (packages: Record<string, { version: string; os?: string[] }>) => JSON.stringify({ lockfileVersion: 3, packages: { '': {}, ...packages } });
@@ -294,4 +295,64 @@ test('the widget wanders a pixel at a time and never far, resting on no row for 
   assert.equal(rows.size, 2 * REACH_OLED + 1);
   assert.equal(columns.size, REACH_IN + 1);
   assert.ok(Math.max(...rows.values()) <= (n / (2 * REACH_OLED)) * 1.1);
+});
+
+// ---- clicks that never reach the widget's page whole (web/src/components/widget/press.ts) ----
+
+test('a click the page saw whole is no missing click, nor are drags begun elsewhere', () => {
+  const p = new Presses();
+  // Pressed on the widget, moved a little, let go.
+  p.pressed();
+  assert.equal(p.moved(1, true), false);
+  assert.equal(p.released(true, true), false);
+  // Moving about with no button down.
+  assert.equal(p.moved(0, true), false);
+  // Pressed beside the widget (inside its window) and dragged onto it.
+  p.pressed();
+  assert.equal(p.moved(1, false), false);
+  assert.equal(p.moved(1, true), false);
+  assert.equal(p.released(true, true), false);
+  // Held with another button, then the main one as well: the browser says nothing of the second press.
+  p.pressed();
+  assert.equal(p.moved(2, true), false);
+  assert.equal(p.moved(3, true), false);
+  assert.equal(p.released(false, true), false);
+  // Another button let go on the widget, or the main one off it.
+  assert.equal(p.released(false, true), false);
+  assert.equal(p.released(true, false), false);
+});
+
+test('a press the page never saw is found once, by the button held over the widget or let go on it', () => {
+  const p = new Presses();
+  // The pointer comes and moves about over the widget, then the button goes down and no press reaches the page.
+  assert.equal(p.moved(0, true), false);
+  assert.equal(p.moved(1, false), false, 'held, but not over the widget');
+  assert.equal(p.moved(1, true), true);
+  assert.equal(p.moved(1, true), false, 'told once');
+  assert.equal(p.released(true, true), false, 'its release is the same press');
+  // Only the release arrives.
+  assert.equal(p.released(true, true), true);
+  // A release that went missing too: the next move with no button down ends that press.
+  assert.equal(p.moved(1, true), true);
+  assert.equal(p.moved(0, true), false);
+  assert.equal(p.moved(1, true), true);
+});
+
+test('a button that comes in held with the pointer is no missing press', () => {
+  // Pressed, then GNOME took the mouse and the button came up there: X says it is still down when the pointer comes
+  // back, and lets it go a moment later.
+  const p = new Presses();
+  p.pressed();
+  p.left();
+  assert.equal(p.moved(1, true), false);
+  assert.equal(p.released(true, true), false);
+  // The same, with nothing of the press seen at all.
+  const q = new Presses();
+  q.moved(0, true);
+  q.left();
+  assert.equal(q.moved(1, true), false);
+  assert.equal(q.released(true, true), false);
+  // Once it has moved there with no button down, a press it missed counts again.
+  assert.equal(q.moved(0, true), false);
+  assert.equal(q.moved(1, true), true);
 });
